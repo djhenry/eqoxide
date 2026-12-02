@@ -43,9 +43,9 @@ pub mod number {
     /// `LevDn.WAV`.
     pub const LEVEL_DOWN: u32 = 140;
     /// `StepWlk2/3.WAV`.
-    pub const STEP_WALK: [u32; 2] = [151, 152];
+    pub const STEP_WALK: [u32; 4] = [93, 92, 151, 152];
     /// `StepRun2/3.WAV`.
-    pub const STEP_RUN: [u32; 2] = [153, 154];
+    pub const STEP_RUN: [u32; 4] = [95, 94, 153, 154];
     /// `thunder1/2.wav`.
     pub const THUNDER: [u32; 2] = [143, 144];
     /// `WaterIn.WAV` / `WaterOut.WAV` — entering and leaving water.
@@ -63,6 +63,14 @@ pub mod number {
     /// `DoorSt_O/C.WAV`.
     pub const DOOR_STONE_OPEN: u32 = 179;
     pub const DOOR_STONE_CLOSE: u32 = 178;
+    /// Sliding doors, trap doors, drawbridges, levers and lifts.
+    pub const DOOR_SLIDE_OPEN: u32 = 184;
+    pub const DOOR_SLIDE_CLOSE: u32 = 183;
+    pub const DOOR_TRAPDOOR_CLOSE: u32 = 189;
+    pub const DRAWBRIDGE_START: u32 = 173;
+    pub const DRAWBRIDGE_STOP: u32 = 174;
+    pub const DOOR_LEVER: u32 = 180;
+    pub const DOOR_LIFT: u32 = 185;
     /// `Chest_Op/Cl.WAV` — a corpse or chest opens for looting, and closes.
     pub const CHEST_OPEN: u32 = 134;
     pub const CHEST_CLOSE: u32 = 133;
@@ -90,20 +98,21 @@ pub fn melee_hit_number(skill: u32, variant: usize) -> u32 {
     }
 }
 
-/// The sound a door makes opening or closing. The install has wood, metal and stone doors but
-/// nothing says which a door model is, so this guesses from the model name and defaults to wood.
-/// Lifts and platforms are silent.
-pub fn door_number(model: &str, opentype: u8, open: bool) -> Option<u32> {
-    if opentype == crate::lift::LIFT_OPENTYPE {
-        return None;
-    }
-    let m = model.to_ascii_uppercase();
-    let (o, c) = if m.contains("STONE") || m.contains("ROCK") {
-        (number::DOOR_STONE_OPEN, number::DOOR_STONE_CLOSE)
-    } else if m.contains("METAL") || m.contains("IRON") || m.contains("GATE") || m.contains("PORT") {
-        (number::DOOR_METAL_OPEN, number::DOOR_METAL_CLOSE)
-    } else {
-        (number::DOOR_WOOD_OPEN, number::DOOR_WOOD_CLOSE)
+/// The sound a door makes opening or closing, chosen by its `opentype` (the door's own byte from the
+/// server). Opentypes with no sound are silent.
+pub fn door_number(opentype: u8, open: bool) -> Option<u32> {
+    let (o, c) = match opentype {
+        0 | 5 => (number::DOOR_WOOD_OPEN, number::DOOR_WOOD_CLOSE),
+        1 | 6 => (number::DOOR_METAL_OPEN, number::DOOR_METAL_CLOSE),
+        2 | 7 | 8 | 140 | 145 | 146 | 150 | 151 | 152 => (number::DOOR_STONE_OPEN, number::DOOR_STONE_CLOSE),
+        10 | 11 | 12 | 15 | 16 | 17 | 20 | 21 | 22 | 25 | 26 | 27 | 78 | 79 | 80 | 81 => {
+            (number::DOOR_SLIDE_OPEN, number::DOOR_SLIDE_CLOSE)
+        }
+        35 | 36 => (number::DOOR_WOOD_OPEN, number::DOOR_TRAPDOOR_CLOSE),
+        30 => (number::DRAWBRIDGE_START, number::DRAWBRIDGE_STOP),
+        40 => (number::DOOR_LEVER, number::DOOR_LEVER),
+        crate::lift::LIFT_OPENTYPE => (number::DOOR_LIFT, number::DOOR_LIFT),
+        _ => return None,
     };
     Some(if open { o } else { c })
 }
@@ -187,12 +196,14 @@ mod tests {
     }
 
     #[test]
-    fn doors_pick_a_material_by_name_and_lifts_are_silent() {
-        assert_eq!(door_number("DOOR1", 5, true), Some(number::DOOR_WOOD_OPEN));
-        assert_eq!(door_number("DOOR1", 5, false), Some(number::DOOR_WOOD_CLOSE));
-        assert_eq!(door_number("IRONGATE", 5, true), Some(number::DOOR_METAL_OPEN));
-        assert_eq!(door_number("StoneDoor", 5, false), Some(number::DOOR_STONE_CLOSE));
-        assert_eq!(door_number("ELEVATOR", crate::lift::LIFT_OPENTYPE, true), None);
+    fn doors_pick_their_sound_by_opentype() {
+        assert_eq!(door_number(5, true), Some(number::DOOR_WOOD_OPEN));
+        assert_eq!(door_number(5, false), Some(number::DOOR_WOOD_CLOSE));
+        assert_eq!(door_number(1, true), Some(number::DOOR_METAL_OPEN));
+        assert_eq!(door_number(7, false), Some(number::DOOR_STONE_CLOSE));
+        assert_eq!(door_number(35, false), Some(number::DOOR_TRAPDOOR_CLOSE));
+        assert_eq!(door_number(crate::lift::LIFT_OPENTYPE, true), Some(number::DOOR_LIFT));
+        assert_eq!(door_number(57, true), None, "no sound for this opentype");
     }
 
     #[test]

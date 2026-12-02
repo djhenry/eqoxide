@@ -4,9 +4,10 @@
 
 use crate::sound_cue::number as snd;
 
-/// Distance covered between footsteps while walking and while running, in world units.
-const WALK_STRIDE: f32 = 5.0;
-const RUN_STRIDE: f32 = 8.0;
+/// Seconds between footsteps while moving on the ground, walking or running.
+const STEP_GAP: f32 = 0.5;
+/// Horizontal speed (units/s) below which the player is standing, not walking.
+const MIN_SPEED: f32 = 1.0;
 /// Horizontal speed (units/s) above which the player counts as running.
 const RUN_SPEED: f32 = 14.0;
 /// A jump shorter than this is not worth a landing sound.
@@ -19,7 +20,7 @@ const TELEPORT_DIST: f32 = 40.0;
 #[derive(Debug, Default)]
 pub struct Footsteps {
     last_pos: Option<[f32; 3]>,
-    stride: f32,
+    since_step: f32,
     air_secs: f32,
     air_top_z: f32,
     was_grounded: bool,
@@ -35,7 +36,7 @@ impl Footsteps {
         self.last_pos = Some(pos);
         let teleported = moved.is_none_or(|m| m > TELEPORT_DIST);
         if teleported {
-            self.stride = 0.0;
+            self.since_step = 0.0;
             self.air_secs = 0.0;
             self.was_grounded = on_ground;
             self.was_in_water = in_water;
@@ -53,7 +54,7 @@ impl Footsteps {
         let mut sound = water_change;
         if in_water {
             // Swimming is not walking, and a splash is not a landing.
-            self.stride = 0.0;
+            self.since_step = 0.0;
             self.air_secs = 0.0;
             self.was_grounded = false;
             return sound;
@@ -67,13 +68,17 @@ impl Footsteps {
                 } else if self.air_secs >= MIN_AIR_SECS {
                     sound = sound.or(Some(snd::JUMP_LAND));
                 }
-                self.stride = 0.0;
+                self.since_step = 0.0;
             } else {
-                self.stride += moved;
-                let running = dt > 0.0 && moved / dt > RUN_SPEED;
-                let stride = if running { RUN_STRIDE } else { WALK_STRIDE };
-                if self.stride >= stride {
-                    self.stride -= stride;
+                let speed = if dt > 0.0 { moved / dt } else { 0.0 };
+                let running = speed > RUN_SPEED;
+                if speed < MIN_SPEED {
+                    self.since_step = 0.0;
+                } else {
+                    self.since_step += dt;
+                }
+                if self.since_step >= STEP_GAP {
+                    self.since_step -= STEP_GAP;
                     self.step = self.step.wrapping_add(1);
                     let pool = if running { &snd::STEP_RUN } else { &snd::STEP_WALK };
                     sound = sound.or(Some(pool[self.step % pool.len()]));
@@ -114,16 +119,16 @@ mod tests {
         let mut f = Footsteps::default();
         let (still, _) = walk(&mut f, 0.0, 0.0, 120);
         assert!(still.is_empty());
-        let (steps, _) = walk(&mut f, 0.0, 10.0, 70); // 10 units in 1 s → two 5-unit strides
+        let (steps, _) = walk(&mut f, 0.0, 10.0, 70); // a little over 1 s → two steps, 0.5 s apart
         assert_eq!(steps.len(), 2);
         assert!(steps.iter().all(|s| snd::STEP_WALK.contains(s)));
     }
 
     #[test]
-    fn running_uses_the_run_steps_with_a_longer_stride() {
+    fn running_uses_the_run_steps() {
         let mut f = Footsteps::default();
-        let (steps, _) = walk(&mut f, 0.0, 24.0, 70); // 24 units in 1 s → three 8-unit strides
-        assert_eq!(steps.len(), 3);
+        let (steps, _) = walk(&mut f, 0.0, 24.0, 70);
+        assert_eq!(steps.len(), 2);
         assert!(steps.iter().all(|s| snd::STEP_RUN.contains(s)));
     }
 

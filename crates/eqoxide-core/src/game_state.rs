@@ -2153,7 +2153,7 @@ impl GameState {
                 // `is_open` is true-for-moved only for lifts; for a door, "open" is the XOR with
                 // `invert_state`, which is what the player sees.
                 let visibly_open = open != d.invert_state;
-                sound = crate::sound_cue::door_number(&d.name, d.opentype, visibly_open).map(|n| (n, [d.x, d.y, d.z]));
+                sound = crate::sound_cue::door_number(d.opentype, visibly_open).map(|n| (n, [d.x, d.y, d.z]));
             }
             d.is_open = open;
         }
