@@ -1,7 +1,7 @@
 //! Positional zone ambience: decides, from the listener position and time of day, which
 //! emitters loop and which one-shots fire. Pure logic (no device) so it is unit-tested.
 
-use crate::manifest::{Emitter, SoundRef, ZoneSounds};
+use crate::manifest::{SoundRef, ZoneSounds};
 
 /// Linear falloff from full volume at the emitter to silence at its radius.
 pub fn radius_gain(distance: f32, radius: f32) -> f32 {
@@ -43,13 +43,19 @@ impl Rng {
     }
 }
 
+/// Gap between one-shot repeats, seconds. The emitter records' `repeat_*` bytes are only
+/// meaningful for the music/global-SFX emitters (which are not played here); for the zone-bank
+/// emitters they mirror the radius, so they must not be read as delays.
+const GAP_MIN_S: f32 = 4.0;
+const GAP_MAX_S: f32 = 10.0;
+
 /// What the engine should be doing this frame.
 #[derive(Debug, Default, PartialEq)]
 pub struct AmbientFrame {
     /// `(emitter index, sound name, gain)` for every looping emitter currently audible.
     pub loops: Vec<(usize, String, f32)>,
-    /// `(sound name, gain)` one-shots that came due this frame.
-    pub one_shots: Vec<(String, f32)>,
+    /// `(emitter index, sound name, gain)` one-shots that came due this frame.
+    pub one_shots: Vec<(usize, String, f32)>,
 }
 
 pub struct Ambient {
@@ -73,10 +79,8 @@ impl Ambient {
         self.zone.as_ref()
     }
 
-    fn interval(&mut self, e: &Emitter) -> f32 {
-        let lo = e.repeat_min_ms.max(500) as f32 / 1000.0;
-        let hi = (e.repeat_max_ms as f32 / 1000.0).max(lo);
-        lo + (hi - lo) * self.rng.next_f32()
+    fn interval(&mut self) -> f32 {
+        GAP_MIN_S + (GAP_MAX_S - GAP_MIN_S) * self.rng.next_f32()
     }
 
     /// Advance by `dt` seconds with the listener at `listener` (server coordinates).
@@ -102,12 +106,12 @@ impl Ambient {
             match self.next[i] {
                 // First time audible: stagger the start so a whole zone doesn't fire at once.
                 None => {
-                    let wait = self.interval(e) * self.rng.next_f32();
+                    let wait = self.interval() * self.rng.next_f32();
                     self.next[i] = Some(wait);
                 }
                 Some(left) if left <= dt => {
-                    frame.one_shots.push((name.clone(), gain));
-                    self.next[i] = Some(self.interval(e));
+                    frame.one_shots.push((i, name.clone(), gain));
+                    self.next[i] = Some(self.interval());
                 }
                 Some(left) => self.next[i] = Some(left - dt),
             }
@@ -131,8 +135,6 @@ mod tests {
             kind: 0,
             day: SoundRef::Sound { name: "wind".into(), looping },
             night,
-            repeat_min_ms: 1000,
-            repeat_max_ms: 1000,
         }
     }
 
@@ -178,8 +180,8 @@ mod tests {
         for _ in 0..200 {
             fired += a.tick(0.1, [0.0, 0.0, 0.0], false).one_shots.len();
         }
-        // 20 s at a 1 s repeat, minus the staggered start.
-        assert!((17..=20).contains(&fired), "fired {fired}");
+        // 20 s at a 4-10 s gap, after a staggered first start.
+        assert!((1..=5).contains(&fired), "fired {fired}");
         let mut far = 0;
         for _ in 0..200 {
             far += a.tick(0.1, [9999.0, 0.0, 0.0], false).one_shots.len();

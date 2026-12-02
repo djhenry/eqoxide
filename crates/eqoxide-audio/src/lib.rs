@@ -36,6 +36,8 @@ pub struct AudioSystem {
     music: Option<Player>,
     one_shots: Vec<(Player, f32)>,
     loops: HashMap<usize, (Player, f32)>,
+    /// The voice each one-shot emitter is currently playing; an emitter never overlaps itself.
+    emitter_voices: HashMap<usize, Player>,
     ambient: Ambient,
     table: SoundTable,
     zone: Option<String>,
@@ -69,6 +71,7 @@ impl AudioSystem {
             music: None,
             one_shots: Vec::new(),
             loops: HashMap::new(),
+            emitter_voices: HashMap::new(),
             ambient: Ambient::new(0x5eed_0226),
             table: SoundTable::default(),
             zone: None,
@@ -124,6 +127,7 @@ impl AudioSystem {
         self.music = None;
         self.loops.clear();
         self.one_shots.clear();
+        self.emitter_voices.clear();
         let emitters = self.root.join("sound").join(zone).join("emitters.json");
         self.ambient.set_zone(std::fs::read(&emitters).ok().and_then(|b| ZoneSounds::parse(&b).ok()));
 
@@ -142,6 +146,7 @@ impl AudioSystem {
         self.music = None;
         self.loops.clear();
         self.one_shots.clear();
+        self.emitter_voices.clear();
         self.ambient.set_zone(None);
     }
 
@@ -163,6 +168,14 @@ impl AudioSystem {
         self.play_number(number, distance_gain(d));
     }
 
+    fn start_voice(&self, name: &str, vol: f32) -> Option<Player> {
+        let (sink, path) = (self.sink.as_ref()?, self.ogg_path(name)?);
+        let p = Player::connect_new(sink.mixer());
+        p.set_volume(vol);
+        p.append(Self::open(&path)?);
+        Some(p)
+    }
+
     fn play_effect(&mut self, name: &str, gain: f32, bus: f32) {
         let vol = gain * bus;
         if vol <= 0.0 {
@@ -172,12 +185,9 @@ impl AudioSystem {
         if self.one_shots.len() >= MAX_ONE_SHOTS {
             return;
         }
-        let (Some(sink), Some(path)) = (&self.sink, self.ogg_path(name)) else { return };
-        let Some(dec) = Self::open(&path) else { return };
-        let p = Player::connect_new(sink.mixer());
-        p.set_volume(vol);
-        p.append(dec);
-        self.one_shots.push((p, gain));
+        if let Some(p) = self.start_voice(name, vol) {
+            self.one_shots.push((p, gain));
+        }
     }
 
     /// Drive ambience. `listener` is the player in server coordinates; `night` selects the
@@ -207,8 +217,15 @@ impl AudioSystem {
             p.append(dec.repeat_infinite());
             self.loops.insert(i, (p, gain));
         }
-        for (name, gain) in frame.one_shots {
-            self.play_effect(&name, gain, amb);
+        self.emitter_voices.retain(|_, p| !p.empty());
+        for (i, name, gain) in frame.one_shots {
+            let vol = gain * amb;
+            if vol <= 0.0 || self.emitter_voices.contains_key(&i) || self.emitter_voices.len() >= MAX_ONE_SHOTS {
+                continue;
+            }
+            if let Some(p) = self.start_voice(&name, vol) {
+                self.emitter_voices.insert(i, p);
+            }
         }
     }
 }

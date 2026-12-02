@@ -26,3 +26,6 @@ playback, voice caps, path-traversal guard). Volumes and mute live in `AudioSett
 - Not wired yet: combat/spell/UI sound triggers. `AudioSystem::play_number` and
   `play_number_at` exist for them.
 - `.xmi` MIDI music is not baked (needs a soundfont).
+- One-shot ambience repeats on a fixed random 4-10 s gap, and an emitter never overlaps its own
+  previous clip. The `repeat_*` bytes in `_sounds.eff` are not delays for the zone-bank emitters
+  (they mirror the radius), so the client ignores them; how the native client times these is unknown.

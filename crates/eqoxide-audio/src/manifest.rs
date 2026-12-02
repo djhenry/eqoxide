@@ -27,10 +27,6 @@ pub struct Emitter {
     pub kind: u8,
     pub day: SoundRef,
     pub night: SoundRef,
-    #[serde(default)]
-    pub repeat_min_ms: i32,
-    #[serde(default)]
-    pub repeat_max_ms: i32,
 }
 
 impl Emitter {
@@ -90,7 +86,7 @@ mod tests {
       "emitters": [
         { "x": -100.0, "y": 200.0, "z": 5.0, "radius": 60.0, "type": 0,
           "day": { "kind": "sound", "name": "torch3d", "looping": false },
-          "night": { "kind": "none" }, "repeat_min_ms": 4000, "repeat_max_ms": 9000 },
+          "night": { "kind": "none" }, "repeat_min_ms": 10, "repeat_max_ms": 200 },
         { "x": 0.0, "y": 0.0, "z": 0.0, "radius": 0.0, "type": 1,
           "day": { "kind": "music", "track": 2 },
           "night": { "kind": "global_sfx", "index": 7 } }
@@ -106,7 +102,6 @@ mod tests {
         assert_eq!(e.slot(false), &SoundRef::Sound { name: "torch3d".into(), looping: false });
         assert_eq!(e.slot(true), &SoundRef::None);
         assert_eq!(z.emitters[1].slot(false), &SoundRef::Music { track: 2 });
-        assert_eq!(z.emitters[1].repeat_min_ms, 0);
     }
 
     #[test]
