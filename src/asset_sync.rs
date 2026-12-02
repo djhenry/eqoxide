@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 fn is_blake3_hex(s: &str) -> bool {
-    s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 /// A manifest file path is server-controlled: accept only relative paths of plain components so a
@@ -194,7 +194,8 @@ pub fn missing_chunks(files: &[FileEntry], cache: &CacheDirs) -> Vec<String> {
 /// client doesn't otherwise compute at startup; not worth adding here for that narrower case.
 fn artifacts_intact(cache: &CacheDirs, files: &[FileEntry]) -> bool {
     files.iter().all(|f| {
-        std::fs::metadata(cache.models_dir().join(&f.path))
+        safe_relative_path(&f.path)
+            && std::fs::metadata(cache.models_dir().join(&f.path))
             .map(|m| m.len() == f.size)
             .unwrap_or(false)
     })
@@ -294,7 +295,12 @@ fn fetch_and_reassemble_with_clock(
 }
 
 pub fn reassemble(cache: &CacheDirs, entry: &FileEntry) -> anyhow::Result<()> {
-    let mut bytes = Vec::with_capacity(entry.size as usize);
+    // Fail on a hostile path before reading or hashing anything.
+    if !safe_relative_path(&entry.path) {
+        anyhow::bail!("unsafe manifest path {:?}", entry.path);
+    }
+    // `entry.size` is server-controlled: it is verified below, so it is only a capped hint here.
+    let mut bytes = Vec::with_capacity((entry.size as usize).min(64 << 20));
     for h in &entry.chunks {
         let chunk = cache
             .cas_get(h)
@@ -319,9 +325,6 @@ pub fn reassemble(cache: &CacheDirs, entry: &FileEntry) -> anyhow::Result<()> {
     let got = blake3_hex(&bytes);
     if got != entry.blake3 {
         anyhow::bail!("blake3 mismatch for {}: expected {} got {got}", entry.path, entry.blake3);
-    }
-    if !safe_relative_path(&entry.path) {
-        anyhow::bail!("unsafe manifest path {:?}", entry.path);
     }
     let out_path = cache.models_dir().join(&entry.path);
     if let Some(parent) = out_path.parent() {
@@ -589,6 +592,10 @@ mod tests {
         assert!(super::safe_relative_path("zones/qeynos.glb"));
         assert!(!super::is_blake3_hex("../../etc/passwd"));
         assert!(super::is_blake3_hex(&"a".repeat(64)));
+        assert!(!super::is_blake3_hex(&"A".repeat(64)), "uppercase");
+        assert!(!super::is_blake3_hex(&"g".repeat(64)), "non-hex");
+        assert!(!super::is_blake3_hex(&"a".repeat(63)));
+        assert!(!super::is_blake3_hex(&"a".repeat(65)));
     }
 
     use super::*;
@@ -647,6 +654,26 @@ mod manifest_tests {
         let mut m2 = m.clone();
         m2.files[0].chunks.push("absenthash".into());
         assert_eq!(missing_chunks(&m2.files, &cache), vec!["absenthash".to_string()]);
+    }
+
+    #[test]
+    fn reassemble_rejects_path_traversal_and_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = CacheDirs::with_root(dir.path());
+        let (mut m, _) = manifest_with(&cache);
+        m.files[0].path = "../evil.glb".into();
+        assert!(reassemble(&cache, &m.files[0]).is_err());
+        assert!(!dir.path().join("evil.glb").exists());
+        assert!(cache.cas_get("../x").is_err());
+    }
+
+    #[test]
+    fn reassemble_huge_manifest_size_is_an_error_not_an_alloc_abort() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = CacheDirs::with_root(dir.path());
+        let (mut m, _) = manifest_with(&cache);
+        m.files[0].size = u64::MAX;
+        assert!(reassemble(&cache, &m.files[0]).is_err());
     }
 
     #[test]

@@ -9206,4 +9206,19 @@ mod tests {
                 "spawn_id {sid}: and the targeted mob's published hp_pct with it");
         }
     }
+
+    #[test]
+    fn hostile_wire_counts_do_not_preallocate() {
+        // A u32::MAX count with no item data must not request gigabytes (that aborts the process).
+        let mut gs = GameState::new();
+        let mut payload = u32::MAX.to_le_bytes().to_vec();
+        payload.extend_from_slice(&[0u8; 4]);
+        apply_char_inventory(&mut gs, &payload);
+        assert!(gs.inventory_received);
+
+        let mut guilds = vec![0u8; 64];
+        guilds.extend_from_slice(&u32::MAX.to_le_bytes());
+        crate::packet_handler::apply_guild_list(&mut gs, &guilds);
+        assert!(gs.guild_names.is_empty());
+    }
 }
