@@ -52,14 +52,19 @@ the player like ambience (full to 20 units, silent at 200), and are capped at 16
 | blocked / parried / riposted / dodged (-1..-4) | `SwordBlk`, at the target |
 | spell lands (`OP_Damage` with a spell id) | the spell's own landing sound, else `SpelGdHt` / `SpelHit1-4`; at the target |
 | the player's own cast begins (`OP_BeginCast`) | the spell's own cast sound, else `SpelCast` |
-| NPC attacks, is hurt, dies | `<stem>_att/_hit/_die` (or `_atk/_dam/_dth`), by race, at the NPC |
-| door opens or closes (`set_door_open`, on a real change) | wood / metal / stone door, at the door; lifts are silent |
+| NPC is hurt, dies, attacks | the race's hit (one of four), die or attack sound, at the NPC; an NPC's attack sounds one time in three |
+| door opens or closes (`set_door_open`, on a real change) | by the door's `opentype`: wood, metal, stone, sliding, trap door, drawbridge, lever or lift; at the door |
+| translocate completes (`OP_Translocate`, `Complete` = 1) | `Teleport` |
 | loot window opens / closes | `Chest_Op` / `Chest_Cl` |
 | merchant purchase confirmed | `BuyItem` |
 | level gained / lost (`OP_LevelUpdate`, not the zone-in seed) | `LevelUp` / `LevDn` |
 | a task goes from active to completed | `EndQuest` |
-| player footsteps, jump landing, hard fall, water entry / exit | `Step*`, `jumpland`, `fall_hit`, `WaterIn` / `WaterOut` (derived each frame from movement) |
+| player footsteps, jump landing, hard fall, water entry / exit | one of four walk or run steps every half second while moving, `jumpland`, `fall_hit`, `WaterIn` / `WaterOut` (derived each frame from movement) |
 | thunder while it rains | `thunder1/2`, every 25-70 s |
+
+Creature sounds come from `racedata.txt`, which the asset server bakes into the `creatures` table in
+`sounds.json`: race → male and female rows of sound numbers by slot (hit 4-7, die 10, attack 15). A
+few races borrow another race's row (`eqoxide-core::creature_sound`). A race with no row is silent.
 
 Per-spell sounds come from the baked `spell_effects` table in `sounds.json`: spell id → effect
 record (`spells_us.txt` field 145) → `[cast, land]` sound numbers from `spellsnew.eff`. A spell with
@@ -71,13 +76,12 @@ classic effect file index past it and so are generic.
 - Emitter x/y are stored negated relative to server coordinates (same as zone map files). This
   was inferred from the map convention, not yet confirmed in-game.
 - `GlobalSfx` emitter slots (indices into an exe-baked table) are not played.
-- Not wired: `Button_1` (UI clicks), `Teleport`, `BoatBell`, creature idle / special sounds, and
-  `animationsounds.txt` (baked, unused).
-- Door material is guessed from the model name (stone / metal / otherwise wood); nothing in the
-  data says which a door is.
-- Creature sound stems are mapped for only the races whose stem is unambiguous
-  (`eqoxide-core::creature_sound`); other races are silent. A few mapped stems lack some files in
-  the install and play nothing for that action.
+- Not wired: creature idle and special-attack sounds (they follow the animation system),
+  `animationsounds.txt` (baked, unused; it only overrides a few player-model animations), and the
+  door opentypes in the 60-84 range, which are silent. `Button_1` and `BoatBell` are not wired because
+  the original client has no trigger for them that could be found.
+- Footsteps are a half-second time gate. Landing and water entry use their own thresholds rather
+  than the original client's velocity checks, and water states are not told apart (water, lava).
 - `.xmi` MIDI music is not baked (needs a soundfont). EQG zones are not baked by the asset server.
 - One-shot ambience repeats on a fixed random 4-10 s gap. The `repeat_*` bytes in `_sounds.eff`
   are not delays for the zone-bank emitters (they mirror the radius), so the client ignores them;

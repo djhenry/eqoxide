@@ -130,23 +130,11 @@ pub fn melee_miss_number(skill: u32) -> u32 {
 pub enum CueSound {
     /// A `soundassets.txt` number, resolved through `sound/common/sounds.json`.
     Number(u32),
-    /// What a creature of this race does; see `creature_sound`.
-    Creature { race: u32, kind: crate::creature_sound::CreatureSound },
+    /// What a creature of this race and sex does; see `creature_sound`.
+    Creature { race: u32, female: bool, kind: crate::creature_sound::CreatureSound },
     /// A spell being cast (`land` false) or landing (`land` true); the spell's own sound if it has
     /// one, otherwise a generic one.
     Spell { id: u32, land: bool },
-}
-
-impl CueSound {
-    /// A value that is the same for the same sound and different for different ones; used to tell
-    /// whether this sound is already loading or has failed.
-    pub fn key(self) -> u64 {
-        match self {
-            CueSound::Number(n) => u64::from(n),
-            CueSound::Creature { race, kind } => (1 << 32) | (u64::from(race) << 2) | kind as u64,
-            CueSound::Spell { id, land } => (2 << 32) | (u64::from(id) << 1) | u64::from(land),
-        }
-    }
 }
 
 /// How many cues are kept; older ones are dropped.
@@ -204,21 +192,6 @@ mod tests {
         assert_eq!(door_number(35, false), Some(number::DOOR_TRAPDOOR_CLOSE));
         assert_eq!(door_number(crate::lift::LIFT_OPENTYPE, true), Some(number::DOOR_LIFT));
         assert_eq!(door_number(57, true), None, "no sound for this opentype");
-    }
-
-    #[test]
-    fn cue_keys_distinguish_sounds() {
-        use crate::creature_sound::CreatureSound::*;
-        let keys = [
-            CueSound::Number(7).key(),
-            CueSound::Number(8).key(),
-            CueSound::Creature { race: 7, kind: Attack }.key(),
-            CueSound::Creature { race: 7, kind: Hurt }.key(),
-            CueSound::Creature { race: 7, kind: Die }.key(),
-            CueSound::Creature { race: 8, kind: Attack }.key(),
-        ];
-        let unique: std::collections::HashSet<_> = keys.iter().collect();
-        assert_eq!(unique.len(), keys.len());
     }
 
     #[test]

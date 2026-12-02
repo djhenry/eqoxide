@@ -18,7 +18,6 @@ pub mod manifest;
 
 use ambient::Ambient;
 use eqoxide_core::audio_settings::AudioSettings;
-use eqoxide_core::creature_sound;
 use eqoxide_core::sound_cue::{CueSound, SoundCue};
 use manifest::{SoundTable, ZoneSounds};
 use rodio::{Decoder, DeviceSinkBuilder, MixerDeviceSink, Player, Source};
@@ -284,7 +283,15 @@ impl AudioSystem {
             None => 1.0,
         };
         self.effects.retain(|p| !p.empty());
-        let key = cue.sound.key();
+        let number = match cue.sound {
+            CueSound::Number(n) => n,
+            CueSound::Creature { race, female, kind } => {
+                let Some(n) = self.table.creature_sound(race, female, kind, cue.seq) else { return };
+                n
+            }
+            CueSound::Spell { id, land } => self.spell_number(id, land, cue.seq),
+        };
+        let key = u64::from(number);
         let voice = Voice::Effect(key);
         if gain * self.settings.effects_gain() <= 0.0
             || self.zone.is_none()
@@ -294,17 +301,7 @@ impl AudioSystem {
         {
             return;
         }
-        let path = match cue.sound {
-            CueSound::Number(n) => self.table.name(n).and_then(|n| self.ogg_path(n)),
-            CueSound::Creature { race, kind } => {
-                creature_sound::file_stem(race, kind).and_then(|n| self.ogg_path(&n))
-            }
-            CueSound::Spell { id, land } => {
-                let number = self.spell_number(id, land, cue.seq);
-                self.table.name(number).and_then(|n| self.ogg_path(n))
-            }
-        };
-        let Some(path) = path else { return };
+        let Some(path) = self.table.name(number).and_then(|n| self.ogg_path(n)) else { return };
         self.request(voice, gain, path);
     }
 

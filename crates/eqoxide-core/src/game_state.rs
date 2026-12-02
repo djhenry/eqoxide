@@ -1794,12 +1794,10 @@ impl GameState {
         self.push_cue(crate::sound_cue::CueSound::Number(number), at);
     }
 
-    /// Raise what a creature of `race` does (swings, is struck, dies). Races with no known sound
-    /// stem raise nothing.
-    pub fn push_creature_sound(&mut self, race: u32, kind: crate::creature_sound::CreatureSound, at: Option<[f32; 3]>) {
-        if crate::creature_sound::stem(race).is_some() {
-            self.push_cue(crate::sound_cue::CueSound::Creature { race, kind }, at);
-        }
+    /// Raise what a creature of `race` does (swings, is struck, dies). Whether it has such a sound
+    /// is for the audio side to say.
+    pub fn push_creature_sound(&mut self, race: u32, female: bool, kind: crate::creature_sound::CreatureSound, at: Option<[f32; 3]>) {
+        self.push_cue(crate::sound_cue::CueSound::Creature { race, female, kind }, at);
     }
 
     /// Raise a spell's cast or landing sound.
