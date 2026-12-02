@@ -13,6 +13,9 @@ The client ships no native audio. Every sound is Ogg Vorbis baked by the asset s
 server without audio just leaves the game silent. With no output device the audio system is a
 no-op.
 
+`--headless` loads no audio at all: no output device is opened, `sound/common`, `sound/<zone>` and
+`music/<zone>` are not downloaded, and `App.audio` is `None`.
+
 Crate `eqoxide-audio`: `manifest` (server JSON shapes), `ambient` (pure emitter/day-night/repeat
 logic and the distance falloff: full volume to 20 units, silent at 200), `AudioSystem` (rodio
 playback, voice caps, path-traversal guard). Volumes and mute live in `AudioSettings`

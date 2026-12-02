@@ -516,8 +516,9 @@ pub struct App {
     /// The window system: registry-driven windows, per-character layout
     /// persistence, icon atlases, chat state (#162).
     ui_state: crate::ui::UiState,
-    /// Zone music, positional ambience and effects (#226). Silent no-op without an output device.
-    audio: eqoxide_audio::AudioSystem,
+    /// Zone music, positional ambience and effects (#226). `None` when `--headless`: no output
+    /// device is opened and no audio assets are read. Without a device it is a silent no-op.
+    audio: Option<eqoxide_audio::AudioSystem>,
     /// When the audio settings last changed in the UI and have not been written to disk yet.
     audio_dirty_since: Option<std::time::Instant>,
     /// Asset-sync progress fraction (0.0–1.0) shown on the loading screen; None when not syncing.
@@ -673,10 +674,12 @@ impl App {
             testzone_mode,
             headless,
             show_debug: false,
-            audio: eqoxide_audio::AudioSystem::new(
-                crate::asset_sync::CacheDirs::resolve().models_dir(),
-                ui_state.audio,
-            ),
+            audio: (!headless).then(|| {
+                eqoxide_audio::AudioSystem::new(
+                    crate::asset_sync::CacheDirs::resolve().models_dir(),
+                    ui_state.audio,
+                )
+            }),
             audio_dirty_since: None,
             ui_state,
             sync_progress: Arc::new(Mutex::new(None)),
@@ -856,6 +859,8 @@ impl App {
         let url  = self.asset_server_url.clone();
         let user = self.asset_user.clone();
         let pass = self.asset_pass.clone();
+        // Headless runs never play audio, so they never download it.
+        let want_audio = !self.headless;
 
         *load_status.lock().unwrap() = "Connecting to asset server…".to_string();
 
@@ -894,8 +899,10 @@ impl App {
                 // Zone music + positional ambience (#226). Best-effort and BEFORE the geometry
                 // sync, so a zone whose geometry fails to load (e.g. an EQG zone the server has
                 // not baked) still gets its sound.
-                for set in [format!("sound/{zone_name}"), format!("music/{zone_name}")] {
-                    let _ = crate::asset_sync::sync_set(&sync, &set, &cache, &mut |_| {});
+                if want_audio {
+                    for set in [format!("sound/{zone_name}"), format!("music/{zone_name}")] {
+                        let _ = crate::asset_sync::sync_set(&sync, &set, &cache, &mut |_| {});
+                    }
                 }
                 set_status("Verifying zone assets…");
                 let dl_status = load_status.clone();
@@ -1012,8 +1019,10 @@ impl App {
         }
 
         // The zone's sound sets finished syncing before this reply was sent (best-effort).
-        self.audio.reload_table();
-        self.audio.enter_zone(&self.current_zone);
+        if let Some(audio) = &mut self.audio {
+            audio.reload_table();
+            audio.enter_zone(&self.current_zone);
+        }
 
         // Path for this zone's door/object models — from the asset-server cache ("zonedoors/<zone>"
         // set), as a pre-baked GLB. Best-effort: if absent, load_door_models falls back to boxes.
@@ -1062,13 +1071,14 @@ impl App {
 
     /// Apply UI audio edits (persisted once they settle) and advance positional ambience.
     fn update_audio(&mut self, dt: f32) {
-        if self.ui_state.audio != self.audio.settings() {
-            self.audio.set_settings(self.ui_state.audio);
+        let Some(audio) = &mut self.audio else { return };
+        if self.ui_state.audio != audio.settings() {
+            audio.set_settings(self.ui_state.audio);
             self.audio_dirty_since = Some(std::time::Instant::now());
         }
         // A slider drag changes the value every frame; write once it has been still for a second.
         if self.audio_dirty_since.is_some_and(|t| t.elapsed() > std::time::Duration::from_secs(1)) {
-            self.audio.settings().save();
+            audio.settings().save();
             self.audio_dirty_since = None;
         }
         let gs = &self.game_state_view;
@@ -1078,7 +1088,7 @@ impl App {
             let h = c.hour_of_day();
             !(6.0..19.0).contains(&h)
         });
-        self.audio.tick(dt, [gs.player_x, gs.player_y, gs.player_z], night);
+        audio.tick(dt, [gs.player_x, gs.player_y, gs.player_z], night);
     }
 
     /// #595 review F3 — the "stuck in `pending` forever" backstop.
@@ -4169,6 +4179,15 @@ mod headless_tests {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         assert!(!r.app.loading, "loading must clear once the verdict is in");
+    }
+
+    #[test]
+    fn headless_loads_no_audio() {
+        let mut r = rig();
+        assert!(r.app.audio.is_none(), "headless must not open an audio device or load sound");
+        // Ticking and a zone-entry path must not need it either.
+        r.app.update_audio(0.016);
+        r.app.headless_tick();
     }
 
     #[test]
