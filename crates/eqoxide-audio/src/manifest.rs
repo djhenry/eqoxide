@@ -49,10 +49,13 @@ impl Emitter {
 }
 
 /// `sound/common/sounds.json`: sound number (a `soundassets.txt` entry) → file stem under
-/// `sound/ogg/`. The asset server also bakes an animation-code table, which nothing here uses.
+/// `sound/ogg/`, plus each spell effect's `[cast, land]` sound numbers. The asset server also bakes
+/// an animation-code table, which nothing here uses.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 pub struct SoundTable {
     sounds: BTreeMap<u32, String>,
+    #[serde(default)]
+    spell_effects: BTreeMap<u32, [u32; 2]>,
 }
 
 impl SoundTable {
@@ -62,6 +65,13 @@ impl SoundTable {
 
     pub fn name(&self, number: u32) -> Option<&str> {
         self.sounds.get(&number).map(String::as_str)
+    }
+
+    /// The sound number a spell effect makes when cast (`land` false) or landing; none if it makes
+    /// no sound of that kind.
+    pub fn spell_sound(&self, effect: u32, land: bool) -> Option<u32> {
+        let n = self.spell_effects.get(&effect)?[usize::from(land)];
+        (n != 0).then_some(n)
     }
 }
 
@@ -132,6 +142,15 @@ mod tests {
         assert_eq!(t.name(100), Some("waterin"));
         assert_eq!(t.name(1), None);
         assert!(SoundTable::parse(b"nope").is_err());
+    }
+
+    #[test]
+    fn spell_effects_give_cast_and_land_sounds() {
+        let t = SoundTable::parse(br#"{"sounds":{},"spell_effects":{"7":[108,0]}}"#).unwrap();
+        assert_eq!(t.spell_sound(7, false), Some(108));
+        assert_eq!(t.spell_sound(7, true), None);
+        assert_eq!(t.spell_sound(8, false), None);
+        assert_eq!(SoundTable::parse(br#"{"sounds":{}}"#).unwrap().spell_sound(7, false), None);
     }
 
     #[test]

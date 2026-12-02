@@ -48,6 +48,9 @@ pub struct SpellInfo {
     /// cast again (col 15, `SPELLDELAY` — `SPDat_Spell_Struct::recast_time`). 0 for most spells
     /// (no per-spell cooldown beyond the shared cast/recovery time).
     pub recast_time_ms: u32,
+    /// Field 145: the spell's record in the client's spell-effect file, which names its sounds
+    /// (0 for none). See `sound/common/sounds.json`'s `spell_effects`.
+    pub effect_index: u32,
 }
 
 #[derive(Default)]
@@ -133,8 +136,10 @@ impl SpellDb {
             let cast_time_ms = cols[13].trim().parse().unwrap_or(0);
             let recast_time_ms = cols[15].trim().parse().unwrap_or(0);
             let mana_cost = cols[19].trim().parse().unwrap_or(0);
+            let effect_index = cols.get(145).and_then(|c| c.trim().parse().ok()).unwrap_or(0);
             by_id.insert(id, SpellInfo {
                 name, icon_id, good_effect, target_type, effects, mana_cost, cast_time_ms, recast_time_ms,
+                effect_index,
             });
         }
         Self { by_id }

@@ -299,9 +299,28 @@ impl AudioSystem {
             CueSound::Creature { race, kind } => {
                 creature_sound::file_stem(race, kind).and_then(|n| self.ogg_path(&n))
             }
+            CueSound::Spell { id, land } => {
+                let number = self.spell_number(id, land, cue.seq);
+                self.table.name(number).and_then(|n| self.ogg_path(n))
+            }
         };
         let Some(path) = path else { return };
         self.request(voice, gain, path);
+    }
+
+    /// The sound a spell makes: its own if its effect record names one, otherwise the generic cast
+    /// or landing sound (harmful or beneficial by the spell's own flag).
+    fn spell_number(&self, id: u32, land: bool, variant: u64) -> u32 {
+        use eqoxide_core::sound_cue::number as snd;
+        let db = eqoxide_core::spells::global();
+        let own = db
+            .and_then(|d| d.get(id))
+            .and_then(|s| self.table.spell_sound(s.effect_index, land));
+        own.unwrap_or(match (land, db.is_some_and(|d| d.is_beneficial(id))) {
+            (false, _) => snd::SPELL_CAST,
+            (true, true) => snd::SPELL_LANDS_GOOD,
+            (true, false) => snd::SPELL_LANDS_BAD[variant as usize % snd::SPELL_LANDS_BAD.len()],
+        })
     }
 
     /// Start whatever the loader has finished reading.

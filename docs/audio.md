@@ -47,25 +47,39 @@ the player like ambience (full to 20 units, silent at 200), and are capped at 16
 
 | Event (source) | Sound |
 |----------------|-------|
-| melee hit (`OP_Damage`, damage > 0) | `FlshHit1/2`, at the target |
-| melee miss (damage 0) | `Swing`, at the swinger |
+| melee hit (`OP_Damage`, damage > 0) | by the skill byte: `Club`, `Stab`, `Impale`, `BashShld`, `ArrowHit`, `KickHit`, `RndKick`, `PunchHit`, else `FlshHit1/2`; at the target |
+| melee miss (damage 0) | `Swing` (`SwingBig` for two-handed skills), at the swinger |
 | blocked / parried / riposted / dodged (-1..-4) | `SwordBlk`, at the target |
-| harmful spell lands (`OP_Damage` with a spell id) | `SpelHit1-4`, at the target |
-| beneficial spell lands | `SpelGdHt`, at the target |
-| the player's own cast begins (`OP_BeginCast`) | `SpelCast` |
-| level gained (`OP_LevelUpdate`, not the zone-in seed) | `LevelUp` |
+| spell lands (`OP_Damage` with a spell id) | the spell's own landing sound, else `SpelGdHt` / `SpelHit1-4`; at the target |
+| the player's own cast begins (`OP_BeginCast`) | the spell's own cast sound, else `SpelCast` |
+| NPC attacks, is hurt, dies | `<stem>_att/_hit/_die` (or `_atk/_dam/_dth`), by race, at the NPC |
+| door opens or closes (`set_door_open`, on a real change) | wood / metal / stone door, at the door; lifts are silent |
+| loot window opens / closes | `Chest_Op` / `Chest_Cl` |
+| merchant purchase confirmed | `BuyItem` |
+| level gained / lost (`OP_LevelUpdate`, not the zone-in seed) | `LevelUp` / `LevDn` |
+| a task goes from active to completed | `EndQuest` |
+| player footsteps, jump landing, hard fall, water entry / exit | `Step*`, `jumpland`, `fall_hit`, `WaterIn` / `WaterOut` (derived each frame from movement) |
+| thunder while it rains | `thunder1/2`, every 25-70 s |
 
-These are the generic classic effects, not per-spell or per-weapon: the native client picks a
-spell's sounds from its spell-effect record and a creature's from its model, which are not baked
-yet. `animationsounds.txt` (animation code → sound) is baked by the asset server but not used.
+Per-spell sounds come from the baked `spell_effects` table in `sounds.json`: spell id → effect
+record (`spells_us.txt` field 145) → `[cast, land]` sound numbers from `spellsnew.eff`. A spell with
+no record, or whose record has no such sound, falls back to the generic ones. Spells newer than the
+classic effect file index past it and so are generic.
 
 ## Assumptions and not yet done
 
 - Emitter x/y are stored negated relative to server coordinates (same as zone map files). This
   was inferred from the map convention, not yet confirmed in-game.
 - `GlobalSfx` emitter slots (indices into an exe-baked table) are not played.
-- UI sounds (buttons, doors, loot) are not wired; only the combat and spell cues below are.
-- `.xmi` MIDI music is not baked (needs a soundfont).
+- Not wired: `Button_1` (UI clicks), `Teleport`, `BoatBell`, creature idle / special sounds, and
+  `animationsounds.txt` (baked, unused).
+- Door material is guessed from the model name (stone / metal / otherwise wood); nothing in the
+  data says which a door is.
+- Creature sound stems are mapped for only the races whose stem is unambiguous
+  (`eqoxide-core::creature_sound`); other races are silent. A few mapped stems lack some files in
+  the install and play nothing for that action.
+- `.xmi` MIDI music is not baked (needs a soundfont). EQG zones are not baked by the asset server.
 - One-shot ambience repeats on a fixed random 4-10 s gap. The `repeat_*` bytes in `_sounds.eff`
   are not delays for the zone-bank emitters (they mirror the radius), so the client ignores them;
   how the native client times these is unknown.
+- None of the cues above has been heard in a live session yet.

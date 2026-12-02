@@ -123,6 +123,9 @@ pub enum CueSound {
     Number(u32),
     /// What a creature of this race does; see `creature_sound`.
     Creature { race: u32, kind: crate::creature_sound::CreatureSound },
+    /// A spell being cast (`land` false) or landing (`land` true); the spell's own sound if it has
+    /// one, otherwise a generic one.
+    Spell { id: u32, land: bool },
 }
 
 impl CueSound {
@@ -132,6 +135,7 @@ impl CueSound {
         match self {
             CueSound::Number(n) => u64::from(n),
             CueSound::Creature { race, kind } => (1 << 32) | (u64::from(race) << 2) | kind as u64,
+            CueSound::Spell { id, land } => (2 << 32) | (u64::from(id) << 1) | u64::from(land),
         }
     }
 }

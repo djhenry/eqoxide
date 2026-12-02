@@ -1857,7 +1857,7 @@ pub fn apply_begin_cast(gs: &mut GameState, p: &[u8]) {
         // Sets gs.casting AND pushes a `combat`/`cast_begin` event — casting used to be tracked
         // purely internally, so an agent had no way to learn the cast had even started. (eqoxide#348)
         gs.begin_cast(spell_id, cast_ms);
-        gs.push_sound(eqoxide_core::sound_cue::number::SPELL_CAST, None);
+        gs.push_spell_sound(spell_id, false, None);
     }
 }
 
@@ -2119,9 +2119,7 @@ fn raise_combat_sound(gs: &mut GameState, source_id: u32, target_id: u32, skill:
         }
     }
     if spellid != 0 && spellid != SPELL_UNKNOWN {
-        let beneficial = eqoxide_core::spells::global().is_some_and(|d| d.is_beneficial(spellid));
-        let number = if beneficial { snd::SPELL_LANDS_GOOD } else { snd::SPELL_LANDS_BAD[variant % snd::SPELL_LANDS_BAD.len()] };
-        gs.push_sound(number, at_target);
+        gs.push_spell_sound(spellid, true, at_target);
         return;
     }
     match damage {
@@ -4502,8 +4500,8 @@ mod tests {
         apply_combat_damage(&mut gs, &pkt(7, 99, 0xFFFF, -5)); // invulnerable: silent
         assert_eq!(gs.sound_cues.len(), 3);
 
-        apply_combat_damage(&mut gs, &pkt(7, 99, 300, 40)); // a harmful spell (no spell db: not beneficial)
-        assert!(snd::SPELL_LANDS_BAD.contains(&numbers(&gs)[3]));
+        apply_combat_damage(&mut gs, &pkt(7, 99, 300, 40)); // a spell landing
+        assert_eq!(gs.sound_cues[3].sound, eqoxide_core::sound_cue::CueSound::Spell { id: 300, land: true });
     }
 
     /// #226: an NPC with a known race swings, is hurt and dies audibly; melee follows the skill.
@@ -6402,7 +6400,7 @@ mod tests {
         let cs = gs.casting.as_ref().expect("player's own cast sets the bar");
         assert_eq!(cs.spell_id, 700);
         assert_eq!(cs.cast_ms, 2500);
-        assert_eq!(gs.sound_cues.back().map(|c| c.sound), Some(eqoxide_core::sound_cue::CueSound::Number(eqoxide_core::sound_cue::number::SPELL_CAST)));
+        assert_eq!(gs.sound_cues.back().map(|c| c.sound), Some(eqoxide_core::sound_cue::CueSound::Spell { id: 700, land: false }));
     }
 
     #[test]

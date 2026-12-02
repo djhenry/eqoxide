@@ -1802,6 +1802,11 @@ impl GameState {
         }
     }
 
+    /// Raise a spell's cast or landing sound.
+    pub fn push_spell_sound(&mut self, id: u32, land: bool, at: Option<[f32; 3]>) {
+        self.push_cue(crate::sound_cue::CueSound::Spell { id, land }, at);
+    }
+
     fn push_cue(&mut self, sound: crate::sound_cue::CueSound, at: Option<[f32; 3]>) {
         self.next_sound_seq += 1;
         if self.sound_cues.len() >= crate::sound_cue::MAX_CUES {
