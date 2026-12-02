@@ -59,6 +59,18 @@ pub fn draw(ui: &mut egui::Ui, cx: &mut UiCtx) {
     }
 
     ui.add_space(4.0);
+    section(ui, "Audio");
+    ui.checkbox(&mut cx.audio.muted, "Mute all sound");
+    for (label, v) in [
+        ("Master", &mut cx.audio.master),
+        ("Music", &mut cx.audio.music),
+        ("Effects", &mut cx.audio.effects),
+        ("Ambient", &mut cx.audio.ambient),
+    ] {
+        ui.add(egui::Slider::new(v, 0.0..=1.0).text(label).fixed_decimals(2));
+    }
+
+    ui.add_space(4.0);
     section(ui, "Info");
 
     let s = cx.scene;

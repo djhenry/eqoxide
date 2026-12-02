@@ -128,6 +128,8 @@ pub struct UiCtx<'a> {
     /// something is genuinely broken; drawing it must not be softened into "no map here".
     pub zone_map_error: Option<&'a str>,
     pub minimap_zoom: &'a mut f32,
+    /// Audio volumes/mute, edited in place by the Options window (#226).
+    pub audio: &'a mut eqoxide_core::audio_settings::AudioSettings,
     pub fps: f32,
 }
 
@@ -137,6 +139,7 @@ pub struct UiState {
     pub icons: icons::Icons,
     pub chat: ChatState,
     pub minimap_zoom: f32,
+    pub audio: eqoxide_core::audio_settings::AudioSettings,
     cmds: Vec<UiCmd>,
     /// Transient windows the user dismissed with the ✕ this session; cleared
     /// when the window's game-state gate goes false, so the next session
@@ -152,6 +155,7 @@ impl UiState {
             icons: icons::Icons::new(icons_dir),
             chat: ChatState::default(),
             minimap_zoom: 1.0,
+            audio: eqoxide_core::audio_settings::AudioSettings::load(),
             cmds: Vec::new(),
             dismissed: std::collections::HashSet::new(),
             theme_applied: false,
@@ -287,6 +291,7 @@ impl UiState {
                 zone_map,
                 zone_map_error,
                 minimap_zoom: &mut self.minimap_zoom,
+                audio: &mut self.audio,
                 fps,
             };
             let win_t0 = eqoxide_ipc::enabled().then(std::time::Instant::now);
@@ -758,6 +763,7 @@ mod tests {
             let mut icons = icons::Icons::new(None);
             let mut chat = ChatState::default();
             let mut minimap_zoom = 1.0f32;
+            let mut audio = eqoxide_core::audio_settings::AudioSettings::default();
             // A few settle frames per "session": with the `MAP_FOOTER_HEIGHT`
             // fix in `windows/map.rs`, the map body's measured size already
             // matches what it was given on frame 0 (no settling actually
@@ -783,6 +789,7 @@ mod tests {
                         zone_map: None,
                         zone_map_error: None,
                         minimap_zoom: &mut minimap_zoom,
+                        audio: &mut audio,
                         fps: 60.0,
                     };
                     chrome::eq_window(ctx, &mut sys, map_def, screen, |ui| {

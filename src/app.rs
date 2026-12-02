@@ -516,6 +516,10 @@ pub struct App {
     /// The window system: registry-driven windows, per-character layout
     /// persistence, icon atlases, chat state (#162).
     ui_state: crate::ui::UiState,
+    /// Zone music, positional ambience and effects (#226). Silent no-op without an output device.
+    audio: eqoxide_audio::AudioSystem,
+    /// When the audio settings last changed in the UI and have not been written to disk yet.
+    audio_dirty_since: Option<std::time::Instant>,
     /// Asset-sync progress fraction (0.0–1.0) shown on the loading screen; None when not syncing.
     sync_progress: std::sync::Arc<std::sync::Mutex<Option<f32>>>,
     /// Set to Some(Ok(())) when the common-model sync finishes, Some(Err(LoaderFailure)) on failure
@@ -669,6 +673,11 @@ impl App {
             testzone_mode,
             headless,
             show_debug: false,
+            audio: eqoxide_audio::AudioSystem::new(
+                crate::asset_sync::CacheDirs::resolve().models_dir(),
+                ui_state.audio,
+            ),
+            audio_dirty_since: None,
             ui_state,
             sync_progress: Arc::new(Mutex::new(None)),
             sync_done:     Arc::new(Mutex::new(None)),
@@ -904,6 +913,11 @@ impl App {
                 // Best-effort: if it's absent, load_door_models falls back to plain boxes.
                 let _ = crate::asset_sync::sync_set(
                     &sync, &format!("zonedoors/{zone_name}"), &cache, &mut |_| {});
+                // Zone music + positional ambience (#226). Best-effort: a server without audio
+                // sets just leaves the zone silent.
+                for set in [format!("sound/{zone_name}"), format!("music/{zone_name}")] {
+                    let _ = crate::asset_sync::sync_set(&sync, &set, &cache, &mut |_| {});
+                }
                 set_status("Reading zone geometry…");
                 assets::ZoneAssets::from_glb(&cache.models_dir().join(format!("{zone_name}.glb")))
             })();
@@ -996,6 +1010,10 @@ impl App {
             return;   // `loading` stays true: the CURRENT zone's own load is still in flight.
         }
 
+        // The zone's sound sets finished syncing before this reply was sent (best-effort).
+        self.audio.reload_table();
+        self.audio.enter_zone(&self.current_zone);
+
         // Path for this zone's door/object models — from the asset-server cache ("zonedoors/<zone>"
         // set), as a pre-baked GLB. Best-effort: if absent, load_door_models falls back to boxes.
         let cache_models = crate::asset_sync::CacheDirs::resolve().models_dir();
@@ -1039,6 +1057,27 @@ impl App {
         self.zone_map  = load.zone_map;
         self.loading   = false;
         *self.load_status.lock().unwrap() = String::new();
+    }
+
+    /// Apply UI audio edits (persisted once they settle) and advance positional ambience.
+    fn update_audio(&mut self, dt: f32) {
+        if self.ui_state.audio != self.audio.settings() {
+            self.audio.set_settings(self.ui_state.audio);
+            self.audio_dirty_since = Some(std::time::Instant::now());
+        }
+        // A slider drag changes the value every frame; write once it has been still for a second.
+        if self.audio_dirty_since.is_some_and(|t| t.elapsed() > std::time::Duration::from_secs(1)) {
+            self.audio.settings().save();
+            self.audio_dirty_since = None;
+        }
+        let gs = &self.game_state_view;
+        // Night for emitter day/night slots: the same dusk/dawn window the sky uses is not
+        // exposed, so use the EQ day/night convention (dark 19:00–06:00).
+        let night = self.scene.eq_clock.as_ref().is_some_and(|c| {
+            let h = c.hour_of_day();
+            !(6.0..19.0).contains(&h)
+        });
+        self.audio.tick(dt, [gs.player_x, gs.player_y, gs.player_z], night);
     }
 
     /// #595 review F3 — the "stuck in `pending` forever" backstop.
@@ -1474,6 +1513,7 @@ impl App {
         // Compute dt at the very top so it's available for animation before SceneState is built.
         let now = std::time::Instant::now();
         let dt  = (now - self.last_frame_time).as_secs_f32().min(0.1);
+        self.update_audio(dt);
         self.last_frame_time = now;
 
         // Wall-clock since the previous rendered frame, for the profile overlay's "frame" / fps line.

@@ -144,7 +144,7 @@ fn main() {
             Ok(sync) => {
                 // gamedata = string table / spells / maps; gameequip = worn-armor texture + held-
                 // weapon S3D archives. Both land in the cache so nothing is read from ~/eq_assets.
-                for set in ["gamedata", "gameequip"] {
+                for set in ["gamedata", "gameequip", "sound/common"] {
                     if let Err(e) = eqoxide::asset_sync::sync_set(
                         &sync, set, &cache, &mut |_| {})
                     {
