@@ -853,7 +853,8 @@ fn apply_char_inventory(gs: &mut GameState, p: &[u8]) {
     gs.inventory_received = true;
     if item_count == 0 { return; }
     let mut off = 4usize;
-    let mut items = Vec::with_capacity(item_count);
+    // `item_count` is an unvalidated wire u32: cap the pre-allocation (the loop breaks on short data).
+    let mut items = Vec::with_capacity(item_count.min(4096));
     for _ in 0..item_count {
         if off >= p.len() { break; }
         let Some((item, consumed)) = crate::item::parse_rof2_item(&p[off..]) else {
@@ -2339,7 +2340,7 @@ fn apply_guild_list(gs: &mut GameState, payload: &[u8]) {
     let count = u32::from_le_bytes([payload[64], payload[65], payload[66], payload[67]]) as usize;
     // VARIABLE-LENGTH: `count` (id, name) records; a short packet stops the loop — non-panicking.
     let mut r = WireReader::new(&payload[68..], "OP_GuildsList");
-    let mut names = std::collections::HashMap::with_capacity(count);
+    let mut names = std::collections::HashMap::with_capacity(count.min(4096));
     for _ in 0..count {
         let Some(id) = r.try_u32() else { break; };
         let Some(name) = r.try_cstr() else { break; };

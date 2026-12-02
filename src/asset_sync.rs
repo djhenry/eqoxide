@@ -5,6 +5,19 @@
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
+fn is_blake3_hex(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// A manifest file path is server-controlled: accept only relative paths of plain components so a
+/// hostile manifest can't write outside `models/` (`..`, absolute paths, drive prefixes).
+fn safe_relative_path(p: &str) -> bool {
+    use std::path::Component;
+    !p.is_empty()
+        && !p.contains('\\')
+        && std::path::Path::new(p).components().all(|c| matches!(c, Component::Normal(_)))
+}
+
 pub fn blake3_hex(bytes: &[u8]) -> String {
     blake3::hash(bytes).to_hex().to_string()
 }
@@ -34,21 +47,29 @@ impl CacheDirs {
         self.root.join("models")
     }
 
-    fn cas_path(&self, hash: &str) -> PathBuf {
-        self.cas_dir().join(hash)
+    /// `hash` comes from the server manifest, so it must be a plain 64-char hex digest before it
+    /// is allowed to name a file under `cas/`.
+    fn cas_path(&self, hash: &str) -> std::io::Result<PathBuf> {
+        if !is_blake3_hex(hash) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("invalid chunk hash {hash:?}"),
+            ));
+        }
+        Ok(self.cas_dir().join(hash))
     }
 
     pub fn cas_has(&self, hash: &str) -> bool {
-        self.cas_path(hash).exists()
+        self.cas_path(hash).map(|p| p.exists()).unwrap_or(false)
     }
 
     pub fn cas_get(&self, hash: &str) -> std::io::Result<Vec<u8>> {
-        std::fs::read(self.cas_path(hash))
+        std::fs::read(self.cas_path(hash)?)
     }
 
     pub fn cas_put(&self, bytes: &[u8]) -> std::io::Result<String> {
         let hash = blake3_hex(bytes);
-        let path = self.cas_path(&hash);
+        let path = self.cas_path(&hash)?;
         if !path.exists() {
             std::fs::create_dir_all(self.cas_dir())?;
             let tmp = path.with_extension("tmp");
@@ -298,6 +319,9 @@ pub fn reassemble(cache: &CacheDirs, entry: &FileEntry) -> anyhow::Result<()> {
     let got = blake3_hex(&bytes);
     if got != entry.blake3 {
         anyhow::bail!("blake3 mismatch for {}: expected {} got {got}", entry.path, entry.blake3);
+    }
+    if !safe_relative_path(&entry.path) {
+        anyhow::bail!("unsafe manifest path {:?}", entry.path);
     }
     let out_path = cache.models_dir().join(&entry.path);
     if let Some(parent) = out_path.parent() {
@@ -557,6 +581,16 @@ fn test_manifest(set: &str, files: Vec<FileEntry>) -> Manifest {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn rejects_unsafe_manifest_paths_and_chunk_hashes() {
+        for bad in ["../x", "a/../../x", "/etc/passwd", "", "a\\b", "./.."] {
+            assert!(!super::safe_relative_path(bad), "{bad:?}");
+        }
+        assert!(super::safe_relative_path("zones/qeynos.glb"));
+        assert!(!super::is_blake3_hex("../../etc/passwd"));
+        assert!(super::is_blake3_hex(&"a".repeat(64)));
+    }
+
     use super::*;
 
     #[test]
