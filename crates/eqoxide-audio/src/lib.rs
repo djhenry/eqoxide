@@ -28,6 +28,49 @@ const MAX_ONE_SHOTS: usize = 24;
 /// Concurrent looping ambient voices.
 const MAX_LOOPS: usize = 8;
 
+/// An endlessly looping Ogg file. rodio's `repeat_infinite()` cannot be used: it buffers the
+/// source by `current_span_len()`, which the Vorbis decoder reports as 0 until its first packet is
+/// decoded, so the buffer sees an empty stream and the loop is silent. Reopening the file when it
+/// ends has no such dependency.
+pub struct LoopingFile {
+    path: PathBuf,
+    inner: Decoder<BufReader<File>>,
+}
+
+impl LoopingFile {
+    pub fn open(path: &Path) -> Option<Self> {
+        Some(LoopingFile { path: path.to_path_buf(), inner: AudioSystem::open(path)? })
+    }
+}
+
+impl Iterator for LoopingFile {
+    type Item = <Decoder<BufReader<File>> as Iterator>::Item;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if let Some(v) = self.inner.next() {
+            return Some(v);
+        }
+        // End of file: start over. A file that vanished or is empty ends the loop.
+        self.inner = AudioSystem::open(&self.path)?;
+        self.inner.next()
+    }
+}
+
+impl Source for LoopingFile {
+    fn current_span_len(&self) -> Option<usize> {
+        None
+    }
+    fn channels(&self) -> rodio::ChannelCount {
+        self.inner.channels()
+    }
+    fn sample_rate(&self) -> rodio::SampleRate {
+        self.inner.sample_rate()
+    }
+    fn total_duration(&self) -> Option<std::time::Duration> {
+        None
+    }
+}
+
 pub struct AudioSystem {
     root: PathBuf,
     settings: AudioSettings,
@@ -133,10 +176,10 @@ impl AudioSystem {
 
         let Some(sink) = &self.sink else { return };
         let track = self.root.join("music").join(format!("{zone}.ogg"));
-        if let Some(dec) = Self::open(&track) {
+        if let Some(looped) = LoopingFile::open(&track) {
             let p = Player::connect_new(sink.mixer());
             p.set_volume(self.settings.music_gain());
-            p.append(dec.repeat_infinite());
+            p.append(looped);
             self.music = Some(p);
         }
     }
@@ -211,10 +254,10 @@ impl AudioSystem {
                 continue;
             }
             let (Some(sink), Some(path)) = (&self.sink, self.ogg_path(&name)) else { continue };
-            let Some(dec) = Self::open(&path) else { continue };
+            let Some(looped) = LoopingFile::open(&path) else { continue };
             let p = Player::connect_new(sink.mixer());
             p.set_volume(gain * amb);
-            p.append(dec.repeat_infinite());
+            p.append(looped);
             self.loops.insert(i, (p, gain));
         }
         self.emitter_voices.retain(|_, p| !p.empty());

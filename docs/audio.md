@@ -9,7 +9,7 @@ The client ships no native audio. Every sound is Ogg Vorbis baked by the asset s
 | `sound/<zone>` | `sound/<zone>/emitters.json` | positional ambience for the zone |
 | `music/<zone>` | `music/<zone>.ogg` | looping zone music |
 
-`sound/common` syncs at startup; the zone sets sync best-effort with the zone's other assets, so a
+`sound/common` syncs at startup; the zone sets sync best-effort before the zone geometry (so a zone that fails to load still gets sound), so a
 server without audio just leaves the game silent. With no output device the audio system is a
 no-op.
 
@@ -25,6 +25,7 @@ playback, voice caps, path-traversal guard). Volumes and mute live in `AudioSett
 - `GlobalSfx` emitter slots (indices into an exe-baked table) are not played.
 - Not wired yet: combat/spell/UI sound triggers. `AudioSystem::play_number` and
   `play_number_at` exist for them.
+- Zone music and looping ambience use `LoopingFile`, not rodio `repeat_infinite()` (silent for Vorbis).
 - `.xmi` MIDI music is not baked (needs a soundfont).
 - One-shot ambience repeats on a fixed random 4-10 s gap, and an emitter never overlaps its own
   previous clip. The `repeat_*` bytes in `_sounds.eff` are not delays for the zone-bank emitters

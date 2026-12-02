@@ -891,6 +891,12 @@ impl App {
             let loaded = (|| -> anyhow::Result<assets::ZoneAssets> {
                 // One login covers BOTH sets below.
                 let sync = crate::asset_sync::AssetSync::login(&url, &user, &pass)?;
+                // Zone music + positional ambience (#226). Best-effort and BEFORE the geometry
+                // sync, so a zone whose geometry fails to load (e.g. an EQG zone the server has
+                // not baked) still gets its sound.
+                for set in [format!("sound/{zone_name}"), format!("music/{zone_name}")] {
+                    let _ = crate::asset_sync::sync_set(&sync, &set, &cache, &mut |_| {});
+                }
                 set_status("Verifying zone assets…");
                 let dl_status = load_status.clone();
                 crate::asset_sync::sync_set(&sync, &format!("zone/{zone_name}"), &cache, &mut |p| {
@@ -913,11 +919,6 @@ impl App {
                 // Best-effort: if it's absent, load_door_models falls back to plain boxes.
                 let _ = crate::asset_sync::sync_set(
                     &sync, &format!("zonedoors/{zone_name}"), &cache, &mut |_| {});
-                // Zone music + positional ambience (#226). Best-effort: a server without audio
-                // sets just leaves the zone silent.
-                for set in [format!("sound/{zone_name}"), format!("music/{zone_name}")] {
-                    let _ = crate::asset_sync::sync_set(&sync, &set, &cache, &mut |_| {});
-                }
                 set_status("Reading zone geometry…");
                 assets::ZoneAssets::from_glb(&cache.models_dir().join(format!("{zone_name}.glb")))
             })();
