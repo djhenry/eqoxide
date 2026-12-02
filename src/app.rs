@@ -1326,9 +1326,7 @@ impl App {
         }
     }
 
-    /// Mark the app active (render at full rate for `ACTIVE_LINGER`) and request a redraw now. Called
-    /// from input handlers and whenever `poll_external` finds pending work.
-    /// Simulation ticks per second in `--headless` mode. Matches the ~60 fps the windowed loop runs
+    /// Simulation tick period in `--headless` mode. Matches the ~60 fps the windowed loop runs
     /// at while anything is happening, so the controller steps with the same `dt`.
     const HEADLESS_TICK: std::time::Duration = std::time::Duration::from_millis(16);
 
@@ -1364,6 +1362,8 @@ impl App {
         drop(self.frame_req.lock().unwrap().take());
     }
 
+    /// Mark the app active (render at full rate for `ACTIVE_LINGER`) and request a redraw now. Called
+    /// from input handlers and whenever `poll_external` finds pending work.
     fn wake(&mut self) {
         self.active_until = std::time::Instant::now() + Self::ACTIVE_LINGER;
         // Clear the surface-retry streak: a window event means whatever was wrong with the surface

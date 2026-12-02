@@ -38,7 +38,7 @@ already exists at that path, eqoxide removes it and logs a warning before bindin
 
 Add `--headless` to run the client with no window, GPU or display server (a server, a container, RL
 training). It requires `--agent-socket`, since with no window the socket is the only interface, and
-is refused with `--testzone` and `--profile`, which exist only to draw something.
+is refused with `--testzone`, `--profile` and `--preview-glb`, which exist only to draw something.
 
 ```
 eqoxide --headless --agent-socket /tmp/eqoxide-agent.sock
@@ -46,9 +46,9 @@ eqoxide --headless --agent-socket /tmp/eqoxide-agent.sock
 
 It is the same simulation the windowed client runs (login, zone load, movement, collision, combat),
 ticked at about 60 Hz without winit or wgpu. Zone terrain and collision still download and build
-through the same loader. Two things differ: character
-models are not loaded (they are render-only), and `observe.frame` replies `unavailable` at once
-because no frame is ever rendered.
+through the same loader. Two things differ: character models are not loaded (they are
+render-only), and `observe.frame` replies `unavailable` on the next tick because no frame is ever
+rendered.
 
 ## Connecting
 
