@@ -523,6 +523,10 @@ pub struct App {
     audio_dirty_since: Option<std::time::Instant>,
     /// The newest combat/spell sound cue already played (`GameState::sound_cues`).
     last_sound_seq: u64,
+    /// The player's own movement sounds, the loot window's last state, and the rain's thunder.
+    footsteps: eqoxide_core::footsteps::Footsteps,
+    loot_was_open: bool,
+    thunder: eqoxide_core::thunder::Thunder,
     /// Asset-sync progress fraction (0.0–1.0) shown on the loading screen; None when not syncing.
     sync_progress: std::sync::Arc<std::sync::Mutex<Option<f32>>>,
     /// Set to Some(Ok(())) when the common-model sync finishes, Some(Err(LoaderFailure)) on failure
@@ -684,6 +688,9 @@ impl App {
             }),
             audio_dirty_since: None,
             last_sound_seq: 0,
+            footsteps: Default::default(),
+            loot_was_open: false,
+            thunder: Default::default(),
             ui_state,
             sync_progress: Arc::new(Mutex::new(None)),
             sync_done:     Arc::new(Mutex::new(None)),
@@ -1097,6 +1104,32 @@ impl App {
         audio.tick(dt, listener, night);
         for cue in eqoxide_core::sound_cue::take_new(&gs.sound_cues, &mut self.last_sound_seq) {
             audio.play_cue(&cue, listener);
+        }
+
+        // Sounds the app derives from what it sees each frame rather than from a packet. Heard at
+        // the player (no position), so they are at full volume on the Effects bus.
+        let local = |n| eqoxide_core::sound_cue::SoundCue {
+            seq: 0,
+            sound: eqoxide_core::sound_cue::CueSound::Number(n),
+            at: None,
+        };
+        if !self.loading && !self.scene.disconnected && !gs.player_dead {
+            if let Some(n) = self.footsteps.update(self.controller.pos, self.on_ground, self.controller.in_water, dt) {
+                audio.play_cue(&local(n), listener);
+            }
+        }
+        if gs.loot_session_active != self.loot_was_open {
+            self.loot_was_open = gs.loot_session_active;
+            let n = if self.loot_was_open {
+                eqoxide_core::sound_cue::number::CHEST_OPEN
+            } else {
+                eqoxide_core::sound_cue::number::CHEST_CLOSE
+            };
+            audio.play_cue(&local(n), listener);
+        }
+        let raining = gs.world.weather.kind == eqoxide_core::weather::WeatherKind::Rain && gs.world.weather.intensity > 0;
+        if let Some(n) = self.thunder.update(dt, raining) {
+            audio.play_cue(&local(n), listener);
         }
     }
 

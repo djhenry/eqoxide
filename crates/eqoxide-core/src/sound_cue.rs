@@ -46,6 +46,11 @@ pub mod number {
     pub const STEP_WALK: [u32; 2] = [151, 152];
     /// `StepRun2/3.WAV`.
     pub const STEP_RUN: [u32; 2] = [153, 154];
+    /// `thunder1/2.wav`.
+    pub const THUNDER: [u32; 2] = [143, 144];
+    /// `WaterIn.WAV` / `WaterOut.WAV` — entering and leaving water.
+    pub const WATER_IN: u32 = 100;
+    pub const WATER_OUT: u32 = 99;
     /// `jumpland.WAV`, and `fall_hit.WAV` for a hard fall.
     pub const JUMP_LAND: u32 = 114;
     pub const FALL_HIT: u32 = 115;
@@ -83,6 +88,24 @@ pub fn melee_hit_number(skill: u32, variant: usize) -> u32 {
         21 | 23 | 28 | 52 => number::PUNCH_HIT, // dragon punch, eagle strike, hand to hand, tiger claw
         _ => number::MELEE_HIT[variant % number::MELEE_HIT.len()],
     }
+}
+
+/// The sound a door makes opening or closing. The install has wood, metal and stone doors but
+/// nothing says which a door model is, so this guesses from the model name and defaults to wood.
+/// Lifts and platforms are silent.
+pub fn door_number(model: &str, opentype: u8, open: bool) -> Option<u32> {
+    if opentype == crate::lift::LIFT_OPENTYPE {
+        return None;
+    }
+    let m = model.to_ascii_uppercase();
+    let (o, c) = if m.contains("STONE") || m.contains("ROCK") {
+        (number::DOOR_STONE_OPEN, number::DOOR_STONE_CLOSE)
+    } else if m.contains("METAL") || m.contains("IRON") || m.contains("GATE") || m.contains("PORT") {
+        (number::DOOR_METAL_OPEN, number::DOOR_METAL_CLOSE)
+    } else {
+        (number::DOOR_WOOD_OPEN, number::DOOR_WOOD_CLOSE)
+    };
+    Some(if open { o } else { c })
 }
 
 /// The swing that does not connect: heavier for two-handed weapons.
@@ -157,6 +180,15 @@ mod tests {
         assert_eq!(melee_hit_number(250, 0), number::MELEE_HIT[0]);
         assert_eq!(melee_miss_number(3), number::SWING_BIG);
         assert_eq!(melee_miss_number(1), number::SWING);
+    }
+
+    #[test]
+    fn doors_pick_a_material_by_name_and_lifts_are_silent() {
+        assert_eq!(door_number("DOOR1", 5, true), Some(number::DOOR_WOOD_OPEN));
+        assert_eq!(door_number("DOOR1", 5, false), Some(number::DOOR_WOOD_CLOSE));
+        assert_eq!(door_number("IRONGATE", 5, true), Some(number::DOOR_METAL_OPEN));
+        assert_eq!(door_number("StoneDoor", 5, false), Some(number::DOOR_STONE_CLOSE));
+        assert_eq!(door_number("ELEVATOR", crate::lift::LIFT_OPENTYPE, true), None);
     }
 
     #[test]

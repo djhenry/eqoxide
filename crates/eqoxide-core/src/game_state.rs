@@ -2142,8 +2142,18 @@ impl GameState {
 
     /// Apply a server door-state change. Unknown door ids are ignored.
     pub fn set_door_open(&mut self, door_id: u8, open: bool) {
+        let mut sound = None;
         if let Some(d) = self.world.doors.get_mut(&door_id) {
+            if d.is_open != open {
+                // `is_open` is true-for-moved only for lifts; for a door, "open" is the XOR with
+                // `invert_state`, which is what the player sees.
+                let visibly_open = open != d.invert_state;
+                sound = crate::sound_cue::door_number(&d.name, d.opentype, visibly_open).map(|n| (n, [d.x, d.y, d.z]));
+            }
             d.is_open = open;
+        }
+        if let Some((n, at)) = sound {
+            self.push_sound(n, Some(at));
         }
         self.plan_lift_revert(door_id, std::time::Instant::now());
     }

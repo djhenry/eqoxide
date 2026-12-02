@@ -31,6 +31,8 @@ pub mod charname;
 pub mod config;
 pub mod coord;
 pub mod creature_sound;
+pub mod footsteps;
+pub mod thunder;
 pub mod eqstr;
 pub mod game_state;
 pub mod lift;

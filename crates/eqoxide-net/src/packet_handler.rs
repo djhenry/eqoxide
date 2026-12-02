@@ -1016,6 +1016,7 @@ fn apply_shop_player_buy(gs: &mut GameState, p: &[u8]) {
     let msg = format!("Bought item (slot {itemslot}) x{quantity} for {price}c");
     gs.log_msg("merchant", &msg);
     gs.push_event("merchant", "bought", "", true, &msg);
+    gs.push_sound(eqoxide_core::sound_cue::number::BUY, None);
     tracing::info!("EQ: buy confirmed — itemslot={itemslot} qty={quantity} price={price}");
 
     // The server HAS taken the coin (TakeMoneyFromPP). If our local snapshot can't cover the price
@@ -1124,11 +1125,15 @@ fn apply_completed_tasks(gs: &mut GameState, p: &[u8]) {
     // Each entry is at least 9 bytes (task_id u32 + empty-title null byte + completed_time u32);
     // clamp so a malformed/truncated count can't spin the loop needlessly.
     let count = r.try_u32().unwrap_or(0).min((p.len() as u32 / 9).max(1));
+    let mut finished = false;
     for _ in 0..count {
         let Some(task_id) = r.try_u32() else { break; };
         let Some(title) = r.try_cstr() else { break; };
         let Some(completed_time) = r.try_u32() else { break; };
         if task_id == 0 { continue; }
+        // A task we knew as active that now shows as completed was just finished; the same list also
+        // arrives as history at login (no active entry, or already completed), which stays quiet.
+        finished |= gs.tasks.get(&task_id).is_some_and(|t| t.status == eqoxide_core::game_state::TaskStatus::Active);
         let task = gs.tasks.entry(task_id).or_insert_with(|| eqoxide_core::game_state::ActiveTask {
             task_id, ..Default::default()
         });
@@ -1140,6 +1145,9 @@ fn apply_completed_tasks(gs: &mut GameState, p: &[u8]) {
         } else {
             gs.completed_task_history.push(eqoxide_core::game_state::CompletedTaskEntry { task_id, title, completed_time });
         }
+    }
+    if finished {
+        gs.push_sound(eqoxide_core::sound_cue::number::QUEST_DONE, None);
     }
 }
 
@@ -2224,9 +2232,12 @@ fn apply_level_update(gs: &mut GameState, payload: &[u8]) {
     let lu    = unsafe { safe_read::<LevelUpdate_S>(payload) };
     let level = lu.level;
     let gained = gs.player_level != 0 && level > gs.player_level;
+    let lost = gs.player_level != 0 && level < gs.player_level;
     gs.player_level = level;
     if gained {
         gs.push_sound(eqoxide_core::sound_cue::number::LEVEL_UP, None);
+    } else if lost {
+        gs.push_sound(eqoxide_core::sound_cue::number::LEVEL_DOWN, None);
     }
     gs.log_msg("exp", &format!("*** Level {}! ***", level));
 }
@@ -4537,6 +4548,64 @@ mod tests {
         death[0..4].copy_from_slice(&50u32.to_le_bytes());
         apply_death(&mut gs, &death);
         assert_eq!(gs.sound_cues.back().unwrap().sound, creature(CreatureSound::Die));
+    }
+
+    /// #226: world and UI events raise their cues, and the same events replayed at login do not.
+    #[test]
+    fn doors_level_loss_purchases_and_finished_quests_raise_cues() {
+        use super::{apply_level_update, apply_shop_player_buy};
+        use eqoxide_core::sound_cue::{number as snd, CueSound};
+        let last = |gs: &GameState| gs.sound_cues.back().map(|c| c.sound);
+
+        // a wooden door opening sounds where the door is; a repeated packet for the same state does not
+        let mut gs = GameState::new();
+        gs.upsert_door(eqoxide_core::game_state::Door {
+            door_id: 3, name: "DOOR1".into(), x: 10.0, y: 20.0, z: 5.0, heading: 0.0, incline: 0, size: 100,
+            opentype: 5, door_param: 0, invert_state: false, is_open: false,
+        });
+        assert!(gs.sound_cues.is_empty(), "spawning a door is silent");
+        gs.set_door_open(3, true);
+        assert_eq!(last(&gs), Some(CueSound::Number(snd::DOOR_WOOD_OPEN)));
+        assert_eq!(gs.sound_cues.back().unwrap().at, Some([10.0, 20.0, 5.0]));
+        gs.set_door_open(3, true);
+        assert_eq!(gs.sound_cues.len(), 1);
+        gs.set_door_open(3, false);
+        assert_eq!(last(&gs), Some(CueSound::Number(snd::DOOR_WOOD_CLOSE)));
+
+        // an inverted door that goes to "is_open = false" is visibly open
+        let mut gs = GameState::new();
+        gs.upsert_door(eqoxide_core::game_state::Door {
+            door_id: 4, name: "DOOR1".into(), x: 0.0, y: 0.0, z: 0.0, heading: 0.0, incline: 0, size: 100,
+            opentype: 5, door_param: 0, invert_state: true, is_open: true,
+        });
+        gs.set_door_open(4, false);
+        assert_eq!(last(&gs), Some(CueSound::Number(snd::DOOR_WOOD_OPEN)));
+
+        // losing a level
+        let mut gs = GameState::new();
+        gs.player_level = 10;
+        let mut lu = vec![0u8; 12];
+        lu[0..4].copy_from_slice(&9u32.to_le_bytes());
+        apply_level_update(&mut gs, &lu);
+        assert_eq!(last(&gs), Some(CueSound::Number(snd::LEVEL_DOWN)));
+
+        // a confirmed purchase
+        let mut gs = GameState::new();
+        gs.coin = [1, 0, 0, 0];
+        apply_shop_player_buy(&mut gs, &[0u8; 32]);
+        assert_eq!(last(&gs), Some(CueSound::Number(snd::BUY)));
+
+        // a task that was active completing sounds; the history replayed at login does not
+        let mut gs = GameState::new();
+        let p = build_completed_tasks(&[(700, "Old Business", 1)]);
+        apply_completed_tasks(&mut gs, &p);
+        assert!(gs.sound_cues.is_empty(), "history at login is quiet");
+        gs.tasks.insert(701, eqoxide_core::game_state::ActiveTask {
+            task_id: 701, title: "Kill Rats".into(), status: TaskStatus::Active, ..Default::default()
+        });
+        let p = build_completed_tasks(&[(701, "Kill Rats", 2)]);
+        apply_completed_tasks(&mut gs, &p);
+        assert_eq!(last(&gs), Some(CueSound::Number(snd::QUEST_DONE)));
     }
 
     #[test]
