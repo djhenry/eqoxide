@@ -5,7 +5,7 @@ The client ships no native audio. Every sound is Ogg Vorbis baked by the asset s
 
 | Set | Files | Used for |
 |-----|-------|----------|
-| `sound/common` | `sound/ogg/<name>.ogg` | the ambient sounds emitters refer to |
+| `sound/common` | `sound/common/sounds.json`, `sound/ogg/<name>.ogg` | sound number → file table; the sounds emitters and cues refer to |
 | `sound/<zone>` | `sound/<zone>/emitters.json` | positional ambience for the zone |
 | `music/<zone>` | `music/<zone>.ogg` | looping zone music |
 
@@ -37,12 +37,34 @@ full volume to 20 units, silent at 200), `AudioSystem` (rodio playback). Volumes
   current zone once it has loaded; entering the same zone again is a no-op.
 - Caps: 8 looping and 24 one-shot ambient voices. An emitter never overlaps its own previous clip.
 
+## Combat and spell cues
+
+Packet handlers call `GameState::push_sound(number, position)` (`eqoxide-core::sound_cue`); the
+numbers are `soundassets.txt` entries, resolved to files through `sound/common/sounds.json`. The
+queue is bounded and sequence-numbered because the app only sees published snapshots: `update_audio`
+plays the cues newer than the last it played. They run on the Effects bus, fade with distance from
+the player like ambience (full to 20 units, silent at 200), and are capped at 16 at once.
+
+| Event (source) | Sound |
+|----------------|-------|
+| melee hit (`OP_Damage`, damage > 0) | `FlshHit1/2`, at the target |
+| melee miss (damage 0) | `Swing`, at the swinger |
+| blocked / parried / riposted / dodged (-1..-4) | `SwordBlk`, at the target |
+| harmful spell lands (`OP_Damage` with a spell id) | `SpelHit1-4`, at the target |
+| beneficial spell lands | `SpelGdHt`, at the target |
+| the player's own cast begins (`OP_BeginCast`) | `SpelCast` |
+| level gained (`OP_LevelUpdate`, not the zone-in seed) | `LevelUp` |
+
+These are the generic classic effects, not per-spell or per-weapon: the native client picks a
+spell's sounds from its spell-effect record and a creature's from its model, which are not baked
+yet. `animationsounds.txt` (animation code → sound) is baked by the asset server but not used.
+
 ## Assumptions and not yet done
 
 - Emitter x/y are stored negated relative to server coordinates (same as zone map files). This
   was inferred from the map convention, not yet confirmed in-game.
 - `GlobalSfx` emitter slots (indices into an exe-baked table) are not played.
-- No combat, spell or UI sound triggers yet, so the Effects volume has nothing to control.
+- UI sounds (buttons, doors, loot) are not wired; only the combat and spell cues below are.
 - `.xmi` MIDI music is not baked (needs a soundfont).
 - One-shot ambience repeats on a fixed random 4-10 s gap. The `repeat_*` bytes in `_sounds.eff`
   are not delays for the zone-bank emitters (they mirror the radius), so the client ignores them;

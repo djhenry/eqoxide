@@ -38,6 +38,7 @@ pub mod physics;
 pub mod race_class;
 pub mod region_map;
 pub mod skills;
+pub mod sound_cue;
 pub mod sky;
 pub mod spells;
 pub mod ucs;

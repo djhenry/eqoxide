@@ -1849,6 +1849,7 @@ pub fn apply_begin_cast(gs: &mut GameState, p: &[u8]) {
         // Sets gs.casting AND pushes a `combat`/`cast_begin` event — casting used to be tracked
         // purely internally, so an agent had no way to learn the cast had even started. (eqoxide#348)
         gs.begin_cast(spell_id, cast_ms);
+        gs.push_sound(eqoxide_core::sound_cue::number::SPELL_CAST, None);
     }
 }
 
@@ -2083,6 +2084,30 @@ fn apply_exp_update(gs: &mut GameState, payload: &[u8]) {
 // field as 0x0000FFFF. A bare `spellid != 0` check therefore treats every melee swing as a
 // spell cast. See ~/git/eq_kb/combat-damage-struct.md.
 const SPELL_UNKNOWN: u32 = 0xFFFF;
+/// The sound an OP_Damage makes (#226): a spell landing, a melee hit, a swing that missed, or an
+/// attack that was blocked. Other special outcomes (invulnerable, rune) are silent. Positioned at the
+/// target, except a miss, which is heard at the swinger.
+fn raise_combat_sound(gs: &mut GameState, source_id: u32, target_id: u32, spellid: u32, damage: i32) {
+    use eqoxide_core::sound_cue::number as snd;
+    let variant = gs.next_sound_seq as usize;
+    let at_target = gs.spawn_pos(target_id);
+    if spellid != 0 && spellid != SPELL_UNKNOWN {
+        let beneficial = eqoxide_core::spells::global().is_some_and(|d| d.is_beneficial(spellid));
+        let number = if beneficial { snd::SPELL_LANDS_GOOD } else { snd::SPELL_LANDS_BAD[variant % snd::SPELL_LANDS_BAD.len()] };
+        gs.push_sound(number, at_target);
+        return;
+    }
+    match damage {
+        d if d > 0 => gs.push_sound(snd::MELEE_HIT[variant % snd::MELEE_HIT.len()], at_target),
+        0 => {
+            let at = gs.spawn_pos(source_id);
+            gs.push_sound(snd::SWING, at);
+        }
+        -4..=-1 => gs.push_sound(snd::BLOCKED, at_target),
+        _ => {}
+    }
+}
+
 fn apply_combat_damage(gs: &mut GameState, payload: &[u8]) {
     if payload.len() < 13 { return; }
     let target_id = u16::from_le_bytes([payload[0], payload[1]]) as u32;
@@ -2129,6 +2154,7 @@ fn apply_combat_damage(gs: &mut GameState, payload: &[u8]) {
     };
     tracing::info!("EQ: combat: {msg}");
     gs.log_msg("combat", &msg);
+    raise_combat_sound(gs, source_id, target_id, spellid, damage);
 
     // #1005: NO local HP arithmetic here. The "optimistic local HP" block that used to sit at this
     // point (eqoxide#55) subtracted `damage`@9 from `gs.cur_hp` and recomputed `hp_pct` from it, to
@@ -2177,7 +2203,11 @@ fn apply_level_update(gs: &mut GameState, payload: &[u8]) {
     if payload.len() < SIZE_LEVEL_UPDATE { return; }
     let lu    = unsafe { safe_read::<LevelUpdate_S>(payload) };
     let level = lu.level;
+    let gained = gs.player_level != 0 && level > gs.player_level;
     gs.player_level = level;
+    if gained {
+        gs.push_sound(eqoxide_core::sound_cue::number::LEVEL_UP, None);
+    }
     gs.log_msg("exp", &format!("*** Level {}! ***", level));
 }
 
@@ -4407,6 +4437,62 @@ mod tests {
         }
     }
 
+    /// #226: combat raises sound cues, positioned where the sound is made.
+    #[test]
+    fn combat_damage_raises_sound_cues() {
+        use super::apply_combat_damage;
+        use eqoxide_core::sound_cue::number as snd;
+        let pkt = |target: u16, source: u16, spellid: u32, damage: i32| -> [u8; 13] {
+            let mut b = [0u8; 13];
+            b[0..2].copy_from_slice(&target.to_le_bytes());
+            b[2..4].copy_from_slice(&source.to_le_bytes());
+            b[5..9].copy_from_slice(&spellid.to_le_bytes());
+            b[9..13].copy_from_slice(&damage.to_le_bytes());
+            b
+        };
+        let mut gs = GameState::new();
+        gs.player_id = 7;
+        gs.player_x = 1.0; gs.player_y = 2.0; gs.player_z = 3.0;
+        let numbers = |gs: &GameState| gs.sound_cues.iter().map(|c| c.number).collect::<Vec<_>>();
+
+        apply_combat_damage(&mut gs, &pkt(7, 99, 0xFFFF, 12)); // hit on the player
+        assert!(snd::MELEE_HIT.contains(&numbers(&gs)[0]));
+        assert_eq!(gs.sound_cues[0].at, Some([1.0, 2.0, 3.0]), "heard where the target is");
+
+        apply_combat_damage(&mut gs, &pkt(7, 99, 0xFFFF, 0)); // a miss
+        assert_eq!(numbers(&gs)[1], snd::SWING);
+        assert_eq!(gs.sound_cues[1].at, None, "an unknown swinger is not positioned");
+
+        apply_combat_damage(&mut gs, &pkt(7, 99, 0xFFFF, -2)); // parried
+        assert_eq!(numbers(&gs)[2], snd::BLOCKED);
+
+        apply_combat_damage(&mut gs, &pkt(7, 99, 0xFFFF, -5)); // invulnerable: silent
+        assert_eq!(gs.sound_cues.len(), 3);
+
+        apply_combat_damage(&mut gs, &pkt(7, 99, 300, 40)); // a harmful spell (no spell db: not beneficial)
+        assert!(snd::SPELL_LANDS_BAD.contains(&numbers(&gs)[3]));
+    }
+
+    #[test]
+    fn own_cast_and_level_gain_raise_cues_but_a_first_level_does_not() {
+        use eqoxide_core::sound_cue::number as snd;
+        let mut gs = GameState::new();
+        gs.player_id = 7;
+        gs.player_level = 5;
+        use super::apply_level_update;
+        let mut lu = vec![0u8; 12]; // LevelUpdate_S
+        lu[0..4].copy_from_slice(&6u32.to_le_bytes());
+        apply_level_update(&mut gs, &lu);
+        assert_eq!(gs.sound_cues.back().map(|c| c.number), Some(snd::LEVEL_UP));
+
+        let n = gs.sound_cues.len();
+        let mut fresh = GameState::new(); // level 0 → the zone-in seed, not a gain
+        apply_level_update(&mut fresh, &lu);
+        assert_eq!(fresh.player_level, 6);
+        assert!(fresh.sound_cues.is_empty());
+        assert_eq!(gs.sound_cues.len(), n);
+    }
+
     #[test]
     fn apply_combat_damage_spell_is_not_a_melee_miss() {
         // #272: a spell landing via OP_Damage carries a non-zero spellid@5. A heal on a full target
@@ -6175,11 +6261,13 @@ mod tests {
         // NPC (caster 999) casting → ignored, no phantom cast bar.
         apply_begin_cast(&mut gs, &begin(999, 500, 3000));
         assert!(gs.casting.is_none(), "an NPC's cast must not set the player's cast bar");
+        assert!(gs.sound_cues.is_empty(), "and is not heard as the player's own cast");
         // The player's own cast (caster 42) → cast bar set with the real cast time (not garbage).
         apply_begin_cast(&mut gs, &begin(42, 700, 2500));
         let cs = gs.casting.as_ref().expect("player's own cast sets the bar");
         assert_eq!(cs.spell_id, 700);
         assert_eq!(cs.cast_ms, 2500);
+        assert_eq!(gs.sound_cues.back().map(|c| c.number), Some(eqoxide_core::sound_cue::number::SPELL_CAST));
     }
 
     #[test]

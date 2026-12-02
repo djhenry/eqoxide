@@ -18,7 +18,8 @@ pub mod manifest;
 
 use ambient::Ambient;
 use eqoxide_core::audio_settings::AudioSettings;
-use manifest::ZoneSounds;
+use eqoxide_core::sound_cue::SoundCue;
+use manifest::{SoundTable, ZoneSounds};
 use rodio::{Decoder, DeviceSinkBuilder, MixerDeviceSink, Player, Source};
 use std::collections::{HashMap, HashSet};
 use std::io::Cursor;
@@ -30,6 +31,8 @@ use std::sync::Arc;
 const MAX_ONE_SHOTS: usize = 24;
 /// Concurrent looping ambient voices (playing or being loaded).
 const MAX_LOOPS: usize = 8;
+/// Concurrent combat/spell effect voices; a melee brawl drops the excess rather than piling up.
+const MAX_EFFECTS: usize = 16;
 
 type Bytes = Arc<[u8]>;
 type Mem = Cursor<Bytes>;
@@ -89,6 +92,8 @@ enum Voice {
     Music,
     Loop(usize),
     OneShot(usize),
+    /// A cue's sound, by `soundassets.txt` number.
+    Effect(u32),
 }
 
 struct Request {
@@ -142,6 +147,12 @@ pub struct AudioSystem {
     pending: HashSet<Voice>,
     /// Emitters whose file would not load or decode; not retried until the next zone.
     failed: HashSet<usize>,
+    /// Number → file; empty until a zone is entered with `sound/common` synced.
+    table: SoundTable,
+    /// Playing combat/spell effects.
+    effects: Vec<Player>,
+    /// Effect numbers whose file would not load or decode; not retried until the next zone.
+    failed_effects: HashSet<u32>,
     ambient: Ambient,
     zone: Option<String>,
     /// Bumped on every zone change so a late loader reply for the old zone is dropped.
@@ -183,6 +194,9 @@ impl AudioSystem {
             emitter_voices: HashMap::new(),
             pending: HashSet::new(),
             failed: HashSet::new(),
+            table: SoundTable::default(),
+            effects: Vec::new(),
+            failed_effects: HashSet::new(),
             ambient: Ambient::new(0x5eed_0226),
             zone: None,
             gen: 0,
@@ -226,6 +240,8 @@ impl AudioSystem {
         self.emitter_voices.clear();
         self.pending.clear();
         self.failed.clear();
+        self.effects.clear();
+        self.failed_effects.clear();
     }
 
     /// Switch zones: restart music and load the zone's ambience. Missing assets are not errors
@@ -241,6 +257,8 @@ impl AudioSystem {
         }
         self.reset();
         self.zone = Some(zone.to_string());
+        let table = self.root.join("sound").join("common").join("sounds.json");
+        self.table = std::fs::read(&table).ok().and_then(|b| SoundTable::parse(&b).ok()).unwrap_or_default();
         let emitters = self.root.join("sound").join(zone).join("emitters.json");
         self.ambient.set_zone(std::fs::read(&emitters).ok().and_then(|b| ZoneSounds::parse(&b).ok()));
         let track = self.root.join("music").join(format!("{zone}.ogg"));
@@ -253,6 +271,31 @@ impl AudioSystem {
         self.ambient.set_zone(None);
     }
 
+    /// Play the sound a game event raised (combat, spells). Positioned cues fade with distance from
+    /// `listener` (same falloff as ambience); one that is out of range, unknown to the sound table,
+    /// or whose file is missing is silently dropped. Never blocks: the file is read off-thread.
+    pub fn play_cue(&mut self, cue: &SoundCue, listener: [f32; 3]) {
+        let gain = match cue.at {
+            Some(p) => {
+                let d = ((p[0] - listener[0]).powi(2) + (p[1] - listener[1]).powi(2) + (p[2] - listener[2]).powi(2)).sqrt();
+                ambient::distance_gain(d)
+            }
+            None => 1.0,
+        };
+        self.effects.retain(|p| !p.empty());
+        let voice = Voice::Effect(cue.number);
+        if gain * self.settings.effects_gain() <= 0.0
+            || self.zone.is_none()
+            || self.failed_effects.contains(&cue.number)
+            || self.pending.contains(&voice)
+            || self.effects.len() + self.pending.iter().filter(|v| matches!(v, Voice::Effect(_))).count() >= MAX_EFFECTS
+        {
+            return;
+        }
+        let Some(path) = self.table.name(cue.number).and_then(|n| self.ogg_path(n)) else { return };
+        self.request(voice, gain, path);
+    }
+
     /// Start whatever the loader has finished reading.
     fn drain_loaded(&mut self) {
         let done: Vec<Loaded> = match &self.loader {
@@ -260,6 +303,7 @@ impl AudioSystem {
             None => return,
         };
         let amb = self.settings.ambient_gain();
+        let fx = self.settings.effects_gain();
         for l in done {
             self.pending.remove(&l.voice);
             if l.gen != self.gen {
@@ -270,7 +314,7 @@ impl AudioSystem {
                 let p = Player::connect_new(sink.mixer());
                 let ok = match l.voice {
                     Voice::Music | Voice::Loop(_) => LoopingFile::new(bytes).map(|s| p.append(s)).is_some(),
-                    Voice::OneShot(_) => Decoder::try_from(Cursor::new(bytes)).map(|d| p.append(d)).is_ok(),
+                    Voice::OneShot(_) | Voice::Effect(_) => Decoder::try_from(Cursor::new(bytes)).map(|d| p.append(d)).is_ok(),
                 };
                 if ok {
                     player = Some(p);
@@ -288,6 +332,13 @@ impl AudioSystem {
                 (Voice::OneShot(i), Some(p)) => {
                     p.set_volume(l.gain * amb);
                     self.emitter_voices.insert(i, p);
+                }
+                (Voice::Effect(_), Some(p)) => {
+                    p.set_volume(l.gain * fx);
+                    self.effects.push(p);
+                }
+                (Voice::Effect(n), None) => {
+                    self.failed_effects.insert(n);
                 }
                 // Missing music is normal (classic zones only have MIDI); a missing emitter file is not retried.
                 (Voice::Music, None) => {}
@@ -396,6 +447,62 @@ mod tests {
         a.enter_zone("../etc");
         assert!(a.zone.is_none(), "an unsafe zone must not become the current zone");
         assert!(a.pending.is_empty(), "and must not request any file");
+    }
+
+    fn fx_pending(a: &AudioSystem) -> usize {
+        a.pending.iter().filter(|v| matches!(v, Voice::Effect(_))).count()
+    }
+
+    fn cue(number: u32, at: Option<[f32; 3]>) -> SoundCue {
+        SoundCue { seq: 1, number, at }
+    }
+
+    #[test]
+    fn a_cue_is_looked_up_asked_for_once_and_remembered_when_its_file_is_missing() {
+        let root = temp_root("cue");
+        let common = root.join("sound").join("common");
+        std::fs::create_dir_all(&common).unwrap();
+        std::fs::write(common.join("sounds.json"), br#"{"sounds":{"118":"swing"},"animations":{}}"#).unwrap();
+        let mut a = AudioSystem::without_device(root.clone(), AudioSettings::default());
+        a.loader = Some(Loader::spawn());
+        a.enter_zone("testzone");
+        assert_eq!(a.table.name(118), Some("swing"));
+
+        a.play_cue(&cue(999, None), [0.0; 3]);
+        assert_eq!(fx_pending(&a), 0, "a number the table does not know requests nothing");
+
+        a.play_cue(&cue(118, None), [0.0; 3]);
+        assert!(a.pending.contains(&Voice::Effect(118)));
+        a.play_cue(&cue(118, None), [0.0; 3]);
+        assert_eq!(fx_pending(&a), 1, "not asked for twice while loading");
+
+        tick_until(&mut a, |a| a.failed_effects.contains(&118)); // swing.ogg does not exist
+        assert!(a.failed_effects.contains(&118));
+        a.play_cue(&cue(118, None), [0.0; 3]);
+        assert!(!a.pending.contains(&Voice::Effect(118)), "a file that would not load is not asked for again");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_cue_out_of_earshot_or_with_effects_muted_is_dropped() {
+        let root = temp_root("cue-range");
+        let common = root.join("sound").join("common");
+        std::fs::create_dir_all(&common).unwrap();
+        std::fs::write(common.join("sounds.json"), br#"{"sounds":{"118":"swing"}}"#).unwrap();
+        let mut a = AudioSystem::without_device(root.clone(), AudioSettings::default());
+        a.loader = Some(Loader::spawn());
+        a.enter_zone("testzone");
+
+        a.play_cue(&cue(118, Some([500.0, 0.0, 0.0])), [0.0; 3]);
+        assert_eq!(fx_pending(&a), 0, "beyond the cut-off distance");
+        a.play_cue(&cue(118, Some([30.0, 0.0, 0.0])), [0.0; 3]);
+        assert!(a.pending.contains(&Voice::Effect(118)), "within range, attenuated but heard");
+
+        a.reset();
+        a.set_settings(AudioSettings { muted: true, ..Default::default() });
+        a.play_cue(&cue(118, None), [0.0; 3]);
+        assert_eq!(fx_pending(&a), 0, "muted");
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

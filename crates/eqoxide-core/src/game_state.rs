@@ -1344,6 +1344,10 @@ pub struct GameState {
     pub chat_events:  VecDeque<ChatLogEvent>,
     pub next_chat_id: u64,
 
+    // Sound cues for the audio system (combat, spells); bounded, newest last. See `sound_cue`.
+    pub sound_cues: VecDeque<crate::sound_cue::SoundCue>,
+    pub next_sound_seq: u64,
+
     // UCS (chat server) connection params from OP_SetChatServer; Some once received at zone-in.
     // `UcsInfo` is a core-local POD (moved down in #544 Step 2b); the wire parser lives in
     // `eq_net::ucs`, which re-exports this same type.
@@ -1780,6 +1784,24 @@ impl GameState {
             directed,
             text: text.to_string(),
         });
+    }
+
+    /// Raise a sound for the audio system: `number` is a `soundassets.txt` entry, `at` where it
+    /// sounds in server coordinates (`None` = on the listener). Costs nothing when no one listens.
+    pub fn push_sound(&mut self, number: u32, at: Option<[f32; 3]>) {
+        self.next_sound_seq += 1;
+        if self.sound_cues.len() >= crate::sound_cue::MAX_CUES {
+            self.sound_cues.pop_front();
+        }
+        self.sound_cues.push_back(crate::sound_cue::SoundCue { seq: self.next_sound_seq, number, at });
+    }
+
+    /// Where a spawn is, or `None` if it is not known; for positioning a cue.
+    pub fn spawn_pos(&self, id: u32) -> Option<[f32; 3]> {
+        if id == self.player_id {
+            return Some([self.player_x, self.player_y, self.player_z]);
+        }
+        self.world.entities.get(&id).map(|e| [e.x, e.y, e.z])
     }
 
     /// Record a server echo for `ActionLoop::tick` to settle against held requests (#347). Bounded
@@ -4082,7 +4104,7 @@ pub(crate) mod tests {
             inventory: _, inventory_received: _, trade_ack_ready: _,
             tasks: _, completed_task_history: _,
             // Logs, feeds and session plumbing.
-            messages: _, chat_events: _, next_chat_id: _, last_book_text: _, ucs: _,
+            messages: _, chat_events: _, next_chat_id: _, sound_cues: _, next_sound_seq: _, last_book_text: _, ucs: _,
             strategy: _, server_corrections: _,
         } = GameState::new();
     }

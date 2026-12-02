@@ -521,6 +521,8 @@ pub struct App {
     audio: Option<eqoxide_audio::AudioSystem>,
     /// When the audio settings last changed in the UI and have not been written to disk yet.
     audio_dirty_since: Option<std::time::Instant>,
+    /// The newest combat/spell sound cue already played (`GameState::sound_cues`).
+    last_sound_seq: u64,
     /// Asset-sync progress fraction (0.0–1.0) shown on the loading screen; None when not syncing.
     sync_progress: std::sync::Arc<std::sync::Mutex<Option<f32>>>,
     /// Set to Some(Ok(())) when the common-model sync finishes, Some(Err(LoaderFailure)) on failure
@@ -681,6 +683,7 @@ impl App {
                 )
             }),
             audio_dirty_since: None,
+            last_sound_seq: 0,
             ui_state,
             sync_progress: Arc::new(Mutex::new(None)),
             sync_done:     Arc::new(Mutex::new(None)),
@@ -1090,7 +1093,11 @@ impl App {
             let h = c.hour_of_day();
             !(6.0..19.0).contains(&h)
         });
-        audio.tick(dt, [gs.player_x, gs.player_y, gs.player_z], night);
+        let listener = [gs.player_x, gs.player_y, gs.player_z];
+        audio.tick(dt, listener, night);
+        for cue in eqoxide_core::sound_cue::take_new(&gs.sound_cues, &mut self.last_sound_seq) {
+            audio.play_cue(&cue, listener);
+        }
     }
 
     /// #595 review F3 — the "stuck in `pending` forever" backstop.

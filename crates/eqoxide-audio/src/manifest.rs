@@ -2,6 +2,7 @@
 //! mirror `eqoxide_asset_server::audio` (#226 / asset server #32).
 
 use serde::Deserialize;
+use std::collections::BTreeMap;
 
 /// One day-or-night slot of an emitter, as resolved by the server.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -44,6 +45,23 @@ impl Emitter {
         } else {
             &self.day
         }
+    }
+}
+
+/// `sound/common/sounds.json`: sound number (a `soundassets.txt` entry) → file stem under
+/// `sound/ogg/`. The asset server also bakes an animation-code table, which nothing here uses.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct SoundTable {
+    sounds: BTreeMap<u32, String>,
+}
+
+impl SoundTable {
+    pub fn parse(bytes: &[u8]) -> Result<Self, serde_json::Error> {
+        serde_json::from_slice(bytes)
+    }
+
+    pub fn name(&self, number: u32) -> Option<&str> {
+        self.sounds.get(&number).map(String::as_str)
     }
 }
 
@@ -106,6 +124,14 @@ mod tests {
         assert_eq!(e.slot(false), &SoundRef::Sound { name: "torch3d".into(), looping: false });
         assert_eq!(e.slot(true), &SoundRef::None);
         assert_eq!(z.emitters[1].slot(false), &SoundRef::Music { track: 2 });
+    }
+
+    #[test]
+    fn parses_the_sound_table_ignoring_the_animation_table() {
+        let t = SoundTable::parse(br#"{"sounds":{"100":"waterin"},"animations":{"IDLE":100}}"#).unwrap();
+        assert_eq!(t.name(100), Some("waterin"));
+        assert_eq!(t.name(1), None);
+        assert!(SoundTable::parse(b"nope").is_err());
     }
 
     #[test]
