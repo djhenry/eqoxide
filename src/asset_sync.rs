@@ -5,6 +5,19 @@
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
+fn is_blake3_hex(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// A manifest file path is server-controlled: accept only relative paths of plain components so a
+/// hostile manifest can't write outside `models/` (`..`, absolute paths, drive prefixes).
+fn safe_relative_path(p: &str) -> bool {
+    use std::path::Component;
+    !p.is_empty()
+        && !p.contains('\\')
+        && std::path::Path::new(p).components().all(|c| matches!(c, Component::Normal(_)))
+}
+
 pub fn blake3_hex(bytes: &[u8]) -> String {
     blake3::hash(bytes).to_hex().to_string()
 }
@@ -34,21 +47,29 @@ impl CacheDirs {
         self.root.join("models")
     }
 
-    fn cas_path(&self, hash: &str) -> PathBuf {
-        self.cas_dir().join(hash)
+    /// `hash` comes from the server manifest, so it must be a plain 64-char hex digest before it
+    /// is allowed to name a file under `cas/`.
+    fn cas_path(&self, hash: &str) -> std::io::Result<PathBuf> {
+        if !is_blake3_hex(hash) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("invalid chunk hash {hash:?}"),
+            ));
+        }
+        Ok(self.cas_dir().join(hash))
     }
 
     pub fn cas_has(&self, hash: &str) -> bool {
-        self.cas_path(hash).exists()
+        self.cas_path(hash).map(|p| p.exists()).unwrap_or(false)
     }
 
     pub fn cas_get(&self, hash: &str) -> std::io::Result<Vec<u8>> {
-        std::fs::read(self.cas_path(hash))
+        std::fs::read(self.cas_path(hash)?)
     }
 
     pub fn cas_put(&self, bytes: &[u8]) -> std::io::Result<String> {
         let hash = blake3_hex(bytes);
-        let path = self.cas_path(&hash);
+        let path = self.cas_path(&hash)?;
         if !path.exists() {
             std::fs::create_dir_all(self.cas_dir())?;
             let tmp = path.with_extension("tmp");
@@ -173,7 +194,8 @@ pub fn missing_chunks(files: &[FileEntry], cache: &CacheDirs) -> Vec<String> {
 /// client doesn't otherwise compute at startup; not worth adding here for that narrower case.
 fn artifacts_intact(cache: &CacheDirs, files: &[FileEntry]) -> bool {
     files.iter().all(|f| {
-        std::fs::metadata(cache.models_dir().join(&f.path))
+        safe_relative_path(&f.path)
+            && std::fs::metadata(cache.models_dir().join(&f.path))
             .map(|m| m.len() == f.size)
             .unwrap_or(false)
     })
@@ -273,7 +295,12 @@ fn fetch_and_reassemble_with_clock(
 }
 
 pub fn reassemble(cache: &CacheDirs, entry: &FileEntry) -> anyhow::Result<()> {
-    let mut bytes = Vec::with_capacity(entry.size as usize);
+    // Fail on a hostile path before reading or hashing anything.
+    if !safe_relative_path(&entry.path) {
+        anyhow::bail!("unsafe manifest path {:?}", entry.path);
+    }
+    // `entry.size` is server-controlled: it is verified below, so it is only a capped hint here.
+    let mut bytes = Vec::with_capacity((entry.size as usize).min(64 << 20));
     for h in &entry.chunks {
         let chunk = cache
             .cas_get(h)
@@ -557,6 +584,20 @@ fn test_manifest(set: &str, files: Vec<FileEntry>) -> Manifest {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn rejects_unsafe_manifest_paths_and_chunk_hashes() {
+        for bad in ["../x", "a/../../x", "/etc/passwd", "", "a\\b", "./.."] {
+            assert!(!super::safe_relative_path(bad), "{bad:?}");
+        }
+        assert!(super::safe_relative_path("zones/qeynos.glb"));
+        assert!(!super::is_blake3_hex("../../etc/passwd"));
+        assert!(super::is_blake3_hex(&"a".repeat(64)));
+        assert!(!super::is_blake3_hex(&"A".repeat(64)), "uppercase");
+        assert!(!super::is_blake3_hex(&"g".repeat(64)), "non-hex");
+        assert!(!super::is_blake3_hex(&"a".repeat(63)));
+        assert!(!super::is_blake3_hex(&"a".repeat(65)));
+    }
+
     use super::*;
 
     #[test]
@@ -613,6 +654,26 @@ mod manifest_tests {
         let mut m2 = m.clone();
         m2.files[0].chunks.push("absenthash".into());
         assert_eq!(missing_chunks(&m2.files, &cache), vec!["absenthash".to_string()]);
+    }
+
+    #[test]
+    fn reassemble_rejects_path_traversal_and_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = CacheDirs::with_root(dir.path());
+        let (mut m, _) = manifest_with(&cache);
+        m.files[0].path = "../evil.glb".into();
+        assert!(reassemble(&cache, &m.files[0]).is_err());
+        assert!(!dir.path().join("evil.glb").exists());
+        assert!(cache.cas_get("../x").is_err());
+    }
+
+    #[test]
+    fn reassemble_huge_manifest_size_is_an_error_not_an_alloc_abort() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = CacheDirs::with_root(dir.path());
+        let (mut m, _) = manifest_with(&cache);
+        m.files[0].size = u64::MAX;
+        assert!(reassemble(&cache, &m.files[0]).is_err());
     }
 
     #[test]

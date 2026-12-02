@@ -853,7 +853,8 @@ fn apply_char_inventory(gs: &mut GameState, p: &[u8]) {
     gs.inventory_received = true;
     if item_count == 0 { return; }
     let mut off = 4usize;
-    let mut items = Vec::with_capacity(item_count);
+    // `item_count` is an unvalidated wire u32: cap the pre-allocation (the loop breaks on short data).
+    let mut items = Vec::with_capacity(item_count.min(4096));
     for _ in 0..item_count {
         if off >= p.len() { break; }
         let Some((item, consumed)) = crate::item::parse_rof2_item(&p[off..]) else {
@@ -2339,7 +2340,7 @@ fn apply_guild_list(gs: &mut GameState, payload: &[u8]) {
     let count = u32::from_le_bytes([payload[64], payload[65], payload[66], payload[67]]) as usize;
     // VARIABLE-LENGTH: `count` (id, name) records; a short packet stops the loop — non-panicking.
     let mut r = WireReader::new(&payload[68..], "OP_GuildsList");
-    let mut names = std::collections::HashMap::with_capacity(count);
+    let mut names = std::collections::HashMap::with_capacity(count.min(4096));
     for _ in 0..count {
         let Some(id) = r.try_u32() else { break; };
         let Some(name) = r.try_cstr() else { break; };
@@ -9204,5 +9205,20 @@ mod tests {
             assert_eq!(gs.target_hp_pct, Some(37.0),
                 "spawn_id {sid}: and the targeted mob's published hp_pct with it");
         }
+    }
+
+    #[test]
+    fn hostile_wire_counts_do_not_preallocate() {
+        // A u32::MAX count with no item data must not request gigabytes (that aborts the process).
+        let mut gs = GameState::new();
+        let mut payload = u32::MAX.to_le_bytes().to_vec();
+        payload.extend_from_slice(&[0u8; 4]);
+        apply_char_inventory(&mut gs, &payload);
+        assert!(gs.inventory_received);
+
+        let mut guilds = vec![0u8; 64];
+        guilds.extend_from_slice(&u32::MAX.to_le_bytes());
+        crate::packet_handler::apply_guild_list(&mut gs, &guilds);
+        assert!(gs.guild_names.is_empty());
     }
 }
