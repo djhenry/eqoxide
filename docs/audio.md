@@ -78,8 +78,11 @@ classic effect file index past it and so are generic.
 - `GlobalSfx` emitter slots (indices into an exe-baked table) are not played.
 - Not wired: creature idle and special-attack sounds (they follow the animation system),
   `animationsounds.txt` (baked, unused; it only overrides a few player-model animations), and the
-  door opentypes in the 60-84 range, which are silent. `Button_1` and `BoatBell` are not wired because
-  the original client has no trigger for them that could be found.
+  door opentypes in the 60-84 range, which are silent.
+- `Button_1` (UI click) is deliberately not played: the original client never plays it, and its
+  button sound fields are unused. `BoatBell` is not triggered by any boat event in the original
+  client; it is a positional ambient emitter listed in the per-zone `.emt` files of six zones
+  (abysmal, hatesfury, shipmvm, shipmvp, shipmvu, shippvu), which the asset server does not bake.
 - Footsteps are a half-second time gate. Landing and water entry use their own thresholds rather
   than the original client's velocity checks, and water states are not told apart (water, lava).
 - `.xmi` MIDI music is not baked (needs a soundfont). EQG zones are not baked by the asset server.
