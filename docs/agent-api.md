@@ -34,6 +34,22 @@ must be something you opt into, not something every launch exposes. The socket f
 `0600` permissions (readable/writable only by the user that launched eqoxide); if a stale file
 already exists at that path, eqoxide removes it and logs a warning before binding.
 
+### Running with no window (`--headless`)
+
+Add `--headless` to run the client with no window, GPU or display server (a server, a container, RL
+training). It requires `--agent-socket`, since with no window the socket is the only interface, and
+is refused with `--testzone` and `--profile`, which exist only to draw something.
+
+```
+eqoxide --headless --agent-socket /tmp/eqoxide-agent.sock
+```
+
+It is the same simulation the windowed client runs (login, zone load, movement, collision, combat),
+ticked at about 60 Hz without winit or wgpu. Zone terrain and collision still download and build
+through the same loader. Two things differ: character
+models are not loaded (they are render-only), and `observe.frame` replies `unavailable` at once
+because no frame is ever rendered.
+
 ## Connecting
 
 The socket serves **one connection at a time** — right for a single-character session. Connecting

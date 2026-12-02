@@ -11,6 +11,8 @@ pub enum StartupMode {
 pub struct CliArgs {
     pub mode: StartupMode,
     pub profile: bool,
+    /// Run with no window, GPU or display server; the agent socket is the only interface.
+    pub headless: bool,
     pub config: Option<String>,
     pub api_port: Option<u16>,
     pub agent_socket: Option<PathBuf>,
@@ -28,6 +30,7 @@ pub fn parse_args(args: &[String]) -> Result<ParsedCli, String> {
     let mut cli = CliArgs {
         mode: StartupMode::Gameplay,
         profile: false,
+        headless: false,
         config: None,
         api_port: None,
         agent_socket: None,
@@ -39,6 +42,7 @@ pub fn parse_args(args: &[String]) -> Result<ParsedCli, String> {
             "-h" | "--help" => return Ok(ParsedCli::Help),
             "--testzone" => testzone = true,
             "--profile" => cli.profile = true,
+            "--headless" => cli.headless = true,
             _ if arg == "--config" || arg.starts_with("--config=") => {
                 cli.config = Some(value(args, &mut index, "--config")?);
             }
@@ -69,12 +73,13 @@ pub fn parse_args(args: &[String]) -> Result<ParsedCli, String> {
         let CliArgs {
             mode: _,
             profile,
+            headless,
             config,
             api_port: _,
             agent_socket,
         } = &cli;
-        if testzone || config.is_some() || *profile || agent_socket.is_some() {
-            return Err("--preview-glb cannot be combined with --testzone, --config, --profile or --agent-socket".into());
+        if testzone || config.is_some() || *profile || *headless || agent_socket.is_some() {
+            return Err("--preview-glb cannot be combined with --testzone, --config, --profile, --headless or --agent-socket".into());
         }
         cli.mode = StartupMode::Preview(path);
     } else {
@@ -83,6 +88,19 @@ pub fn parse_args(args: &[String]) -> Result<ParsedCli, String> {
         }
         if testzone {
             cli.mode = StartupMode::TestZone;
+        }
+        if cli.headless {
+            // Headless has no renderer, so the modes/overlays that exist to draw something make no
+            // sense, and with no window the agent socket is the only way to drive the client.
+            if testzone {
+                return Err("--headless cannot be combined with --testzone (the debug zone is rendered, not simulated)".into());
+            }
+            if cli.profile {
+                return Err("--headless cannot be combined with --profile (the profile overlay is a HUD)".into());
+            }
+            if cli.agent_socket.is_none() {
+                return Err("--headless requires --agent-socket <PATH>: with no window it is the only interface".into());
+            }
         }
     }
     Ok(ParsedCli::Run(cli))
@@ -155,6 +173,22 @@ mod tests {
         assert!(cli.profile);
         assert_eq!(cli.config.as_deref(), Some("inspector"));
         assert_eq!(cli.agent_socket, Some(PathBuf::from("control.sock")));
+    }
+    #[test]
+    fn headless_needs_the_agent_socket_and_refuses_render_only_modes() {
+        let cli = run(&["--headless", "--agent-socket", "a.sock"]);
+        assert!(cli.headless);
+        assert_eq!(cli.mode, StartupMode::Gameplay);
+        assert!(!run(&[]).headless);
+        for flags in [
+            vec!["--headless"],
+            vec!["--headless", "--testzone", "--agent-socket", "a.sock"],
+            vec!["--headless", "--profile", "--agent-socket", "a.sock"],
+            vec!["--headless", "--preview-glb=scene.glb"],
+            vec!["--preview-glb=scene.glb", "--headless"],
+        ] {
+            assert!(parse(&flags).unwrap_err().contains("--headless"), "{flags:?}");
+        }
     }
     #[test]
     fn api_port_is_refused_outside_preview() {

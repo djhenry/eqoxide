@@ -30,6 +30,9 @@ OPTIONS:
                            Only --api-port is accepted with this mode. The preview's own
                            inspection API uses an ephemeral loopback port, printed as API_PORT=N.
     --profile              Enable the per-phase frame-timing HUD overlay.
+    --headless             Run with no window, GPU or display server. Requires --agent-socket,
+                           which is then the only interface. The same simulation runs on a fixed
+                           tick; ops that need a rendered frame (observe.frame) are unavailable.
     --api-port <N>         With --preview-glb only: bind the preview's inspection API to
                            exactly TCP port N (1-65535).
     --agent-socket <PATH>  Bind the Agent Plugin API to this Unix socket path. The API is
@@ -491,12 +494,12 @@ fn main() {
         );
     }
 
-    let event_loop = EventLoop::new().expect("event loop");
     let mut application = eqoxide::app::App::new(
         eqoxide::app::AppStartupConfig {
             models_path: app_cfg.models_path,
             character_name,
             testzone_mode,
+            headless: cli.headless,
             eq_ui_dir: app_cfg.eq_ui_dir,
             shutdown: shutdown.clone(),
         },
@@ -511,7 +514,13 @@ fn main() {
         },
         eqoxide::app::AssetServerConfig { asset_server_url, asset_user, asset_pass },
     );
-    event_loop.run_app(&mut application).expect("event loop run");
+    if cli.headless {
+        // No window: no event loop, no GPU, no display server needed. Returns when shutdown is requested.
+        application.run_headless();
+    } else {
+        let event_loop = EventLoop::new().expect("event loop");
+        event_loop.run_app(&mut application).expect("event loop run");
+    }
     // The event loop has now exited gracefully — either the window was closed, or a shutdown was
     // requested (POST /exit / OP_GMKick set the flag and `about_to_wait` called `event_loop.exit()`).
     // Either way winit has torn down its Wayland clipboard worker on this (main) thread, so it is now

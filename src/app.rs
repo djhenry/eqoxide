@@ -451,6 +451,9 @@ pub struct App {
     /// Offline testzone mode — bypasses EQ server entirely.
     #[allow(dead_code)]
     testzone_mode: bool,
+    /// Running without a window or GPU (`--headless`). `gpu` stays `None` for the whole run, which
+    /// is a deliberate state here rather than "the renderer has not initialised yet".
+    headless: bool,
     /// Set by every shutdown path (POST /exit, OP_GMKick). Observed in `about_to_wait` to exit the
     /// winit event loop on the MAIN thread, so winit tears down its Wayland clipboard worker cleanly
     /// — instead of a background thread calling `process::exit()` and racing that teardown (SIGSEGV).
@@ -539,6 +542,8 @@ pub struct AppStartupConfig {
     pub models_path:    std::path::PathBuf,
     pub character_name: String,
     pub testzone_mode:  bool,
+    /// No window or GPU: [`App::run_headless`] drives the simulation instead of the winit loop.
+    pub headless:       bool,
     pub eq_ui_dir:      Option<String>,
     pub shutdown:       std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
@@ -578,7 +583,7 @@ impl App {
         asset_server: AssetServerConfig,
     ) -> Self {
         let AppStartupConfig {
-            models_path, character_name, testzone_mode, eq_ui_dir, shutdown,
+            models_path, character_name, testzone_mode, headless, eq_ui_dir, shutdown,
         } = config;
         let crate::ipc::CameraSlots {
             manual_move,
@@ -662,6 +667,7 @@ impl App {
             vert_vel:  0.0,
             on_ground: true,
             testzone_mode,
+            headless,
             show_debug: false,
             ui_state,
             sync_progress: Arc::new(Mutex::new(None)),
@@ -795,7 +801,7 @@ impl App {
 
     fn reload_zone(&mut self) {
         let zone_name = self.scene.zone.clone();
-        if self.gpu.is_none() {
+        if self.gpu.is_none() && !self.headless {
             // No renderer yet, so no load will be started — and nothing else will ever move the
             // state off `Pending`. Say so terminally rather than leaving an agent to poll forever.
             *eqoxide_zone_geometry::zone_assets::lock_state(&self.zone_assets) =
@@ -1322,6 +1328,42 @@ impl App {
 
     /// Mark the app active (render at full rate for `ACTIVE_LINGER`) and request a redraw now. Called
     /// from input handlers and whenever `poll_external` finds pending work.
+    /// Simulation ticks per second in `--headless` mode. Matches the ~60 fps the windowed loop runs
+    /// at while anything is happening, so the controller steps with the same `dt`.
+    const HEADLESS_TICK: std::time::Duration = std::time::Duration::from_millis(16);
+
+    /// Run the client with no window, GPU or event loop (`--headless`) until shutdown is requested
+    /// (POST /exit, OP_GMKick, signals set the same flag the winit loop watches).
+    ///
+    /// This is the SAME simulation the windowed loop runs, not a second implementation: each tick
+    /// calls `poll_external`, `render_frame` and the zone-load handlers exactly as `about_to_wait` /
+    /// `RedrawRequested` do. `render_frame` has always returned right after its simulation half when
+    /// `gpu` is `None`; headless simply keeps it that way for the whole run.
+    pub fn run_headless(&mut self) {
+        assert!(self.headless, "run_headless requires AppStartupConfig::headless");
+        tracing::info!("APP: --headless, no window or GPU; ticking at {:?}", Self::HEADLESS_TICK);
+        while !self.shutdown.load(std::sync::atomic::Ordering::Relaxed) {
+            let started = std::time::Instant::now();
+            self.headless_tick();
+            if let Some(rest) = Self::HEADLESS_TICK.checked_sub(started.elapsed()) {
+                std::thread::sleep(rest);
+            }
+        }
+    }
+
+    /// One headless tick: the non-rendering half of what the winit loop does per iteration.
+    fn headless_tick(&mut self) {
+        self.poll_external();
+        self.render_frame();
+        if mem::take(&mut self.pending_reload) {
+            self.reload_zone();
+        }
+        self.maybe_finish_load();
+        // There is no frame to read back. Dropping the sender answers `observe.frame` with its typed
+        // "unavailable" at once instead of leaving the caller to wait out its 10 s timeout.
+        drop(self.frame_req.lock().unwrap().take());
+    }
+
     fn wake(&mut self) {
         self.active_until = std::time::Instant::now() + Self::ACTIVE_LINGER;
         // Clear the surface-retry streak: a window event means whatever was wrong with the surface
@@ -3969,5 +4011,129 @@ mod render_loop_backoff_tests_895 {
         assert_eq!(retry.wake_interval(true), App::FRAME_INTERVAL,
             "one success must clear the whole run outright — a decrement would leave a surface that \
              alternates fail/succeed permanently backed off");
+    }
+}
+
+/// `--headless`: the simulation runs with no window, GPU or event loop.
+#[cfg(test)]
+mod headless_tests {
+    use super::*;
+    use std::sync::atomic::AtomicBool;
+
+    fn actions() -> crate::ui::Actions {
+        fn m<T>() -> Arc<Mutex<Option<T>>> { Arc::new(Mutex::new(None)) }
+        crate::ui::Actions {
+            command: eqoxide_command::CommandState::default(),
+            hail: m(), say: m(), chat_send: Arc::new(Mutex::new(Vec::new())),
+            dialogue_click: m(), sit: m(), move_item: m(), loot: m(), accept_task: m(),
+            cancel_task: m(), group_invite: m(), group_accept: m(), group_decline: m(),
+            group_leave: m(), group_kick: m(), group_make_leader: m(), camp_until: m(),
+        }
+    }
+
+    struct Rig {
+        app: App,
+        snapshot: crate::ipc::GameStateSnapshot,
+        view: crate::ipc::ControllerShared,
+        frame_req: crate::ipc::FrameReq,
+        zone_assets: eqoxide_zone_geometry::zone_assets::ZoneAssetStateShared,
+    }
+
+    /// A headless `App` whose asset server is an unreachable loopback port, so a zone load fails
+    /// fast and never touches a real network.
+    fn rig() -> Rig {
+        let snapshot: crate::ipc::GameStateSnapshot =
+            Arc::new(arc_swap::ArcSwap::from_pointee(GameState::new()));
+        let camera = crate::ipc::CameraSlots { manual_move: Default::default(), frame_req: Default::default() };
+        let controller = crate::ipc::ControllerSlots::default();
+        let (view, frame_req) = (controller.controller_view.clone(), camera.frame_req.clone());
+        let zone = ZoneHandles { shared_collision: Default::default(), zone_assets: Default::default() };
+        let zone_assets = zone.zone_assets.clone();
+        let app = App::new(
+            AppStartupConfig {
+                models_path: std::path::PathBuf::new(),
+                character_name: "Tester".into(),
+                testzone_mode: false,
+                headless: true,
+                eq_ui_dir: None,
+                shutdown: Arc::new(AtomicBool::new(false)),
+            },
+            camera,
+            controller,
+            zone,
+            SessionHandles {
+                game_state_snapshot: snapshot.clone(),
+                net_health: Arc::new(Mutex::new(crate::ipc::NetHealth::default())),
+                acts: actions(),
+                spells: Arc::new(Default::default()),
+            },
+            AssetServerConfig {
+                asset_server_url: "http://127.0.0.1:1".into(),
+                asset_user: "u".into(),
+                asset_pass: "p".into(),
+            },
+        );
+        Rig { app, snapshot, view, frame_req, zone_assets }
+    }
+
+    #[test]
+    fn a_tick_with_no_window_seeds_the_controller_from_the_spawn() {
+        let mut r = rig();
+        assert!(r.app.gpu.is_none() && r.app.window.is_none());
+        let mut gs = GameState::new();
+        gs.player_id = 7;
+        gs.player_x = 10.0;
+        gs.player_y = 20.0;
+        gs.player_z = 3.0;
+        r.snapshot.store(Arc::new(gs));
+        r.app.headless_tick();
+        assert!(r.app.camera_initialized, "the first spawn must initialise the player with no GPU");
+        let v = *r.view.lock().unwrap();
+        assert!(v.initialized, "the net streamer is gated on this");
+        assert_eq!([v.pos[0], v.pos[1]], [10.0, 20.0]);
+    }
+
+    #[test]
+    fn a_frame_request_is_answered_at_once_instead_of_timing_out() {
+        let mut r = rig();
+        let (tx, mut rx) = tokio::sync::oneshot::channel::<Vec<u8>>();
+        *r.frame_req.lock().unwrap() = Some(tx);
+        r.app.headless_tick();
+        assert!(r.frame_req.lock().unwrap().is_none(), "the slot must be drained");
+        assert!(matches!(rx.try_recv(), Err(tokio::sync::oneshot::error::TryRecvError::Closed)),
+            "the caller sees a closed channel (typed `unavailable`), not an eternal wait");
+    }
+
+    #[test]
+    fn a_zone_change_really_starts_a_load_with_no_renderer() {
+        // Windowed mode without a GPU fails the zone with "the renderer was not initialised"
+        // and starts no load. Headless is a deliberate no-GPU state: it must start one.
+        let mut r = rig();
+        let mut gs = GameState::new();
+        gs.player_id = 7;
+        gs.world.zone_name = "qeynos".into();
+        r.snapshot.store(Arc::new(gs));
+        r.app.headless_tick();
+        assert_eq!(r.app.load_gen, 1, "a loader thread must have been started");
+        // The unreachable asset server makes the load fail; wait for that verdict.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        loop {
+            r.app.headless_tick();
+            let st = eqoxide_zone_geometry::zone_assets::lock_state(&r.zone_assets).clone();
+            if let eqoxide_zone_geometry::zone_assets::ZoneAssetState::Failed { reason, .. } = st {
+                assert!(!reason.contains("renderer was not initialised"), "{reason}");
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "zone load never reported a verdict");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(!r.app.loading, "loading must clear once the verdict is in");
+    }
+
+    #[test]
+    fn run_headless_returns_when_shutdown_is_requested() {
+        let mut r = rig();
+        r.app.shutdown.store(true, std::sync::atomic::Ordering::Relaxed);
+        r.app.run_headless();
     }
 }
