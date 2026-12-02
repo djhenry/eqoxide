@@ -134,6 +134,8 @@ pub struct Entity {
     pub cur_hp: i32,
     pub max_hp: i32,
     pub race: String,
+    /// The server's race id; `race` above is only the renderer's model code.
+    pub race_id: u32,
     pub heading: f32,
     pub dead: bool,
     pub equipment: [u32; 9],
@@ -1789,11 +1791,23 @@ impl GameState {
     /// Raise a sound for the audio system: `number` is a `soundassets.txt` entry, `at` where it
     /// sounds in server coordinates (`None` = on the listener). Costs nothing when no one listens.
     pub fn push_sound(&mut self, number: u32, at: Option<[f32; 3]>) {
+        self.push_cue(crate::sound_cue::CueSound::Number(number), at);
+    }
+
+    /// Raise what a creature of `race` does (swings, is struck, dies). Races with no known sound
+    /// stem raise nothing.
+    pub fn push_creature_sound(&mut self, race: u32, kind: crate::creature_sound::CreatureSound, at: Option<[f32; 3]>) {
+        if crate::creature_sound::stem(race).is_some() {
+            self.push_cue(crate::sound_cue::CueSound::Creature { race, kind }, at);
+        }
+    }
+
+    fn push_cue(&mut self, sound: crate::sound_cue::CueSound, at: Option<[f32; 3]>) {
         self.next_sound_seq += 1;
         if self.sound_cues.len() >= crate::sound_cue::MAX_CUES {
             self.sound_cues.pop_front();
         }
-        self.sound_cues.push_back(crate::sound_cue::SoundCue { seq: self.next_sound_seq, number, at });
+        self.sound_cues.push_back(crate::sound_cue::SoundCue { seq: self.next_sound_seq, sound, at });
     }
 
     /// Where a spawn is, or `None` if it is not known; for positioning a cue.
@@ -2391,6 +2405,7 @@ pub fn make_entity(id: u32, name: &str, x: f32, y: f32, z: f32, is_npc: bool) ->
         cur_hp: 100,
         max_hp: 100,
         race: String::new(),
+        race_id: 0,
         heading: 0.0,
         dead: false,
         equipment: [0; 9], equipment_tint: [[0; 3]; 9], gender: 0, helm: 0, showhelm: 0,

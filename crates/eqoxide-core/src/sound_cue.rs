@@ -21,8 +21,96 @@ pub mod number {
     pub const BLOCKED: u32 = 120;
     /// `LevelUp.WAV`.
     pub const LEVEL_UP: u32 = 139;
-    /// `FlshHit1/2.WAV` — a melee hit.
+    /// `FlshHit1/2.WAV` — a melee hit with no more specific sound.
     pub const MELEE_HIT: [u32; 2] = [147, 148];
+    /// `SwingBig.WAV` — a two-handed swing that did not connect.
+    pub const SWING_BIG: u32 = 119;
+    /// `Impale.WAV` — a backstab.
+    pub const IMPALE: u32 = 121;
+    /// `Stab.WAV` — a piercing hit.
+    pub const STAB: u32 = 122;
+    /// `Club.WAV` — a blunt hit.
+    pub const CLUB: u32 = 123;
+    /// `BashShld.WAV`.
+    pub const BASH: u32 = 124;
+    /// `KickHit.WAV` and `RndKick.WAV`.
+    pub const KICK_HIT: u32 = 127;
+    pub const ROUND_KICK: u32 = 128;
+    /// `PunchHit.WAV`.
+    pub const PUNCH_HIT: u32 = 131;
+    /// `ArrowHit.WAV` — an arrow or thrown weapon lands.
+    pub const ARROW_HIT: u32 = 117;
+    /// `LevDn.WAV`.
+    pub const LEVEL_DOWN: u32 = 140;
+    /// `StepWlk2/3.WAV`.
+    pub const STEP_WALK: [u32; 2] = [151, 152];
+    /// `StepRun2/3.WAV`.
+    pub const STEP_RUN: [u32; 2] = [153, 154];
+    /// `jumpland.WAV`, and `fall_hit.WAV` for a hard fall.
+    pub const JUMP_LAND: u32 = 114;
+    pub const FALL_HIT: u32 = 115;
+    /// `DoorWd_O/C.WAV`.
+    pub const DOOR_WOOD_OPEN: u32 = 135;
+    pub const DOOR_WOOD_CLOSE: u32 = 136;
+    /// `DoorMt_O/C.WAV`.
+    pub const DOOR_METAL_OPEN: u32 = 176;
+    pub const DOOR_METAL_CLOSE: u32 = 175;
+    /// `DoorSt_O/C.WAV`.
+    pub const DOOR_STONE_OPEN: u32 = 179;
+    pub const DOOR_STONE_CLOSE: u32 = 178;
+    /// `Chest_Op/Cl.WAV` — a corpse or chest opens for looting, and closes.
+    pub const CHEST_OPEN: u32 = 134;
+    pub const CHEST_CLOSE: u32 = 133;
+    /// `BuyItem.WAV`.
+    pub const BUY: u32 = 138;
+    /// `Teleport.WAV`.
+    pub const TELEPORT: u32 = 137;
+    /// `EndQuest.WAV` — a task completes.
+    pub const QUEST_DONE: u32 = 141;
+}
+
+/// How a melee skill (`OP_Damage`'s type byte; ids as `skills::SKILL_NAMES`) sounds when it lands,
+/// falling back to the generic flesh hit. `variant` picks among interchangeable files.
+pub fn melee_hit_number(skill: u32, variant: usize) -> u32 {
+    match skill {
+        0 | 2 => number::CLUB,                  // 1H / 2H blunt
+        36 => number::STAB,                     // 1H piercing
+        8 => number::IMPALE,                    // backstab
+        10 => number::BASH,                     // bash
+        7 | 51 => number::ARROW_HIT,            // archery, throwing
+        26 | 30 => number::KICK_HIT,            // flying kick, kick
+        38 => number::ROUND_KICK,               // round kick
+        21 | 23 | 28 | 52 => number::PUNCH_HIT, // dragon punch, eagle strike, hand to hand, tiger claw
+        _ => number::MELEE_HIT[variant % number::MELEE_HIT.len()],
+    }
+}
+
+/// The swing that does not connect: heavier for two-handed weapons.
+pub fn melee_miss_number(skill: u32) -> u32 {
+    match skill {
+        2 | 3 => number::SWING_BIG,
+        _ => number::SWING,
+    }
+}
+
+/// What a cue plays.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CueSound {
+    /// A `soundassets.txt` number, resolved through `sound/common/sounds.json`.
+    Number(u32),
+    /// What a creature of this race does; see `creature_sound`.
+    Creature { race: u32, kind: crate::creature_sound::CreatureSound },
+}
+
+impl CueSound {
+    /// A value that is the same for the same sound and different for different ones; used to tell
+    /// whether this sound is already loading or has failed.
+    pub fn key(self) -> u64 {
+        match self {
+            CueSound::Number(n) => u64::from(n),
+            CueSound::Creature { race, kind } => (1 << 32) | (u64::from(race) << 2) | kind as u64,
+        }
+    }
 }
 
 /// How many cues are kept; older ones are dropped.
@@ -32,8 +120,7 @@ pub const MAX_CUES: usize = 32;
 pub struct SoundCue {
     /// Increases with every cue pushed, starting at 1.
     pub seq: u64,
-    /// A `soundassets.txt` number.
-    pub number: u32,
+    pub sound: CueSound,
     /// Where it sounds, in server coordinates; `None` plays it at full volume on the listener.
     pub at: Option<[f32; 3]>,
 }
@@ -57,7 +144,34 @@ mod tests {
     use std::collections::VecDeque;
 
     fn q(seqs: &[u64]) -> VecDeque<SoundCue> {
-        seqs.iter().map(|&seq| SoundCue { seq, number: 1, at: None }).collect()
+        seqs.iter().map(|&seq| SoundCue { seq, sound: CueSound::Number(1), at: None }).collect()
+    }
+
+    #[test]
+    fn weapon_skills_pick_their_sounds_and_the_rest_fall_back() {
+        assert_eq!(melee_hit_number(0, 0), number::CLUB);
+        assert_eq!(melee_hit_number(36, 0), number::STAB);
+        assert_eq!(melee_hit_number(28, 0), number::PUNCH_HIT);
+        assert_eq!(melee_hit_number(1, 0), number::MELEE_HIT[0], "1H slashing has no dedicated file");
+        assert_eq!(melee_hit_number(1, 1), number::MELEE_HIT[1]);
+        assert_eq!(melee_hit_number(250, 0), number::MELEE_HIT[0]);
+        assert_eq!(melee_miss_number(3), number::SWING_BIG);
+        assert_eq!(melee_miss_number(1), number::SWING);
+    }
+
+    #[test]
+    fn cue_keys_distinguish_sounds() {
+        use crate::creature_sound::CreatureSound::*;
+        let keys = [
+            CueSound::Number(7).key(),
+            CueSound::Number(8).key(),
+            CueSound::Creature { race: 7, kind: Attack }.key(),
+            CueSound::Creature { race: 7, kind: Hurt }.key(),
+            CueSound::Creature { race: 7, kind: Die }.key(),
+            CueSound::Creature { race: 8, kind: Attack }.key(),
+        ];
+        let unique: std::collections::HashSet<_> = keys.iter().collect();
+        assert_eq!(unique.len(), keys.len());
     }
 
     #[test]

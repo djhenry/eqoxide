@@ -30,6 +30,7 @@ pub mod audio_settings;
 pub mod charname;
 pub mod config;
 pub mod coord;
+pub mod creature_sound;
 pub mod eqstr;
 pub mod game_state;
 pub mod lift;

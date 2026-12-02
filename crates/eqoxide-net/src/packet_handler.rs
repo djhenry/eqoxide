@@ -2045,6 +2045,10 @@ pub fn apply_death(gs: &mut GameState, payload: &[u8]) {
     } else {
         let name = gs.world.entities.get(&d_id).map(|e| e.name.clone());
         if let Some(name) = name {
+            if let Some((race, true)) = gs.world.entities.get(&d_id).map(|e| (e.race_id, e.is_npc)) {
+                let at = gs.spawn_pos(d_id);
+                gs.push_creature_sound(race, eqoxide_core::creature_sound::CreatureSound::Die, at);
+            }
             if let Some(e) = gs.world.entities.get_mut(&d_id) {
                 e.dead      = true;
                 e.hp_pct    = 0.0;
@@ -2086,11 +2090,26 @@ fn apply_exp_update(gs: &mut GameState, payload: &[u8]) {
 const SPELL_UNKNOWN: u32 = 0xFFFF;
 /// The sound an OP_Damage makes (#226): a spell landing, a melee hit, a swing that missed, or an
 /// attack that was blocked. Other special outcomes (invulnerable, rune) are silent. Positioned at the
-/// target, except a miss, which is heard at the swinger.
-fn raise_combat_sound(gs: &mut GameState, source_id: u32, target_id: u32, spellid: u32, damage: i32) {
-    use eqoxide_core::sound_cue::number as snd;
+/// target, except a miss, which is heard at the swinger. The melee sound follows the attack's skill,
+/// and an NPC that swings or is hurt adds its own creature sound.
+fn raise_combat_sound(gs: &mut GameState, source_id: u32, target_id: u32, skill: u32, spellid: u32, damage: i32) {
+    use eqoxide_core::creature_sound::CreatureSound;
+    use eqoxide_core::sound_cue::{melee_hit_number, melee_miss_number, number as snd};
     let variant = gs.next_sound_seq as usize;
     let at_target = gs.spawn_pos(target_id);
+    let npc_race = |gs: &GameState, id: u32| gs.world.entities.get(&id).filter(|e| e.is_npc).map(|e| e.race_id);
+    let spell = spellid != 0 && spellid != SPELL_UNKNOWN;
+    if damage > 0 {
+        if let Some(race) = npc_race(gs, target_id) {
+            gs.push_creature_sound(race, CreatureSound::Hurt, at_target);
+        }
+    }
+    if !spell && damage >= 0 {
+        if let Some(race) = npc_race(gs, source_id) {
+            let at = gs.spawn_pos(source_id);
+            gs.push_creature_sound(race, CreatureSound::Attack, at);
+        }
+    }
     if spellid != 0 && spellid != SPELL_UNKNOWN {
         let beneficial = eqoxide_core::spells::global().is_some_and(|d| d.is_beneficial(spellid));
         let number = if beneficial { snd::SPELL_LANDS_GOOD } else { snd::SPELL_LANDS_BAD[variant % snd::SPELL_LANDS_BAD.len()] };
@@ -2098,10 +2117,10 @@ fn raise_combat_sound(gs: &mut GameState, source_id: u32, target_id: u32, spelli
         return;
     }
     match damage {
-        d if d > 0 => gs.push_sound(snd::MELEE_HIT[variant % snd::MELEE_HIT.len()], at_target),
+        d if d > 0 => gs.push_sound(melee_hit_number(skill, variant), at_target),
         0 => {
             let at = gs.spawn_pos(source_id);
-            gs.push_sound(snd::SWING, at);
+            gs.push_sound(melee_miss_number(skill), at);
         }
         -4..=-1 => gs.push_sound(snd::BLOCKED, at_target),
         _ => {}
@@ -2116,6 +2135,7 @@ fn apply_combat_damage(gs: &mut GameState, payload: &[u8]) {
     // (heal/buff/nuke/DoT); 0 or SPELL_UNKNOWN (0xFFFF) for a melee swing.
     let spellid   = u32::from_le_bytes([payload[5], payload[6], payload[7], payload[8]]);
     let damage    = i32::from_le_bytes([payload[9], payload[10], payload[11], payload[12]]);
+    let skill     = u32::from(payload[4]);
     let target_name = gs.world.entities.get(&target_id).map(|e| e.name.clone())
         .unwrap_or_else(|| if target_id == gs.player_id { gs.player_name.clone() } else { format!("#{target_id}") });
     let source_name = gs.world.entities.get(&source_id).map(|e| e.name.clone())
@@ -2154,7 +2174,7 @@ fn apply_combat_damage(gs: &mut GameState, payload: &[u8]) {
     };
     tracing::info!("EQ: combat: {msg}");
     gs.log_msg("combat", &msg);
-    raise_combat_sound(gs, source_id, target_id, spellid, damage);
+    raise_combat_sound(gs, source_id, target_id, skill, spellid, damage);
 
     // #1005: NO local HP arithmetic here. The "optimistic local HP" block that used to sit at this
     // point (eqoxide#55) subtracted `damage`@9 from `gs.cur_hp` and recomputed `hp_pct` from it, to
@@ -3588,6 +3608,7 @@ pub fn register_spawn(gs: &mut GameState, info: SpawnInfo) {
         cur_hp:         if is_corpse { 0 } else { info.cur_hp as i32 },
         max_hp:         100, // RoF2 spawn has no separate max_hp; treat as percent
         race:           eq_race_to_code(info.race).to_string(),
+        race_id:        info.race,
         is_boat,
         flymode:        info.flymode,
         heading:        info.heading,
@@ -3756,7 +3777,7 @@ mod tests {
         Entity {
             spawn_id: id, name: name.to_string(), level: 1, is_npc: true,
             x: 0.0, y: 0.0, z: 0.0, hp_pct, cur_hp: 100, max_hp: 100,
-            race: String::new(), heading: 0.0, dead: false,
+            race: String::new(), race_id: 0, heading: 0.0, dead: false,
             equipment: [0; 9], equipment_tint: [[0; 3]; 9], gender: 0, helm: 0, showhelm: 0,
             face: 0, hairstyle: 0, haircolor: 0, pose: Pose::Standing, gait: None, is_boat: false, flymode: 0,
             npc_tint_index: 0,
@@ -4446,6 +4467,7 @@ mod tests {
             let mut b = [0u8; 13];
             b[0..2].copy_from_slice(&target.to_le_bytes());
             b[2..4].copy_from_slice(&source.to_le_bytes());
+            b[4] = 1; // 1H slashing: no dedicated weapon sound
             b[5..9].copy_from_slice(&spellid.to_le_bytes());
             b[9..13].copy_from_slice(&damage.to_le_bytes());
             b
@@ -4453,7 +4475,7 @@ mod tests {
         let mut gs = GameState::new();
         gs.player_id = 7;
         gs.player_x = 1.0; gs.player_y = 2.0; gs.player_z = 3.0;
-        let numbers = |gs: &GameState| gs.sound_cues.iter().map(|c| c.number).collect::<Vec<_>>();
+        let numbers = |gs: &GameState| gs.sound_cues.iter().map(|c| match c.sound { eqoxide_core::sound_cue::CueSound::Number(n) => n, _ => 0 }).collect::<Vec<_>>();
 
         apply_combat_damage(&mut gs, &pkt(7, 99, 0xFFFF, 12)); // hit on the player
         assert!(snd::MELEE_HIT.contains(&numbers(&gs)[0]));
@@ -4473,6 +4495,50 @@ mod tests {
         assert!(snd::SPELL_LANDS_BAD.contains(&numbers(&gs)[3]));
     }
 
+    /// #226: an NPC with a known race swings, is hurt and dies audibly; melee follows the skill.
+    #[test]
+    fn creatures_and_weapon_skills_raise_their_own_cues() {
+        use super::{apply_combat_damage, apply_death};
+        use eqoxide_core::creature_sound::CreatureSound;
+        use eqoxide_core::sound_cue::{number as snd, CueSound};
+        let pkt = |target: u16, source: u16, skill: u8, damage: i32| -> [u8; 13] {
+            let mut b = [0u8; 13];
+            b[0..2].copy_from_slice(&target.to_le_bytes());
+            b[2..4].copy_from_slice(&source.to_le_bytes());
+            b[4] = skill;
+            b[5..9].copy_from_slice(&0xFFFFu32.to_le_bytes());
+            b[9..13].copy_from_slice(&damage.to_le_bytes());
+            b
+        };
+        let mut gs = GameState::new();
+        gs.player_id = 7;
+        let mut gob = test_entity(50, "a goblin", 100.0);
+        gob.race_id = 40;
+        gs.world.entities.insert(50, gob);
+        let mut hum = test_entity(51, "a villager", 100.0);
+        hum.race_id = 1; // no known stem
+        gs.world.entities.insert(51, hum);
+        let sounds = |gs: &GameState| gs.sound_cues.iter().map(|c| c.sound).collect::<Vec<_>>();
+        let creature = |kind| CueSound::Creature { race: 40, kind };
+
+        apply_combat_damage(&mut gs, &pkt(7, 50, 1, 9)); // goblin hits the player
+        assert!(sounds(&gs).contains(&creature(CreatureSound::Attack)));
+
+        apply_combat_damage(&mut gs, &pkt(50, 7, 0, 9)); // player's blunt weapon hurts the goblin
+        assert!(sounds(&gs).contains(&creature(CreatureSound::Hurt)));
+        assert!(sounds(&gs).contains(&CueSound::Number(snd::CLUB)));
+
+        let before = gs.sound_cues.len();
+        apply_combat_damage(&mut gs, &pkt(51, 7, 36, 9)); // piercing hit on a race with no stem
+        assert_eq!(gs.sound_cues.len(), before + 1, "only the weapon sound");
+        assert_eq!(gs.sound_cues.back().unwrap().sound, CueSound::Number(snd::STAB));
+
+        let mut death = vec![0u8; SIZE_DEATH];
+        death[0..4].copy_from_slice(&50u32.to_le_bytes());
+        apply_death(&mut gs, &death);
+        assert_eq!(gs.sound_cues.back().unwrap().sound, creature(CreatureSound::Die));
+    }
+
     #[test]
     fn own_cast_and_level_gain_raise_cues_but_a_first_level_does_not() {
         use eqoxide_core::sound_cue::number as snd;
@@ -4483,7 +4549,7 @@ mod tests {
         let mut lu = vec![0u8; 12]; // LevelUpdate_S
         lu[0..4].copy_from_slice(&6u32.to_le_bytes());
         apply_level_update(&mut gs, &lu);
-        assert_eq!(gs.sound_cues.back().map(|c| c.number), Some(snd::LEVEL_UP));
+        assert_eq!(gs.sound_cues.back().map(|c| c.sound), Some(eqoxide_core::sound_cue::CueSound::Number(snd::LEVEL_UP)));
 
         let n = gs.sound_cues.len();
         let mut fresh = GameState::new(); // level 0 → the zone-in seed, not a gain
@@ -6267,7 +6333,7 @@ mod tests {
         let cs = gs.casting.as_ref().expect("player's own cast sets the bar");
         assert_eq!(cs.spell_id, 700);
         assert_eq!(cs.cast_ms, 2500);
-        assert_eq!(gs.sound_cues.back().map(|c| c.number), Some(eqoxide_core::sound_cue::number::SPELL_CAST));
+        assert_eq!(gs.sound_cues.back().map(|c| c.sound), Some(eqoxide_core::sound_cue::CueSound::Number(eqoxide_core::sound_cue::number::SPELL_CAST)));
     }
 
     #[test]
@@ -8937,7 +9003,7 @@ mod tests {
         gs.world.entities.insert(42, Entity {
             spawn_id: 42, name: "Orc Pawn".into(),
             x: 0.0, y: 0.0, z: 0.0, heading: 0.0, pose: Pose::Standing, gait: None, is_boat: false, flymode: 0,
-            level: 5, is_npc: true, gender: 0, race: "ORC".into(),
+            level: 5, is_npc: true, gender: 0, race: "ORC".into(), race_id: 54,
             cur_hp: 50, max_hp: 100, hp_pct: 50.0,
             dead: false,
             equipment: [0; 9], equipment_tint: [[0; 3]; 9],

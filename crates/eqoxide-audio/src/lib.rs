@@ -18,7 +18,8 @@ pub mod manifest;
 
 use ambient::Ambient;
 use eqoxide_core::audio_settings::AudioSettings;
-use eqoxide_core::sound_cue::SoundCue;
+use eqoxide_core::creature_sound;
+use eqoxide_core::sound_cue::{CueSound, SoundCue};
 use manifest::{SoundTable, ZoneSounds};
 use rodio::{Decoder, DeviceSinkBuilder, MixerDeviceSink, Player, Source};
 use std::collections::{HashMap, HashSet};
@@ -93,7 +94,7 @@ enum Voice {
     Loop(usize),
     OneShot(usize),
     /// A cue's sound, by `soundassets.txt` number.
-    Effect(u32),
+    Effect(u64),
 }
 
 struct Request {
@@ -152,7 +153,7 @@ pub struct AudioSystem {
     /// Playing combat/spell effects.
     effects: Vec<Player>,
     /// Effect numbers whose file would not load or decode; not retried until the next zone.
-    failed_effects: HashSet<u32>,
+    failed_effects: HashSet<u64>,
     ambient: Ambient,
     zone: Option<String>,
     /// Bumped on every zone change so a late loader reply for the old zone is dropped.
@@ -283,16 +284,23 @@ impl AudioSystem {
             None => 1.0,
         };
         self.effects.retain(|p| !p.empty());
-        let voice = Voice::Effect(cue.number);
+        let key = cue.sound.key();
+        let voice = Voice::Effect(key);
         if gain * self.settings.effects_gain() <= 0.0
             || self.zone.is_none()
-            || self.failed_effects.contains(&cue.number)
+            || self.failed_effects.contains(&key)
             || self.pending.contains(&voice)
             || self.effects.len() + self.pending.iter().filter(|v| matches!(v, Voice::Effect(_))).count() >= MAX_EFFECTS
         {
             return;
         }
-        let Some(path) = self.table.name(cue.number).and_then(|n| self.ogg_path(n)) else { return };
+        let path = match cue.sound {
+            CueSound::Number(n) => self.table.name(n).and_then(|n| self.ogg_path(n)),
+            CueSound::Creature { race, kind } => {
+                creature_sound::file_stem(race, kind).and_then(|n| self.ogg_path(&n))
+            }
+        };
+        let Some(path) = path else { return };
         self.request(voice, gain, path);
     }
 
@@ -454,7 +462,7 @@ mod tests {
     }
 
     fn cue(number: u32, at: Option<[f32; 3]>) -> SoundCue {
-        SoundCue { seq: 1, number, at }
+        SoundCue { seq: 1, sound: CueSound::Number(number), at }
     }
 
     #[test]

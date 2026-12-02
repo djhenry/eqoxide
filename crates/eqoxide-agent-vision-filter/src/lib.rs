@@ -80,7 +80,7 @@ mod tests {
             hp_pct: 100.0,
             cur_hp: 100,
             max_hp: 100,
-            race: "Rat".into(),
+            race: "Rat".into(), race_id: 0,
             heading: 0.0,
             dead: false,
             equipment: [0; 9],
