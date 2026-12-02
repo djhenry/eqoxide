@@ -899,7 +899,7 @@ impl App {
                 // Zone music + positional ambience (#226). Best-effort and BEFORE the geometry
                 // sync, so a zone whose geometry fails to load (e.g. an EQG zone the server has
                 // not baked) still gets its sound.
-                if want_audio {
+                if want_audio && eqoxide_audio::is_safe_zone_name(&zone_name) {
                     for set in [format!("sound/{zone_name}"), format!("music/{zone_name}")] {
                         let _ = crate::asset_sync::sync_set(&sync, &set, &cache, &mut |_| {});
                     }
@@ -1018,11 +1018,6 @@ impl App {
             return;   // `loading` stays true: the CURRENT zone's own load is still in flight.
         }
 
-        // The zone's sound sets finished syncing before this reply was sent (best-effort).
-        if let Some(audio) = &mut self.audio {
-            audio.reload_table();
-            audio.enter_zone(&self.current_zone);
-        }
 
         // Path for this zone's door/object models — from the asset-server cache ("zonedoors/<zone>"
         // set), as a pre-baked GLB. Best-effort: if absent, load_door_models falls back to boxes.
@@ -1072,6 +1067,13 @@ impl App {
     /// Apply UI audio edits (persisted once they settle) and advance positional ambience.
     fn update_audio(&mut self, dt: f32) {
         let Some(audio) = &mut self.audio else { return };
+        // Sound follows the session: silent while the link is down, and a zone's music starts once
+        // that zone has finished loading (its sound sets sync ahead of the geometry reply).
+        if self.scene.disconnected {
+            audio.leave_zone();
+        } else if !self.loading && !self.current_zone.is_empty() {
+            audio.enter_zone(&self.current_zone);
+        }
         if self.ui_state.audio != audio.settings() {
             audio.set_settings(self.ui_state.audio);
             self.audio_dirty_since = Some(std::time::Instant::now());

@@ -75,10 +75,6 @@ impl Ambient {
         self.zone = zone;
     }
 
-    pub fn zone(&self) -> Option<&ZoneSounds> {
-        self.zone.as_ref()
-    }
-
     fn interval(&mut self) -> f32 {
         GAP_MIN_S + (GAP_MAX_S - GAP_MIN_S) * self.rng.next_f32()
     }

@@ -1,8 +1,7 @@
-//! Parsers for the asset server's audio manifests (`sound/<zone>/emitters.json`,
-//! `sound/common/sounds.json`). Shapes mirror `eqoxide_asset_server::audio` (#226 / asset server #32).
+//! Parser for the asset server's zone emitter manifest (`sound/<zone>/emitters.json`). Shapes
+//! mirror `eqoxide_asset_server::audio` (#226 / asset server #32).
 
 use serde::Deserialize;
-use std::collections::BTreeMap;
 
 /// One day-or-night slot of an emitter, as resolved by the server.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -15,6 +14,9 @@ pub enum SoundRef {
     GlobalSfx { index: i32 },
     /// The zone's background music, with a track/variation parameter.
     Music { track: i32 },
+    /// A kind this client does not know (a newer server); plays nothing.
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -45,33 +47,35 @@ impl Emitter {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ZoneSounds {
     pub zone: String,
     pub emitters: Vec<Emitter>,
 }
 
+#[derive(Deserialize)]
+struct RawZoneSounds {
+    zone: String,
+    emitters: Vec<serde_json::Value>,
+}
+
 impl ZoneSounds {
+    /// Emitters that do not parse are skipped one by one: a single odd record must not silence
+    /// the whole zone. A manifest that is not even a zone record is an error.
     pub fn parse(bytes: &[u8]) -> Result<Self, serde_json::Error> {
-        serde_json::from_slice(bytes)
-    }
-}
-
-/// `sound/common/sounds.json`: sound number → base name, animation code → sound number.
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
-pub struct SoundTable {
-    pub sounds: BTreeMap<u32, String>,
-    #[serde(default)]
-    pub animations: BTreeMap<String, u32>,
-}
-
-impl SoundTable {
-    pub fn parse(bytes: &[u8]) -> Result<Self, serde_json::Error> {
-        serde_json::from_slice(bytes)
-    }
-
-    pub fn name(&self, number: u32) -> Option<&str> {
-        self.sounds.get(&number).map(String::as_str)
+        let raw: RawZoneSounds = serde_json::from_slice(bytes)?;
+        let emitters = raw
+            .emitters
+            .into_iter()
+            .filter_map(|v| match serde_json::from_value::<Emitter>(v) {
+                Ok(e) => Some(e),
+                Err(err) => {
+                    tracing::warn!("audio: skipping unreadable emitter in {}: {err}", raw.zone);
+                    None
+                }
+            })
+            .collect();
+        Ok(ZoneSounds { zone: raw.zone, emitters })
     }
 }
 
@@ -105,10 +109,33 @@ mod tests {
     }
 
     #[test]
-    fn parses_sound_table() {
-        let t = SoundTable::parse(br#"{"sounds":{"100":"waterin"},"animations":{"IDLE":100}}"#).unwrap();
-        assert_eq!(t.name(100), Some("waterin"));
-        assert_eq!(t.name(1), None);
-        assert_eq!(t.animations["IDLE"], 100);
+    fn an_unknown_sound_kind_plays_nothing_and_does_not_lose_the_zone() {
+        let z = ZoneSounds::parse(
+            br#"{"zone":"z","emitters":[
+              {"x":0,"y":0,"z":0,"radius":10,"type":0,"day":{"kind":"from_the_future","n":1},"night":{"kind":"none"}},
+              {"x":1,"y":0,"z":0,"radius":10,"type":0,"day":{"kind":"none"},"night":{"kind":"none"}}]}"#,
+        )
+        .unwrap();
+        assert_eq!(z.emitters.len(), 2);
+        assert_eq!(z.emitters[0].slot(false), &SoundRef::Unknown);
+    }
+
+    #[test]
+    fn one_malformed_emitter_is_skipped_not_fatal() {
+        let z = ZoneSounds::parse(
+            br#"{"zone":"z","emitters":[
+              {"x":0,"y":0,"z":0,"radius":10,"type":999,"day":{"kind":"none"},"night":{"kind":"none"}},
+              {"x":"oops"},
+              {"x":2,"y":0,"z":0,"radius":10,"type":0,"day":{"kind":"none"},"night":{"kind":"none"}}]}"#,
+        )
+        .unwrap();
+        assert_eq!(z.emitters.len(), 1);
+        assert_eq!(z.emitters[0].x, 2.0);
+    }
+
+    #[test]
+    fn a_manifest_that_is_not_a_zone_record_is_an_error() {
+        assert!(ZoneSounds::parse(b"[]").is_err());
+        assert!(ZoneSounds::parse(b"not json").is_err());
     }
 }
