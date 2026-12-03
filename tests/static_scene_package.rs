@@ -613,7 +613,9 @@ fn legacy_gate_stays_closed_and_optional_manifest_metadata_keeps_old_semantics()
     b.replace_descriptor(d);
     assert!(b.decode().is_ok());
     assert_eq!(asset_compatibility::READERS_HEADER, "1");
-    assert_eq!(asset_compatibility::CAPABILITIES_HEADER, "legacy-assets-v1");
+    assert!(!asset_compatibility::CAPABILITIES_HEADER
+        .split(',')
+        .any(|capability| capability == "static-scene-package-v1"));
 }
 
 #[test]

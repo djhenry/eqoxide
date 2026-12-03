@@ -16,6 +16,15 @@ leaves the game silent. With no output device the audio system is a no-op.
 `--headless` loads no audio at all: no output device is opened, none of the sets above are
 downloaded, and `App.audio` is `None`.
 
+Audio manifests that require `audio-ogg-v1` need a client that advertises it alongside
+`legacy-assets-v1`. The client still requests reader version 1 and accepts legacy-only
+manifests. Deploy a compatible client before publishing audio sets that require the new token.
+
+Entering a different zone stops the previous track and requests only `music/<zone>.ogg`.
+An unsuccessful music sync can still leave a usable track in the local cache. If the track
+cannot be read or decoded, the zone has no background music. The client does not substitute
+a MIDI track or another zone's music.
+
 ## Engine
 
 Crate `eqoxide-audio`: `manifest` (the emitter JSON shape; an emitter or sound kind it cannot read
