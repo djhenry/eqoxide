@@ -2053,9 +2053,9 @@ pub fn apply_death(gs: &mut GameState, payload: &[u8]) {
     } else {
         let name = gs.world.entities.get(&d_id).map(|e| e.name.clone());
         if let Some(name) = name {
-            if let Some((race, true)) = gs.world.entities.get(&d_id).map(|e| (e.race_id, e.is_npc)) {
+            if let Some((race, female, true)) = gs.world.entities.get(&d_id).map(|e| (e.race_id, e.gender == 1, e.is_npc)) {
                 let at = gs.spawn_pos(d_id);
-                gs.push_creature_sound(race, eqoxide_core::creature_sound::CreatureSound::Die, at);
+                gs.push_creature_sound(race, female, eqoxide_core::creature_sound::CreatureSound::Die, at);
             }
             if let Some(e) = gs.world.entities.get_mut(&d_id) {
                 e.dead      = true;
@@ -2105,17 +2105,17 @@ fn raise_combat_sound(gs: &mut GameState, source_id: u32, target_id: u32, skill:
     use eqoxide_core::sound_cue::{melee_hit_number, melee_miss_number, number as snd};
     let variant = gs.next_sound_seq as usize;
     let at_target = gs.spawn_pos(target_id);
-    let npc_race = |gs: &GameState, id: u32| gs.world.entities.get(&id).filter(|e| e.is_npc).map(|e| e.race_id);
+    let npc_race = |gs: &GameState, id: u32| gs.world.entities.get(&id).filter(|e| e.is_npc).map(|e| (e.race_id, e.gender == 1));
     let spell = spellid != 0 && spellid != SPELL_UNKNOWN;
     if damage > 0 {
-        if let Some(race) = npc_race(gs, target_id) {
-            gs.push_creature_sound(race, CreatureSound::Hurt, at_target);
+        if let Some((race, female)) = npc_race(gs, target_id) {
+            gs.push_creature_sound(race, female, CreatureSound::Hurt, at_target);
         }
     }
     if !spell && damage >= 0 {
-        if let Some(race) = npc_race(gs, source_id) {
+        if let Some((race, female)) = npc_race(gs, source_id) {
             let at = gs.spawn_pos(source_id);
-            gs.push_creature_sound(race, CreatureSound::Attack, at);
+            gs.push_creature_sound(race, female, CreatureSound::Attack, at);
         }
     }
     if spellid != 0 && spellid != SPELL_UNKNOWN {
@@ -4524,11 +4524,11 @@ mod tests {
         let mut gob = test_entity(50, "a goblin", 100.0);
         gob.race_id = 40;
         gs.world.entities.insert(50, gob);
-        let mut hum = test_entity(51, "a villager", 100.0);
-        hum.race_id = 1; // no known stem
-        gs.world.entities.insert(51, hum);
+        let mut other = test_entity(51, "Bystander", 100.0);
+        other.is_npc = false; // another player: no creature sounds
+        gs.world.entities.insert(51, other);
         let sounds = |gs: &GameState| gs.sound_cues.iter().map(|c| c.sound).collect::<Vec<_>>();
-        let creature = |kind| CueSound::Creature { race: 40, kind };
+        let creature = |kind| CueSound::Creature { race: 40, female: false, kind };
 
         apply_combat_damage(&mut gs, &pkt(7, 50, 1, 9)); // goblin hits the player
         assert!(sounds(&gs).contains(&creature(CreatureSound::Attack)));
@@ -4538,7 +4538,7 @@ mod tests {
         assert!(sounds(&gs).contains(&CueSound::Number(snd::CLUB)));
 
         let before = gs.sound_cues.len();
-        apply_combat_damage(&mut gs, &pkt(51, 7, 36, 9)); // piercing hit on a race with no stem
+        apply_combat_damage(&mut gs, &pkt(51, 7, 36, 9)); // piercing hit on a player
         assert_eq!(gs.sound_cues.len(), before + 1, "only the weapon sound");
         assert_eq!(gs.sound_cues.back().unwrap().sound, CueSound::Number(snd::STAB));
 

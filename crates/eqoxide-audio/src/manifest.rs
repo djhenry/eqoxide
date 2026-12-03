@@ -1,6 +1,7 @@
 //! Parser for the asset server's zone emitter manifest (`sound/<zone>/emitters.json`). Shapes
 //! mirror `eqoxide_asset_server::audio` (#226 / asset server #32).
 
+use eqoxide_core::creature_sound::{self, CreatureSound};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 
@@ -56,6 +57,9 @@ pub struct SoundTable {
     sounds: BTreeMap<u32, String>,
     #[serde(default)]
     spell_effects: BTreeMap<u32, [u32; 2]>,
+    /// race → `[male, female]` sound numbers by slot.
+    #[serde(default)]
+    creatures: BTreeMap<u32, [[u32; creature_sound::SLOTS]; 2]>,
 }
 
 impl SoundTable {
@@ -65,6 +69,17 @@ impl SoundTable {
 
     pub fn name(&self, number: u32) -> Option<&str> {
         self.sounds.get(&number).map(String::as_str)
+    }
+
+    /// The sound number a creature makes for `kind`, or none if its race has none. `pick` chooses among
+    /// several; a creature attacks audibly one time in three.
+    pub fn creature_sound(&self, race: u32, female: bool, kind: CreatureSound, pick: u64) -> Option<u32> {
+        if kind == CreatureSound::Attack && pick % 3 != 0 {
+            return None;
+        }
+        let set = &self.creatures.get(&creature_sound::sound_race(race))?[usize::from(female)];
+        let options: Vec<u32> = kind.slots().iter().map(|&s| set[s]).filter(|&n| n != 0).collect();
+        (!options.is_empty()).then(|| options[pick as usize % options.len()])
     }
 
     /// The sound number a spell effect makes when cast (`land` false) or landing; none if it makes
@@ -142,6 +157,27 @@ mod tests {
         assert_eq!(t.name(100), Some("waterin"));
         assert_eq!(t.name(1), None);
         assert!(SoundTable::parse(b"nope").is_err());
+    }
+
+    #[test]
+    fn creatures_pick_their_slots_by_sex_and_borrow_races() {
+        let mut male = [0u32; creature_sound::SLOTS];
+        male[4] = 271;
+        male[5] = 272;
+        male[10] = 270;
+        male[15] = 269;
+        let mut female = [0u32; creature_sound::SLOTS];
+        female[10] = 300;
+        let t = SoundTable { creatures: [(6, [male, female])].into(), ..Default::default() };
+        assert_eq!(t.creature_sound(6, false, CreatureSound::Die, 0), Some(270));
+        assert_eq!(t.creature_sound(6, true, CreatureSound::Die, 0), Some(300));
+        assert_eq!(t.creature_sound(77, false, CreatureSound::Die, 0), Some(270), "race 77 uses race 6's row");
+        assert_eq!(t.creature_sound(6, true, CreatureSound::Hurt, 0), None, "no hurt sound set");
+        let hurts: Vec<_> = (0..2).filter_map(|p| t.creature_sound(6, false, CreatureSound::Hurt, p)).collect();
+        assert_eq!(hurts, [271, 272], "variants rotate through the set slots only");
+        assert_eq!(t.creature_sound(6, false, CreatureSound::Attack, 0), Some(269));
+        assert_eq!(t.creature_sound(6, false, CreatureSound::Attack, 1), None, "attacks sound one time in three");
+        assert_eq!(t.creature_sound(99, false, CreatureSound::Die, 0), None);
     }
 
     #[test]
