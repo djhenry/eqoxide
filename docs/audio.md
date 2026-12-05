@@ -61,7 +61,8 @@ the player like ambience (full to 20 units, silent at 200), and are capped at 16
 | blocked / parried / riposted / dodged (-1..-4) | `SwordBlk`, at the target |
 | spell lands (`OP_Damage` with a spell id) | the spell's own landing sound, else `SpelGdHt` / `SpelHit1-4`; at the target |
 | the player's own cast begins (`OP_BeginCast`) | the spell's own cast sound, else `SpelCast` |
-| NPC is hurt, dies, attacks | the race's hit (one of four), die or attack sound, at the NPC; an NPC's attack sounds one time in three |
+| NPC is hurt or dies | the race's hit (one of four) or die sound, at the NPC |
+| swing, kick, bash, shot or cast animation (`OP_Animation`) | by the animation code, the race and what is held; see below; at the actor |
 | door opens or closes (`set_door_open`, on a real change) | by the door's `opentype`: wood, metal, stone, sliding, trap door, drawbridge, lever or lift; at the door |
 | translocate completes (`OP_Translocate`, `Complete` = 1) | `Teleport` |
 | loot window opens / closes | `Chest_Op` / `Chest_Cl` |
@@ -69,11 +70,33 @@ the player like ambience (full to 20 units, silent at 200), and are capped at 16
 | level gained / lost (`OP_LevelUpdate`, not the zone-in seed) | `LevelUp` / `LevDn` |
 | a task goes from active to completed | `EndQuest` |
 | player footsteps, jump landing, hard fall, water entry / exit | one of four walk or run steps every half second while moving, `jumpland`, `fall_hit`, `WaterIn` / `WaterOut` (derived each frame from movement) |
+| player jumps, swims, treads water, climbs | the race's jump, swim, tread or climb sound; strokes every 0.55 s, treading every 0.6 s, climbing every 0.5 s |
 | thunder while it rains | `thunder1/2`, every 25-70 s |
 
+## Creature sounds
+
 Creature sounds come from `racedata.txt`, which the asset server bakes into the `creatures` table in
-`sounds.json`: race → male and female rows of sound numbers by slot (hit 4-7, die 10, attack 15). A
-few races borrow another race's row (`eqoxide-core::creature_sound`). A race with no row is silent.
+`sounds.json`: race → male and female rows of 44 sound numbers by slot. An empty slot may stand for
+another slot or a fixed sound, numbers up to 31 are not played, and a few races borrow another
+race's row (`eqoxide-core::creature_sound`). A race with no row has only the fixed stand-ins.
+
+**Animations.** Swings sound when the animation arrives, not when damage does. A whip, a shield or an
+empty off hand replaces the creature's own sound. For one-handed, hand-to-hand and swimming attacks
+an NPC voices only one swing in three: an armed one always whooshes, an unarmed one that stays quiet
+makes a generic swing noise. Spell-cast animations play the race's cast sound.
+
+**Attached sounds** (`eqoxide-core::creature_voice`) follow each NPC and other player:
+
+| Doing | Sound |
+|-------|-------|
+| standing or resting | the race's standing loop, if it has one |
+| standing | every 5 s a one-in-four chance of an idle sound, played once, after which the loop resumes |
+| moving no faster than its spawn walk speed (or backwards) | walk loop |
+| moving faster | run loop |
+| dead | silent |
+
+They are at full volume within 3 units, silent at 72, and capped at the 12 nearest. Any change of
+what the creature is doing restarts the sound.
 
 Per-spell sounds come from the baked `spell_effects` table in `sounds.json`: spell id → effect
 record (`spells_us.txt` field 145) → `[cast, land]` sound numbers from `spellsnew.eff`. A spell with
@@ -85,13 +108,20 @@ classic effect file index past it and so are generic.
 - Emitter x/y are stored negated relative to server coordinates (same as zone map files). This
   was inferred from the map convention, not yet confirmed in-game.
 - `GlobalSfx` emitter slots (indices into an exe-baked table) are not played.
-- Not wired: creature idle and special-attack sounds (they follow the animation system),
-  `animationsounds.txt` (baked, unused; it only overrides a few player-model animations), and the
-  door opentypes in the 60-84 range, which are silent.
+- Not wired: jump, swim and climb sounds for anyone but the player, steps while walking crouched,
+  the death shudder, `animationsounds.txt` (baked, unused; it only overrides a few player-model
+  animations), and the door opentypes in the 60-84 range, which are silent.
+- The player's own swings and cast animations sound only if the server sends the player their own
+  `OP_Animation`; whether EQEmu does is unverified.
+- An idle sound is held for 3 s as a stand-in for the animation's length. A few races that switch
+  from walk to run at a different speed are treated like the rest. That an NPC loops its standing
+  and movement sounds, and which of the original client's animation behaviours it follows, are
+  inferred.
 - `Button_1` (UI click) is deliberately not played: the original client never plays it, and its
   button sound fields are unused. `BoatBell` is not triggered by any boat event in the original
   client; it is a positional ambient emitter listed in the per-zone `.emt` files of six zones
   (abysmal, hatesfury, shipmvm, shipmvp, shipmvu, shippvu), which the asset server does not bake.
+- Player footsteps are random walk and run steps even for a race with its own walk sound.
 - Footsteps are a half-second time gate. Landing and water entry use their own thresholds rather
   than the original client's velocity checks, and water states are not told apart (water, lava).
 - `.xmi` MIDI music is not baked (needs a soundfont). EQG zones are not baked by the asset server.

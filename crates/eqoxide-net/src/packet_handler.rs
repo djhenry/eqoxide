@@ -180,6 +180,25 @@ fn apply_animation(gs: &mut GameState, p: &[u8]) {
     if (1..=9).contains(&action) {
         gs.combat_anims.insert(spawnid, (action, std::time::Instant::now()));
     }
+    raise_animation_sound(gs, spawnid, action);
+}
+
+/// The swing, shot or cast sound of a spawn playing server animation `code` (#226).
+fn raise_animation_sound(gs: &mut GameState, id: u32, code: u8) {
+    use eqoxide_core::creature_sound::{animation_has_sound, CreatureSound};
+    if !animation_has_sound(code) { return; }
+    let local = id != 0 && id == gs.player_id;
+    let (race, female, equipment) = if local {
+        (gs.player_race_id, gs.player_gender == 1, gs.player_equipment)
+    } else {
+        match gs.world.entities.get(&id) {
+            Some(e) if !e.dead => (e.race_id, e.gender == 1, e.equipment),
+            _ => return,
+        }
+    };
+    let at = gs.spawn_pos(id);
+    let kind = CreatureSound::Animation { code, primary: equipment[7], secondary: equipment[8], local };
+    gs.push_creature_sound(race, female, kind, at);
 }
 
 // ── Native Task-system quest log (OP_TaskDescription / OP_TaskActivity / OP_CompletedTasks) ──────
@@ -1732,6 +1751,7 @@ fn apply_player_profile(gs: &mut GameState, payload: &[u8]) {
         gs.player_gender = gender;
         let race_code = eq_race_to_code(race).to_string();
         if !race_code.is_empty() { gs.player_race = race_code; }
+        gs.player_race_id = race;
         let cls = class_name(class_id);
         if !cls.is_empty() { gs.player_class = cls.to_string(); }
         if (1..=65).contains(&level) { gs.player_level = level; }
@@ -2099,23 +2119,16 @@ const SPELL_UNKNOWN: u32 = 0xFFFF;
 /// The sound an OP_Damage makes (#226): a spell landing, a melee hit, a swing that missed, or an
 /// attack that was blocked. Other special outcomes (invulnerable, rune) are silent. Positioned at the
 /// target, except a miss, which is heard at the swinger. The melee sound follows the attack's skill,
-/// and an NPC that swings or is hurt adds its own creature sound.
+/// and an NPC that is hurt adds its own creature sound; the swinger's comes with its animation.
 fn raise_combat_sound(gs: &mut GameState, source_id: u32, target_id: u32, skill: u32, spellid: u32, damage: i32) {
     use eqoxide_core::creature_sound::CreatureSound;
     use eqoxide_core::sound_cue::{melee_hit_number, melee_miss_number, number as snd};
     let variant = gs.next_sound_seq as usize;
     let at_target = gs.spawn_pos(target_id);
     let npc_race = |gs: &GameState, id: u32| gs.world.entities.get(&id).filter(|e| e.is_npc).map(|e| (e.race_id, e.gender == 1));
-    let spell = spellid != 0 && spellid != SPELL_UNKNOWN;
     if damage > 0 {
         if let Some((race, female)) = npc_race(gs, target_id) {
             gs.push_creature_sound(race, female, CreatureSound::Hurt, at_target);
-        }
-    }
-    if !spell && damage >= 0 {
-        if let Some((race, female)) = npc_race(gs, source_id) {
-            let at = gs.spawn_pos(source_id);
-            gs.push_creature_sound(race, female, CreatureSound::Attack, at);
         }
     }
     if spellid != 0 && spellid != SPELL_UNKNOWN {
@@ -3543,6 +3556,7 @@ pub fn register_spawn(gs: &mut GameState, info: SpawnInfo) {
         gs.player_heading = info.heading;
         gs.player_level   = info.level as u32;
         gs.player_race    = eq_race_to_code(info.race).to_string();
+        gs.player_race_id = info.race;
         gs.player_gender  = info.gender;
         gs.player_equipment      = info.equipment;
         gs.player_equipment_tint = info.equipment_tint;
@@ -3618,6 +3632,7 @@ pub fn register_spawn(gs: &mut GameState, info: SpawnInfo) {
         max_hp:         100, // RoF2 spawn has no separate max_hp; treat as percent
         race:           eq_race_to_code(info.race).to_string(),
         race_id:        info.race,
+        walkspeed:      info.walkspeed,
         is_boat,
         flymode:        info.flymode,
         heading:        info.heading,
@@ -3784,6 +3799,7 @@ mod tests {
 
     fn test_entity(id: u32, name: &str, hp_pct: f32) -> Entity {
         Entity {
+            walkspeed: 0.0,
             spawn_id: id, name: name.to_string(), level: 1, is_npc: true,
             x: 0.0, y: 0.0, z: 0.0, hp_pct, cur_hp: 100, max_hp: 100,
             race: String::new(), race_id: 0, heading: 0.0, dead: false,
@@ -4531,7 +4547,7 @@ mod tests {
         let creature = |kind| CueSound::Creature { race: 40, female: false, kind };
 
         apply_combat_damage(&mut gs, &pkt(7, 50, 1, 9)); // goblin hits the player
-        assert!(sounds(&gs).contains(&creature(CreatureSound::Attack)));
+        assert_eq!(sounds(&gs).len(), 1, "the swinger's voice comes with its animation, not the damage");
 
         apply_combat_damage(&mut gs, &pkt(50, 7, 0, 9)); // player's blunt weapon hurts the goblin
         assert!(sounds(&gs).contains(&creature(CreatureSound::Hurt)));
@@ -4546,6 +4562,40 @@ mod tests {
         death[0..4].copy_from_slice(&50u32.to_le_bytes());
         apply_death(&mut gs, &death);
         assert_eq!(gs.sound_cues.back().unwrap().sound, creature(CreatureSound::Die));
+    }
+
+    /// #226: swings and casts sound from the animation packet, with what the swinger holds.
+    #[test]
+    fn animations_raise_the_swingers_sound() {
+        use super::apply_animation;
+        use eqoxide_core::creature_sound::CreatureSound;
+        use eqoxide_core::sound_cue::CueSound;
+        let mut gs = GameState::new();
+        gs.player_id = 7;
+        gs.player_race_id = 1;
+        gs.player_x = 3.0;
+        let mut gob = test_entity(50, "a goblin", 100.0);
+        gob.race_id = 40;
+        gob.equipment[7] = 5;
+        gob.equipment[8] = 210;
+        gs.world.entities.insert(50, gob);
+        let swing = |race, primary, secondary, code, local| CueSound::Creature {
+            race,
+            female: false,
+            kind: CreatureSound::Animation { code, primary, secondary, local },
+        };
+
+        apply_animation(&mut gs, &[50, 0, 5, 0]);
+        assert_eq!(gs.sound_cues.back().unwrap().sound, swing(40, 5, 210, 5, false));
+        apply_animation(&mut gs, &[7, 0, 42, 0]); // our own cast
+        let own = gs.sound_cues.back().unwrap();
+        assert_eq!((own.sound, own.at), (swing(1, 0, 0, 42, true), Some([3.0, gs.player_y, gs.player_z])));
+
+        apply_animation(&mut gs, &[50, 0, 16, 0]); // death: sounded by the death packet
+        apply_animation(&mut gs, &[99, 0, 5, 0]); // nobody we know
+        gs.world.entities.get_mut(&50).unwrap().dead = true;
+        apply_animation(&mut gs, &[50, 0, 5, 0]);
+        assert_eq!(gs.sound_cues.len(), 2);
     }
 
     /// #226: world and UI events raise their cues, and the same events replayed at login do not.
@@ -7275,6 +7325,8 @@ mod tests {
         assert!((info.y - (-100.0)).abs() < 0.2, "y={}", info.y);
         assert!((info.z - 5.0).abs() < 0.2, "z={}", info.z);
 
+        assert_eq!(info.walkspeed, 0.35);
+
         // 2. apply_zone_entry routes it to register_spawn → appears in entities
         let mut gs = GameState::new();
         gs.player_name = "Someone_Else".into(); // make sure it's not mistaken for player
@@ -9068,6 +9120,7 @@ mod tests {
         gs.player_id = 1;
         // Register an NPC entity with id=42
         gs.world.entities.insert(42, Entity {
+            walkspeed: 0.0,
             spawn_id: 42, name: "Orc Pawn".into(),
             x: 0.0, y: 0.0, z: 0.0, heading: 0.0, pose: Pose::Standing, gait: None, is_boat: false, flymode: 0,
             level: 5, is_npc: true, gender: 0, race: "ORC".into(), race_id: 54,

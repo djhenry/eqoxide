@@ -31,6 +31,7 @@ pub mod charname;
 pub mod config;
 pub mod coord;
 pub mod creature_sound;
+pub mod creature_voice;
 pub mod footsteps;
 pub mod thunder;
 pub mod eqstr;

@@ -136,6 +136,8 @@ pub struct Entity {
     pub race: String,
     /// The server's race id; `race` above is only the renderer's model code.
     pub race_id: u32,
+    /// The server's walking speed for this spawn; moving faster than it is running.
+    pub walkspeed: f32,
     pub heading: f32,
     pub dead: bool,
     pub equipment: [u32; 9],
@@ -1184,6 +1186,8 @@ pub struct GameState {
     pub player_class: String,
     /// 0 = male, 1 = female (selects the gender model variant).
     pub player_gender: u8,
+    /// The server's race id for the player; `player_race` is only the renderer's model code.
+    pub player_race_id: u32,
     /// Player face variant (0-indexed from PlayerProfile `face`, offset 00898).
     pub player_face: u8,
     /// Player hair style (from PlayerProfile `hairstyle`, offset 00896). 0 = bald.
@@ -2407,6 +2411,7 @@ pub fn clean_entity_name(raw: &str) -> String {
 #[cfg(any(test, feature = "test-fixtures"))]
 pub fn make_entity(id: u32, name: &str, x: f32, y: f32, z: f32, is_npc: bool) -> Entity {
     Entity {
+        walkspeed: 0.0,
         spawn_id: id,
         name: name.to_string(),
         level: 1,
@@ -4100,7 +4105,7 @@ pub(crate) mod tests {
             server_acks: _,
             // Identity + character sheet: the same character, in a different zone.
             player_id: _, player_name: _, player_level: _, player_race: _, player_class: _,
-            player_gender: _, player_face: _, player_hairstyle: _, player_haircolor: _,
+            player_gender: _, player_race_id: _, player_face: _, player_hairstyle: _, player_haircolor: _,
             player_guild_id: _, player_guild_rank: _, stats: _, player_skills: _,
             player_equipment: _, player_equipment_tint: _, mem_spells: _,
             // Position/posture: `player_x/y/z` deliberately keep the last-known numbers (there is

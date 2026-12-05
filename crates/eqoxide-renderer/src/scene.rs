@@ -484,6 +484,7 @@ mod tests {
         gs.strategy = "Attacking".into();
 
         gs.upsert_entity(Entity {
+            walkspeed: 0.0,
             spawn_id: 42,
             name: "a gnoll".into(),
             level: 4,
@@ -586,6 +587,7 @@ mod tests {
     fn billboard_pos_coordinate_mapping() {
         let mut gs = GameState::new();
         gs.upsert_entity(Entity {
+            walkspeed: 0.0,
             spawn_id: 1,
             name: "test".into(),
             level: 1,
@@ -627,6 +629,7 @@ mod tests {
         let mut gs = sample_state();
         // Add a second entity that is NOT the target
         gs.upsert_entity(Entity {
+            walkspeed: 0.0,
             spawn_id: 99,
             name: "bystander".into(),
             level: 2,
@@ -657,6 +660,7 @@ mod tests {
     fn from_game_state_propagates_equipment() {
         let mut gs = GameState::new();
         let mut e = Entity {
+            walkspeed: 0.0,
             spawn_id: 5, name: "x".into(), level: 1, is_npc: true,
             x: 0.0, y: 0.0, z: 0.0, hp_pct: 100.0, cur_hp: 1, max_hp: 1,
             race: "HUM".into(), race_id: 0, heading: 0.0, dead: false,
@@ -677,6 +681,7 @@ mod tests {
         let mut gs = GameState::new();
         gs.player_gender = 1; // female player
         let e = Entity {
+            walkspeed: 0.0,
             spawn_id: 5, name: "x".into(), level: 1, is_npc: true,
             x: 0.0, y: 0.0, z: 0.0, hp_pct: 100.0, cur_hp: 1, max_hp: 1,
             race: "HUM".into(), race_id: 0, heading: 0.0, dead: false,
@@ -724,6 +729,7 @@ mod tests {
 
     fn attacker_entity(spawn_id: u32, x: f32, y: f32, heading: f32) -> Entity {
         Entity {
+            walkspeed: 0.0,
             spawn_id, name: "an_orc".into(), level: 5, is_npc: true,
             x, y, z: 0.0, hp_pct: 90.0, cur_hp: 90, max_hp: 100,
             race: "ORC".into(), race_id: 0, heading, dead: false,

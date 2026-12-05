@@ -525,6 +525,8 @@ pub struct App {
     last_sound_seq: u64,
     /// The player's own movement sounds, the loot window's last state, and the rain's thunder.
     footsteps: eqoxide_core::footsteps::Footsteps,
+    creature_voices: eqoxide_core::creature_voice::CreatureVoices,
+    dice: eqoxide_core::creature_voice::Dice,
     loot_was_open: bool,
     thunder: eqoxide_core::thunder::Thunder,
     /// Asset-sync progress fraction (0.0–1.0) shown on the loading screen; None when not syncing.
@@ -689,6 +691,8 @@ impl App {
             audio_dirty_since: None,
             last_sound_seq: 0,
             footsteps: Default::default(),
+            creature_voices: Default::default(),
+            dice: Default::default(),
             loot_was_open: false,
             thunder: Default::default(),
             ui_state,
@@ -1102,6 +1106,14 @@ impl App {
         });
         let listener = [gs.player_x, gs.player_y, gs.player_z];
         audio.tick(dt, listener, night);
+        let present = !self.loading && !self.scene.disconnected;
+        let actors: Vec<_> = gs.world.entities.values()
+            .filter(|_| present)
+            .map(eqoxide_core::creature_voice::Actor::from_entity)
+            .collect();
+        let dice = &mut self.dice;
+        let attached = self.creature_voices.update(&actors, dt, &mut || dice.roll());
+        audio.set_attached(&attached, listener);
         for cue in eqoxide_core::sound_cue::take_new(&gs.sound_cues, &mut self.last_sound_seq) {
             audio.play_cue(&cue, listener);
         }
@@ -1114,8 +1126,25 @@ impl App {
             at: None,
         };
         if !self.loading && !self.scene.disconnected && !gs.player_dead {
-            if let Some(n) = self.footsteps.update(self.controller.pos, self.on_ground, self.controller.in_water, dt) {
-                audio.play_cue(&local(n), listener);
+            let body = eqoxide_core::footsteps::Body {
+                pos: self.controller.pos,
+                vel_z: self.controller.vel_z,
+                on_ground: self.on_ground,
+                in_water: self.controller.in_water,
+                climbing: self.controller.climbing,
+            };
+            use eqoxide_core::footsteps::Heard;
+            match self.footsteps.update(body, dt) {
+                Some(Heard::Number(n)) => audio.play_cue(&local(n), listener),
+                Some(Heard::Racial(kind)) => {
+                    let sound = eqoxide_core::sound_cue::CueSound::Creature {
+                        race: gs.player_race_id,
+                        female: gs.player_gender == 1,
+                        kind,
+                    };
+                    audio.play_cue(&eqoxide_core::sound_cue::SoundCue { seq: 0, sound, at: None }, listener);
+                }
+                None => {}
             }
         }
         if gs.loot_session_active != self.loot_was_open {

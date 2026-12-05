@@ -18,6 +18,7 @@ pub mod manifest;
 
 use ambient::Ambient;
 use eqoxide_core::audio_settings::AudioSettings;
+use eqoxide_core::creature_voice::{AttachedSound, ATTACHED_FULL_DIST, ATTACHED_MAX_DIST};
 use eqoxide_core::sound_cue::{CueSound, SoundCue};
 use manifest::{SoundTable, ZoneSounds};
 use rodio::{Decoder, DeviceSinkBuilder, MixerDeviceSink, Player, Source};
@@ -33,6 +34,8 @@ const MAX_ONE_SHOTS: usize = 24;
 const MAX_LOOPS: usize = 8;
 /// Concurrent combat/spell effect voices; a melee brawl drops the excess rather than piling up.
 const MAX_EFFECTS: usize = 16;
+/// Concurrent creature-attached sounds (playing or being loaded); the nearest win.
+const MAX_ATTACHED: usize = 12;
 
 type Bytes = Arc<[u8]>;
 type Mem = Cursor<Bytes>;
@@ -94,6 +97,38 @@ enum Voice {
     OneShot(usize),
     /// A cue's sound, by `soundassets.txt` number.
     Effect(u64),
+    /// A creature's attached sound.
+    Attached { id: u32, instance: u32, number: u32, looping: bool },
+}
+
+struct Attached {
+    instance: u32,
+    number: u32,
+    /// Distance attenuation, before the effects volume.
+    gain: f32,
+    /// `None` while loading. An emptied player is a finished sound, kept so it does not restart.
+    player: Option<Player>,
+}
+
+impl Attached {
+    fn is(&self, instance: u32, number: u32) -> bool {
+        self.instance == instance && self.number == number
+    }
+
+    fn finished(&self) -> bool {
+        self.player.as_ref().is_some_and(Player::empty)
+    }
+}
+
+fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
+    ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+}
+
+fn attached_gain(distance: f32) -> f32 {
+    if !distance.is_finite() || distance >= ATTACHED_MAX_DIST {
+        return 0.0;
+    }
+    ((ATTACHED_MAX_DIST - distance) / (ATTACHED_MAX_DIST - ATTACHED_FULL_DIST)).min(1.0)
 }
 
 struct Request {
@@ -153,6 +188,8 @@ pub struct AudioSystem {
     effects: Vec<Player>,
     /// Effect numbers whose file would not load or decode; not retried until the next zone.
     failed_effects: HashSet<u64>,
+    /// Creature-attached sounds by creature id.
+    attached: HashMap<u32, Attached>,
     ambient: Ambient,
     zone: Option<String>,
     /// Bumped on every zone change so a late loader reply for the old zone is dropped.
@@ -197,6 +234,7 @@ impl AudioSystem {
             table: SoundTable::default(),
             effects: Vec::new(),
             failed_effects: HashSet::new(),
+            attached: HashMap::new(),
             ambient: Ambient::new(0x5eed_0226),
             zone: None,
             gen: 0,
@@ -215,6 +253,11 @@ impl AudioSystem {
         }
         for (p, g) in self.loops.values() {
             p.set_volume(g * self.settings.ambient_gain());
+        }
+        for a in self.attached.values() {
+            if let Some(p) = &a.player {
+                p.set_volume(a.gain * self.settings.effects_gain());
+            }
         }
     }
 
@@ -242,6 +285,7 @@ impl AudioSystem {
         self.failed.clear();
         self.effects.clear();
         self.failed_effects.clear();
+        self.attached.clear();
     }
 
     /// Switch zones: restart music and load the zone's ambience. Missing assets are not errors
@@ -276,21 +320,23 @@ impl AudioSystem {
     /// or whose file is missing is silently dropped. Never blocks: the file is read off-thread.
     pub fn play_cue(&mut self, cue: &SoundCue, listener: [f32; 3]) {
         let gain = match cue.at {
-            Some(p) => {
-                let d = ((p[0] - listener[0]).powi(2) + (p[1] - listener[1]).powi(2) + (p[2] - listener[2]).powi(2)).sqrt();
-                ambient::distance_gain(d)
-            }
+            Some(p) => ambient::distance_gain(distance(p, listener)),
             None => 1.0,
         };
         self.effects.retain(|p| !p.empty());
-        let number = match cue.sound {
-            CueSound::Number(n) => n,
+        let numbers = match cue.sound {
+            CueSound::Number(n) => [Some(n), None],
             CueSound::Creature { race, female, kind } => {
-                let Some(n) = self.table.creature_sound(race, female, kind, cue.seq) else { return };
-                n
+                self.table.creature_sounds(race, female, kind, eqoxide_core::creature_sound::mix(cue.seq))
             }
-            CueSound::Spell { id, land } => self.spell_number(id, land, cue.seq),
+            CueSound::Spell { id, land } => [Some(self.spell_number(id, land, cue.seq)), None],
         };
+        for number in numbers.into_iter().flatten() {
+            self.play_effect(number, gain);
+        }
+    }
+
+    fn play_effect(&mut self, number: u32, gain: f32) {
         let key = u64::from(number);
         let voice = Voice::Effect(key);
         if gain * self.settings.effects_gain() <= 0.0
@@ -320,6 +366,65 @@ impl AudioSystem {
         })
     }
 
+    /// Make the creature-attached sounds match `wanted`, the complete set that should be playing
+    /// this frame. Anything not listed, or out of earshot, stops. Never blocks.
+    pub fn set_attached(&mut self, wanted: &[AttachedSound], listener: [f32; 3]) {
+        if self.loader.is_none() || self.zone.is_none() {
+            return;
+        }
+        let fx = self.settings.effects_gain();
+        let mut near: Vec<(f32, &AttachedSound, u32)> = wanted
+            .iter()
+            .filter_map(|w| {
+                let d = distance(w.at, listener);
+                if attached_gain(d) <= 0.0 {
+                    return None;
+                }
+                let number = self.table.slot_sound(w.race, w.female, w.slot, w.fallback)?;
+                (!self.failed_effects.contains(&u64::from(number))).then_some((d, w, number))
+            })
+            .collect();
+        near.sort_by(|a, b| a.0.total_cmp(&b.0));
+
+        let mut old = std::mem::take(&mut self.attached);
+        let mut voices = 0;
+        for (d, w, number) in near {
+            let same = old.remove(&w.id).filter(|a| a.is(w.instance, number));
+            // A finished sound takes no voice.
+            let finished = same.as_ref().is_some_and(Attached::finished);
+            if !finished && (fx <= 0.0 || voices >= MAX_ATTACHED) {
+                continue;
+            }
+            let gain = attached_gain(d);
+            let entry = match same {
+                Some(mut a) => {
+                    a.gain = gain;
+                    if let Some(p) = &a.player {
+                        p.set_volume(gain * fx);
+                    }
+                    a
+                }
+                None => {
+                    let Some(path) = self.table.name(number).and_then(|n| self.ogg_path(n)) else { continue };
+                    let voice = Voice::Attached { id: w.id, instance: w.instance, number, looping: w.looping };
+                    self.request(voice, gain, path);
+                    Attached { instance: w.instance, number, gain, player: None }
+                }
+            };
+            voices += usize::from(!finished);
+            self.attached.insert(w.id, entry);
+        }
+    }
+
+    /// Hand a loaded player to the creature still waiting for it; otherwise it is dropped.
+    fn attached_loaded(&mut self, id: u32, instance: u32, number: u32, player: Player) {
+        let fx = self.settings.effects_gain();
+        if let Some(a) = self.attached.get_mut(&id).filter(|a| a.is(instance, number) && a.player.is_none()) {
+            player.set_volume(a.gain * fx);
+            a.player = Some(player);
+        }
+    }
+
     /// Start whatever the loader has finished reading.
     fn drain_loaded(&mut self) {
         let done: Vec<Loaded> = match &self.loader {
@@ -337,8 +442,12 @@ impl AudioSystem {
             if let (Some(bytes), Some(sink)) = (l.bytes, &self.sink) {
                 let p = Player::connect_new(sink.mixer());
                 let ok = match l.voice {
-                    Voice::Music | Voice::Loop(_) => LoopingFile::new(bytes).map(|s| p.append(s)).is_some(),
-                    Voice::OneShot(_) | Voice::Effect(_) => Decoder::try_from(Cursor::new(bytes)).map(|d| p.append(d)).is_ok(),
+                    Voice::Music | Voice::Loop(_) | Voice::Attached { looping: true, .. } => {
+                        LoopingFile::new(bytes).map(|s| p.append(s)).is_some()
+                    }
+                    Voice::OneShot(_) | Voice::Effect(_) | Voice::Attached { looping: false, .. } => {
+                        Decoder::try_from(Cursor::new(bytes)).map(|d| p.append(d)).is_ok()
+                    }
                 };
                 if ok {
                     player = Some(p);
@@ -361,8 +470,12 @@ impl AudioSystem {
                     p.set_volume(l.gain * fx);
                     self.effects.push(p);
                 }
+                (Voice::Attached { id, instance, number, .. }, Some(p)) => self.attached_loaded(id, instance, number, p),
                 (Voice::Effect(n), None) => {
                     self.failed_effects.insert(n);
+                }
+                (Voice::Attached { number, .. }, None) => {
+                    self.failed_effects.insert(u64::from(number));
                 }
                 // Missing music is normal (classic zones only have MIDI); a missing emitter file is not retried.
                 (Voice::Music, None) => {}
@@ -526,6 +639,96 @@ mod tests {
         a.set_settings(AudioSettings { muted: true, ..Default::default() });
         a.play_cue(&cue(118, None), [0.0; 3]);
         assert_eq!(fx_pending(&a), 0, "muted");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// A zone where race 1's slot `n` is sound `100 + n` (slot 0 empty), with no files behind them.
+    fn attached_system(tag: &str) -> (AudioSystem, PathBuf) {
+        let root = temp_root(tag);
+        let common = root.join("sound").join("common");
+        std::fs::create_dir_all(&common).unwrap();
+        let row: Vec<u32> = (0..eqoxide_core::creature_sound::SLOTS as u32).map(|n| if n == 0 { 0 } else { 100 + n }).collect();
+        let sounds: HashMap<String, String> = row.iter().map(|n| (n.to_string(), format!("s{n}"))).collect();
+        let table = serde_json::json!({ "sounds": sounds, "creatures": { "1": [row, row] } });
+        std::fs::write(common.join("sounds.json"), table.to_string()).unwrap();
+        let mut a = AudioSystem::without_device(root.clone(), AudioSettings::default());
+        a.loader = Some(Loader::spawn());
+        a.enter_zone("testzone");
+        (a, root)
+    }
+
+    fn creature(id: u32, instance: u32, slot: usize, x: f32) -> AttachedSound {
+        AttachedSound { id, instance, race: 1, female: false, slot, fallback: None, looping: false, at: [x, 0.0, 0.0] }
+    }
+
+    fn attached_pending(a: &AudioSystem) -> usize {
+        a.pending.iter().filter(|v| matches!(v, Voice::Attached { .. })).count()
+    }
+
+    #[test]
+    fn attached_gain_is_linear_between_the_two_distances() {
+        assert_eq!(attached_gain(0.0), 1.0);
+        assert_eq!(attached_gain(ATTACHED_FULL_DIST), 1.0);
+        assert!((attached_gain((ATTACHED_FULL_DIST + ATTACHED_MAX_DIST) / 2.0) - 0.5).abs() < 1e-6);
+        assert_eq!(attached_gain(ATTACHED_MAX_DIST), 0.0);
+        assert_eq!(attached_gain(f32::NAN), 0.0);
+    }
+
+    #[test]
+    fn attached_sounds_are_requested_once_per_instance_and_dropped_when_unwanted() {
+        let (mut a, root) = attached_system("attached");
+        a.set_attached(&[creature(7, 1, 2, 0.0), creature(8, 1, 0, 0.0), creature(9, 1, 2, ATTACHED_MAX_DIST)], [0.0; 3]);
+        assert_eq!(a.attached.keys().collect::<Vec<_>>(), [&7], "empty slot and out of range load nothing");
+        a.set_attached(&[creature(7, 1, 2, 40.0)], [0.0; 3]);
+        assert_eq!(attached_pending(&a), 1);
+        assert!(a.attached[&7].gain < 1.0, "volume follows the creature");
+
+        a.set_attached(&[creature(7, 2, 2, 0.0)], [0.0; 3]);
+        assert_eq!(a.attached[&7].instance, 2);
+        a.attached_loaded(7, 1, 102, Player::new().0);
+        assert!(a.attached[&7].player.is_none(), "a reply for the old instance is dropped");
+
+        a.set_attached(&[], [0.0; 3]);
+        assert!(a.attached.is_empty());
+        a.set_settings(AudioSettings { muted: true, ..Default::default() });
+        a.set_attached(&[creature(7, 3, 2, 0.0)], [0.0; 3]);
+        assert!(a.attached.is_empty(), "muted");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_finished_attached_sound_does_not_restart_or_hold_a_voice() {
+        let (mut a, root) = attached_system("attached-done");
+        let done = creature(99, 1, 2, 50.0);
+        a.set_attached(&[done], [0.0; 3]);
+        a.attached_loaded(99, 1, 102, Player::new().0); // a player with nothing queued has finished
+        a.pending.clear();
+
+        let mut wanted: Vec<_> = (0..20).map(|i| creature(i, 1, 3, 20.0 - i as f32)).collect();
+        wanted.push(done);
+        a.set_attached(&wanted, [0.0; 3]);
+        assert!(a.attached[&99].finished(), "kept as it was");
+        assert_eq!(attached_pending(&a), MAX_ATTACHED, "not asked for again");
+        assert_eq!(a.attached.len(), MAX_ATTACHED + 1);
+        assert!((8..20).all(|i| a.attached.contains_key(&i)), "the nearest win");
+
+        a.leave_zone();
+        assert!(a.attached.is_empty());
+        a.set_attached(&wanted, [0.0; 3]);
+        assert!(a.attached.is_empty(), "nothing without a zone");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_missing_attached_file_is_remembered() {
+        let (mut a, root) = attached_system("attached-missing");
+        let w = [creature(7, 1, 2, 0.0)];
+        a.set_attached(&w, [0.0; 3]);
+        tick_until(&mut a, |a| a.failed_effects.contains(&102));
+        assert!(a.failed_effects.contains(&102));
+        a.set_attached(&w, [0.0; 3]);
+        assert!(a.attached.is_empty());
+        assert_eq!(attached_pending(&a), 0);
         let _ = std::fs::remove_dir_all(root);
     }
 

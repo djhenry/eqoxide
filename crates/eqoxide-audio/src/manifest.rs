@@ -59,7 +59,7 @@ pub struct SoundTable {
     spell_effects: BTreeMap<u32, [u32; 2]>,
     /// race → `[male, female]` sound numbers by slot.
     #[serde(default)]
-    creatures: BTreeMap<u32, [[u32; creature_sound::SLOTS]; 2]>,
+    creatures: BTreeMap<u32, [Vec<u32>; 2]>,
 }
 
 impl SoundTable {
@@ -71,15 +71,22 @@ impl SoundTable {
         self.sounds.get(&number).map(String::as_str)
     }
 
-    /// The sound number a creature makes for `kind`, or none if its race has none. `pick` chooses among
-    /// several; a creature attacks audibly one time in three.
-    pub fn creature_sound(&self, race: u32, female: bool, kind: CreatureSound, pick: u64) -> Option<u32> {
-        if kind == CreatureSound::Attack && pick % 3 != 0 {
-            return None;
-        }
-        let set = &self.creatures.get(&creature_sound::sound_race(race))?[usize::from(female)];
-        let options: Vec<u32> = kind.slots().iter().map(|&s| set[s]).filter(|&n| n != 0).collect();
-        (!options.is_empty()).then(|| options[pick as usize % options.len()])
+    /// A creature's sound row; empty for a race that has none.
+    fn row(&self, race: u32, female: bool) -> &[u32] {
+        self.creatures
+            .get(&creature_sound::sound_race(race))
+            .map_or(&[], |sets| sets[usize::from(female)].as_slice())
+    }
+
+    /// The sound numbers a creature makes for `kind`; `pick` is a random number.
+    pub fn creature_sounds(&self, race: u32, female: bool, kind: CreatureSound, pick: u64) -> [Option<u32>; 2] {
+        creature_sound::numbers(self.row(race, female), race, kind, pick)
+    }
+
+    /// The number a creature's `slot` plays, or `fallback`'s when that one plays nothing.
+    pub fn slot_sound(&self, race: u32, female: bool, slot: usize, fallback: Option<usize>) -> Option<u32> {
+        let row = self.row(race, female);
+        [Some(slot), fallback].into_iter().flatten().find_map(|s| creature_sound::audible(row, s))
     }
 
     /// The sound number a spell effect makes when cast (`land` false) or landing; none if it makes
@@ -160,24 +167,29 @@ mod tests {
     }
 
     #[test]
-    fn creatures_pick_their_slots_by_sex_and_borrow_races() {
-        let mut male = [0u32; creature_sound::SLOTS];
-        male[4] = 271;
-        male[5] = 272;
-        male[10] = 270;
-        male[15] = 269;
-        let mut female = [0u32; creature_sound::SLOTS];
-        female[10] = 300;
-        let t = SoundTable { creatures: [(6, [male, female])].into(), ..Default::default() };
-        assert_eq!(t.creature_sound(6, false, CreatureSound::Die, 0), Some(270));
-        assert_eq!(t.creature_sound(6, true, CreatureSound::Die, 0), Some(300));
-        assert_eq!(t.creature_sound(77, false, CreatureSound::Die, 0), Some(270), "race 77 uses race 6's row");
-        assert_eq!(t.creature_sound(6, true, CreatureSound::Hurt, 0), None, "no hurt sound set");
-        let hurts: Vec<_> = (0..2).filter_map(|p| t.creature_sound(6, false, CreatureSound::Hurt, p)).collect();
-        assert_eq!(hurts, [271, 272], "variants rotate through the set slots only");
-        assert_eq!(t.creature_sound(6, false, CreatureSound::Attack, 0), Some(269));
-        assert_eq!(t.creature_sound(6, false, CreatureSound::Attack, 1), None, "attacks sound one time in three");
-        assert_eq!(t.creature_sound(99, false, CreatureSound::Die, 0), None);
+    fn creature_rows_are_picked_by_race_and_sex() {
+        let t = SoundTable::parse(br#"{"sounds":{},"creatures":{"6":[[0,0,0,0,0,0,0,0,0,0,270],[0,0,0,0,0,0,0,0,0,0,300]]}}"#)
+            .unwrap();
+        assert_eq!(t.creature_sounds(6, false, CreatureSound::Die, 0)[0], Some(270));
+        assert_eq!(t.creature_sounds(6, true, CreatureSound::Die, 0)[0], Some(300));
+        assert_eq!(t.creature_sounds(77, false, CreatureSound::Die, 0)[0], Some(270), "race 77 uses race 6's row");
+        assert_eq!(t.creature_sounds(99, false, CreatureSound::Die, 0)[0], None);
+        assert_eq!(t.creature_sounds(99, false, CreatureSound::Swim, 0)[0], Some(102), "stand-ins need no row");
+    }
+
+    #[test]
+    fn a_slot_falls_back_when_empty_or_out_of_range() {
+        let mut male = vec![0; creature_sound::SLOTS];
+        male[1] = 111;
+        male[2] = 222;
+        let t = SoundTable { creatures: [(6, [male, Vec::new()])].into(), ..Default::default() };
+        assert_eq!(t.slot_sound(77, false, 2, Some(1)), Some(222), "race 77 uses race 6's row");
+        assert_eq!(t.slot_sound(6, false, 3, Some(1)), Some(111));
+        assert_eq!(t.slot_sound(6, false, creature_sound::SLOTS, Some(1)), Some(111));
+        assert_eq!(t.slot_sound(6, false, 3, None), None);
+        assert_eq!(t.slot_sound(6, false, 3, Some(4)), None);
+        assert_eq!(t.slot_sound(6, true, 2, Some(1)), None);
+        assert_eq!(t.slot_sound(99, false, 2, None), None);
     }
 
     #[test]
