@@ -631,6 +631,8 @@ pub fn extract_spawn_position(
 /// Source: `~/git/EQEmu/common/patches/rof2.cpp` ENCODE(OP_ZoneSpawns) encoding order.
 #[derive(Debug, Clone)]
 pub struct SpawnInfo {
+    /// The spawn's walking speed.
+    pub walkspeed:       f32,
     pub spawn_id:        u32,
     pub name:            String,
     pub last_name:       String,
@@ -812,6 +814,7 @@ impl SpawnInfo {
     /// tracked as #969.
     pub fn for_test() -> Self {
         SpawnInfo {
+            walkspeed: 0.0,
             spawn_id:       913,
             name:           String::from("a_for_test_placeholder"),
             last_name:      String::new(),
@@ -969,7 +972,8 @@ pub fn parse_rof2_spawn(buf: &[u8]) -> Option<(SpawnInfo, usize)> {
     // 27. face (u8) — 0-indexed; rendered face = eq_part_index face+1
     let face = rd_u8!();
     // 28-29. walkspeed/runspeed (2×f32)
-    skip!(8);
+    let walkspeed = f32::from_bits(rd_u32!());
+    skip!(4);
     // 30. race (u32)
     let race = rd_u32!();
 
@@ -1110,6 +1114,7 @@ pub fn parse_rof2_spawn(buf: &[u8]) -> Option<(SpawnInfo, usize)> {
     skip!(29);
 
     Some((SpawnInfo {
+        walkspeed,
         spawn_id, name, last_name, level, npc, gender, race, class_, guild_id, guild_rank,
         body_type, cur_hp, helm, show_helm, face, hairstyle, haircolor, stand_state,
         flymode, pet_owner_id, player_state,

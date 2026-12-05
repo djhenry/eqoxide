@@ -516,6 +516,19 @@ pub struct App {
     /// The window system: registry-driven windows, per-character layout
     /// persistence, icon atlases, chat state (#162).
     ui_state: crate::ui::UiState,
+    /// Zone music, positional ambience and effects (#226). `None` when `--headless`: no output
+    /// device is opened and no audio assets are read. Without a device it is a silent no-op.
+    audio: Option<eqoxide_audio::AudioSystem>,
+    /// When the audio settings last changed in the UI and have not been written to disk yet.
+    audio_dirty_since: Option<std::time::Instant>,
+    /// The newest combat/spell sound cue already played (`GameState::sound_cues`).
+    last_sound_seq: u64,
+    /// The player's own movement sounds, the loot window's last state, and the rain's thunder.
+    footsteps: eqoxide_core::footsteps::Footsteps,
+    creature_voices: eqoxide_core::creature_voice::CreatureVoices,
+    dice: eqoxide_core::creature_voice::Dice,
+    loot_was_open: bool,
+    thunder: eqoxide_core::thunder::Thunder,
     /// Asset-sync progress fraction (0.0–1.0) shown on the loading screen; None when not syncing.
     sync_progress: std::sync::Arc<std::sync::Mutex<Option<f32>>>,
     /// Set to Some(Ok(())) when the common-model sync finishes, Some(Err(LoaderFailure)) on failure
@@ -669,6 +682,19 @@ impl App {
             testzone_mode,
             headless,
             show_debug: false,
+            audio: (!headless).then(|| {
+                eqoxide_audio::AudioSystem::new(
+                    crate::asset_sync::CacheDirs::resolve().models_dir(),
+                    ui_state.audio,
+                )
+            }),
+            audio_dirty_since: None,
+            last_sound_seq: 0,
+            footsteps: Default::default(),
+            creature_voices: Default::default(),
+            dice: Default::default(),
+            loot_was_open: false,
+            thunder: Default::default(),
             ui_state,
             sync_progress: Arc::new(Mutex::new(None)),
             sync_done:     Arc::new(Mutex::new(None)),
@@ -847,6 +873,8 @@ impl App {
         let url  = self.asset_server_url.clone();
         let user = self.asset_user.clone();
         let pass = self.asset_pass.clone();
+        // Headless runs never play audio, so they never download it.
+        let want_audio = !self.headless;
 
         *load_status.lock().unwrap() = "Connecting to asset server…".to_string();
 
@@ -882,6 +910,14 @@ impl App {
             let loaded = (|| -> anyhow::Result<assets::ZoneAssets> {
                 // One login covers BOTH sets below.
                 let sync = crate::asset_sync::AssetSync::login(&url, &user, &pass)?;
+                // Zone music + positional ambience (#226). Best-effort and BEFORE the geometry
+                // sync, so a zone whose geometry fails to load (e.g. an EQG zone the server has
+                // not baked) still gets its sound.
+                if want_audio && eqoxide_audio::is_safe_zone_name(&zone_name) {
+                    for set in [format!("sound/{zone_name}"), format!("music/{zone_name}")] {
+                        let _ = crate::asset_sync::sync_set(&sync, &set, &cache, &mut |_| {});
+                    }
+                }
                 set_status("Verifying zone assets…");
                 let dl_status = load_status.clone();
                 crate::asset_sync::sync_set(&sync, &format!("zone/{zone_name}"), &cache, &mut |p| {
@@ -996,6 +1032,7 @@ impl App {
             return;   // `loading` stays true: the CURRENT zone's own load is still in flight.
         }
 
+
         // Path for this zone's door/object models — from the asset-server cache ("zonedoors/<zone>"
         // set), as a pre-baked GLB. Best-effort: if absent, load_door_models falls back to boxes.
         let cache_models = crate::asset_sync::CacheDirs::resolve().models_dir();
@@ -1039,6 +1076,90 @@ impl App {
         self.zone_map  = load.zone_map;
         self.loading   = false;
         *self.load_status.lock().unwrap() = String::new();
+    }
+
+    /// Apply UI audio edits (persisted once they settle) and advance positional ambience.
+    fn update_audio(&mut self, dt: f32) {
+        let Some(audio) = &mut self.audio else { return };
+        // Sound follows the session: silent while the link is down, and a zone's music starts once
+        // that zone has finished loading (its sound sets sync ahead of the geometry reply).
+        if self.scene.disconnected {
+            audio.leave_zone();
+        } else if !self.loading && !self.current_zone.is_empty() {
+            audio.enter_zone(&self.current_zone);
+        }
+        if self.ui_state.audio != audio.settings() {
+            audio.set_settings(self.ui_state.audio);
+            self.audio_dirty_since = Some(std::time::Instant::now());
+        }
+        // A slider drag changes the value every frame; write once it has been still for a second.
+        if self.audio_dirty_since.is_some_and(|t| t.elapsed() > std::time::Duration::from_secs(1)) {
+            audio.settings().save();
+            self.audio_dirty_since = None;
+        }
+        let gs = &self.game_state_view;
+        // Night for emitter day/night slots: the same dusk/dawn window the sky uses is not
+        // exposed, so use the EQ day/night convention (dark 19:00–06:00).
+        let night = self.scene.eq_clock.as_ref().is_some_and(|c| {
+            let h = c.hour_of_day();
+            !(6.0..19.0).contains(&h)
+        });
+        let listener = [gs.player_x, gs.player_y, gs.player_z];
+        audio.tick(dt, listener, night);
+        let present = !self.loading && !self.scene.disconnected;
+        let actors: Vec<_> = gs.world.entities.values()
+            .filter(|_| present)
+            .map(eqoxide_core::creature_voice::Actor::from_entity)
+            .collect();
+        let dice = &mut self.dice;
+        let attached = self.creature_voices.update(&actors, dt, &mut || dice.roll());
+        audio.set_attached(&attached, listener);
+        for cue in eqoxide_core::sound_cue::take_new(&gs.sound_cues, &mut self.last_sound_seq) {
+            audio.play_cue(&cue, listener);
+        }
+
+        // Sounds the app derives from what it sees each frame rather than from a packet. Heard at
+        // the player (no position), so they are at full volume on the Effects bus.
+        let local = |n| eqoxide_core::sound_cue::SoundCue {
+            seq: 0,
+            sound: eqoxide_core::sound_cue::CueSound::Number(n),
+            at: None,
+        };
+        if !self.loading && !self.scene.disconnected && !gs.player_dead {
+            let body = eqoxide_core::footsteps::Body {
+                pos: self.controller.pos,
+                vel_z: self.controller.vel_z,
+                on_ground: self.on_ground,
+                in_water: self.controller.in_water,
+                climbing: self.controller.climbing,
+            };
+            use eqoxide_core::footsteps::Heard;
+            match self.footsteps.update(body, dt) {
+                Some(Heard::Number(n)) => audio.play_cue(&local(n), listener),
+                Some(Heard::Racial(kind)) => {
+                    let sound = eqoxide_core::sound_cue::CueSound::Creature {
+                        race: gs.player_race_id,
+                        female: gs.player_gender == 1,
+                        kind,
+                    };
+                    audio.play_cue(&eqoxide_core::sound_cue::SoundCue { seq: 0, sound, at: None }, listener);
+                }
+                None => {}
+            }
+        }
+        if gs.loot_session_active != self.loot_was_open {
+            self.loot_was_open = gs.loot_session_active;
+            let n = if self.loot_was_open {
+                eqoxide_core::sound_cue::number::CHEST_OPEN
+            } else {
+                eqoxide_core::sound_cue::number::CHEST_CLOSE
+            };
+            audio.play_cue(&local(n), listener);
+        }
+        let raining = gs.world.weather.kind == eqoxide_core::weather::WeatherKind::Rain && gs.world.weather.intensity > 0;
+        if let Some(n) = self.thunder.update(dt, raining) {
+            audio.play_cue(&local(n), listener);
+        }
     }
 
     /// #595 review F3 — the "stuck in `pending` forever" backstop.
@@ -1474,6 +1595,7 @@ impl App {
         // Compute dt at the very top so it's available for animation before SceneState is built.
         let now = std::time::Instant::now();
         let dt  = (now - self.last_frame_time).as_secs_f32().min(0.1);
+        self.update_audio(dt);
         self.last_frame_time = now;
 
         // Wall-clock since the previous rendered frame, for the profile overlay's "frame" / fps line.
@@ -4128,6 +4250,15 @@ mod headless_tests {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         assert!(!r.app.loading, "loading must clear once the verdict is in");
+    }
+
+    #[test]
+    fn headless_loads_no_audio() {
+        let mut r = rig();
+        assert!(r.app.audio.is_none(), "headless must not open an audio device or load sound");
+        // Ticking and a zone-entry path must not need it either.
+        r.app.update_audio(0.016);
+        r.app.headless_tick();
     }
 
     #[test]

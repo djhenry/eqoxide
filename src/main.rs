@@ -144,7 +144,13 @@ fn main() {
             Ok(sync) => {
                 // gamedata = string table / spells / maps; gameequip = worn-armor texture + held-
                 // weapon S3D archives. Both land in the cache so nothing is read from ~/eq_assets.
-                for set in ["gamedata", "gameequip"] {
+                // Sound is skipped when headless: nothing there plays it.
+                let sets: &[&str] = if cli.headless {
+                    &["gamedata", "gameequip"]
+                } else {
+                    &["gamedata", "gameequip", "sound/common"]
+                };
+                for &set in sets {
                     if let Err(e) = eqoxide::asset_sync::sync_set(
                         &sync, set, &cache, &mut |_| {})
                     {

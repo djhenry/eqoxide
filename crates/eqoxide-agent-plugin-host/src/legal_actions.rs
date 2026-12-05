@@ -66,6 +66,7 @@ mod tests {
                 mana_cost: 25,
                 cast_time_ms: 3000,
                 recast_time_ms: 0,
+                effect_index: 0,
             },
         );
         let mask = build_legal_actions(&mem_spells, &db);

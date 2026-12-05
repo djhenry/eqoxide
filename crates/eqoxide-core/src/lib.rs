@@ -7,6 +7,7 @@
 //! re-exports each module (`pub use eqoxide_core::…`) so existing `crate::<mod>` paths across the
 //! tree keep resolving.
 //!
+//! - `audio_settings` — user audio volumes/mute + persistence (#226)
 //! - `charname`    — character-name normalization + the locally-decidable subset of the server's
 //!   OP_ApproveName name rules (#1092)
 //! - `config`      — client config (YAML) loading
@@ -25,9 +26,14 @@
 //!   (the #679/#683 unresolved-cross gate, the #713 attempt bound + best-effort marker)
 //! - `zone_map`    — zone short-name / id maps
 
+pub mod audio_settings;
 pub mod charname;
 pub mod config;
 pub mod coord;
+pub mod creature_sound;
+pub mod creature_voice;
+pub mod footsteps;
+pub mod thunder;
 pub mod eqstr;
 pub mod game_state;
 pub mod lift;
@@ -36,6 +42,7 @@ pub mod physics;
 pub mod race_class;
 pub mod region_map;
 pub mod skills;
+pub mod sound_cue;
 pub mod sky;
 pub mod spells;
 pub mod ucs;
