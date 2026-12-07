@@ -1694,3 +1694,32 @@ fn gpu_pbr_camera_relative_large_translation_preserves_pixels_and_reprepares() {
         }
     }
 }
+
+#[test]
+#[ignore = "requires explicit actual GPU acceptance run"]
+fn gpu_pbr_emission_factor_uses_white_without_a_texture() {
+    let fixture = pbr_triangle(0., 1., false);
+    let (mut doc, bin) = parts(&fixture);
+    doc["extras"]["eqoxideAsset"]["requirements"]["capabilities"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("pbr-emission-v1"));
+    doc["materials"][0]["emissiveFactor"] = json!([0.5, 0., 0.25]);
+    let gpu = Gpu::new(None);
+    let light = eqoxide_renderer::static_visual::ReferenceLighting {
+        directional_radiance: [0.; 3],
+        ..axial_light()
+    };
+    let mut scene = upload_pbr(&gpu, &glb(doc, bin), light);
+    let pixels = gpu.render(
+        &mut scene,
+        front_view(),
+        wgpu::TextureFormat::Rgba8UnormSrgb,
+    );
+    near(
+        "emission before display mapping",
+        pixel(&pixels, 32, 32),
+        [156, 0, 124, 255],
+        2,
+    );
+}

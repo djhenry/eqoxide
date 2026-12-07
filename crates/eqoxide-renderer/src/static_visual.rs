@@ -156,8 +156,12 @@ struct Vertex {
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct MaterialUniform {
     factor: [f32; 4],
-    parameters: [f32; 4],
-    flags: [u32; 4],
+    cutoff: f32,
+    metallic: f32,
+    roughness: f32,
+    alpha_mode: u32,
+    emissive_factor: [f32; 3],
+    lit: u32,
 }
 struct FloatImage {
     width: u32,
@@ -515,7 +519,7 @@ impl GpuStaticVisual {
             limits.max_uniform_buffer_binding_size >= 96
                 && limits.max_uniform_buffers_per_shader_stage >= 3
                 && limits.max_bind_groups >= 2
-                && limits.max_sampled_textures_per_shader_stage >= 1,
+                && limits.max_sampled_textures_per_shader_stage >= 2,
             "device binding limits cannot represent static materials"
         );
         for &n in &scene.buffer_sizes {
@@ -595,6 +599,16 @@ impl GpuStaticVisual {
                 },
             ],
         });
+        let material_texture_binding = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        };
         let material_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("static visual material layout"),
             entries: &[
@@ -604,20 +618,14 @@ impl GpuStaticVisual {
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Uniform,
                         has_dynamic_offset: false,
-                        min_binding_size: wgpu::BufferSize::new(48),
+                        min_binding_size: wgpu::BufferSize::new(
+                            std::mem::size_of::<MaterialUniform>() as u64,
+                        ),
                     },
                     count: None,
                 },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
+                material_texture_binding(1),
+                material_texture_binding(2),
             ],
         });
         let camera = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -770,6 +778,11 @@ impl GpuStaticVisual {
             height: 1,
             pixels: vec![1.; 4],
         });
+        let material_view = |index: Option<usize>| {
+            index
+                .map(|t| &image_views[scene.textures[t].image_index])
+                .unwrap_or(&white_view)
+        };
         let materials: Vec<_> = scene
             .materials
             .iter()
@@ -788,18 +801,18 @@ impl GpuStaticVisual {
                 };
                 let uniform = MaterialUniform {
                     factor: material.base_color,
-                    parameters: [cutoff, metallic, roughness, 0.0],
-                    flags: [mode, lit, 0, 0],
+                    cutoff,
+                    metallic,
+                    roughness,
+                    alpha_mode: mode,
+                    emissive_factor: material.emission.factor,
+                    lit,
                 };
                 let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                     label: Some("static material"),
                     contents: bytemuck::bytes_of(&uniform),
                     usage: wgpu::BufferUsages::UNIFORM,
                 });
-                let view = material
-                    .texture_index
-                    .map(|t| &image_views[scene.textures[t].image_index])
-                    .unwrap_or(&white_view);
                 let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("static material"),
                     layout: &material_layout,
@@ -810,7 +823,15 @@ impl GpuStaticVisual {
                         },
                         wgpu::BindGroupEntry {
                             binding: 1,
-                            resource: wgpu::BindingResource::TextureView(view),
+                            resource: wgpu::BindingResource::TextureView(material_view(
+                                material.texture_index,
+                            )),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: wgpu::BindingResource::TextureView(material_view(
+                                material.emission.texture_index,
+                            )),
                         },
                     ],
                 });
