@@ -104,6 +104,8 @@ pub struct StaticPrimitive {
 pub const PBR_FACTORS_CAPABILITY: &str = "pbr-metallic-roughness-factors-v1";
 /// Opt-in linear-HDR compositing and shared display mapping, including lit BLEND.
 pub const PBR_BLEND_CAPABILITY: &str = "pbr-metallic-roughness-blend-v1";
+/// Standard glTF emissive factors and primary-UV emissive textures on lit materials.
+pub const PBR_EMISSION_CAPABILITY: &str = "pbr-emission-v1";
 /// Display semantics selected by the validated artifact, independent of source family.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StaticRenderProfile {
@@ -154,6 +156,12 @@ pub struct StaticMaterial {
     pub alpha_mode: StaticAlphaMode,
     pub double_sided: bool,
     pub surface: StaticSurfaceModel,
+    pub emission: StaticEmission,
+}
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct StaticEmission {
+    pub factor: [f32; 3],
+    pub texture_index: Option<usize>,
 }
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum StaticAlphaMode {
@@ -279,7 +287,8 @@ fn header(root: &Map<String, Value>) -> Result<VisualHeader> {
                 "static-visual-v1",
                 "vertex-rgba-v1",
                 PBR_FACTORS_CAPABILITY,
-                PBR_BLEND_CAPABILITY
+                PBR_BLEND_CAPABILITY,
+                PBR_EMISSION_CAPABILITY,
             ]
             .contains(&c),
             "unsupported required capability {c}"
@@ -294,6 +303,11 @@ fn header(root: &Map<String, Value>) -> Result<VisualHeader> {
         !capabilities.iter().any(|s| s == PBR_BLEND_CAPABILITY)
             || capabilities.iter().any(|s| s == PBR_FACTORS_CAPABILITY),
         "HDR transparency requires scalar PBR factor capability"
+    );
+    ensure!(
+        !capabilities.iter().any(|s| s == PBR_EMISSION_CAPABILITY)
+            || capabilities.iter().any(|s| s == PBR_FACTORS_CAPABILITY),
+        "PBR emission requires scalar PBR factor capability"
     );
     ensure!(
         capabilities.iter().any(|s| s == "static-visual-v1"),
@@ -548,11 +562,30 @@ fn textures(
         })
         .collect()
 }
+fn material_texture(
+    value: Option<&Value>,
+    label: &str,
+    texture_count: usize,
+) -> Result<Option<usize>> {
+    value
+        .map(|value| {
+            let info = object(value, &["index", "texCoord"], label)?;
+            ensure!(
+                optional_idx(info, "texCoord", 0)? == 0,
+                "only primary UVs are supported"
+            );
+            let index = idx(info, "index")?;
+            ensure!(index < texture_count, "material texture out of bounds");
+            Ok(index)
+        })
+        .transpose()
+}
 fn materials(
     root: &Map<String, Value>,
     texture_count: usize,
     modern: bool,
     hdr_blend: bool,
+    pbr_emission: bool,
     limits: &DecodeLimits,
 ) -> Result<Vec<StaticMaterial>> {
     array(root, "materials", limits)?
@@ -568,6 +601,8 @@ fn materials(
                     "alphaCutoff",
                     "doubleSided",
                     "extensions",
+                    "emissiveFactor",
+                    "emissiveTexture",
                 ],
                 "material",
             )?;
@@ -637,19 +672,31 @@ fn materials(
                 base_color.into_iter().all(normalized),
                 "material base color must be normalized RGBA"
             );
-            let texture_index = pbr
-                .get("baseColorTexture")
-                .map(|t| {
-                    let t = object(t, &["index", "texCoord"], "baseColorTexture")?;
-                    ensure!(
-                        optional_idx(t, "texCoord", 0)? == 0,
-                        "only primary UVs are supported"
-                    );
-                    let index = idx(t, "index")?;
-                    ensure!(index < texture_count, "material texture out of bounds");
-                    Ok(index)
-                })
-                .transpose()?;
+            let texture_index = material_texture(
+                pbr.get("baseColorTexture"),
+                "baseColorTexture",
+                texture_count,
+            )?;
+            let emission_factor = m.get("emissiveFactor");
+            let emission_texture = m.get("emissiveTexture");
+            if emission_factor.is_some() || emission_texture.is_some() {
+                ensure!(
+                    pbr_emission,
+                    "emissive fields require PBR emission capability"
+                );
+                ensure!(!unlit, "emissive fields require a lit PBR material");
+            }
+            let emission = StaticEmission {
+                factor: emission_factor
+                    .map(|value| float_array(value, "emissiveFactor"))
+                    .transpose()?
+                    .unwrap_or([0.; 3]),
+                texture_index: material_texture(
+                    emission_texture,
+                    "emissiveTexture",
+                    texture_count,
+                )?,
+            };
             let mode = m
                 .get("alphaMode")
                 .map(|v| string(v, "alphaMode"))
@@ -700,6 +747,7 @@ fn materials(
                 alpha_mode,
                 double_sided,
                 surface,
+                emission,
             })
         })
         .collect()
@@ -968,7 +1016,7 @@ fn exact_unit_interval(token: &str) -> bool {
         .saturating_add(exponent);
     order < 0 || (order == 0 && first == b'1' && digits.all(|b| b == b'0'))
 }
-fn exact_factor_bounds(bytes: &[u8]) -> Result<()> {
+fn exact_factor_bounds(bytes: &[u8], pbr_emission: bool) -> Result<()> {
     let raw: &RawValue = serde_json::from_slice(bytes)?;
     let root = raw_map(raw)?;
     // The typed material array's resource bound has already been checked.
@@ -981,6 +1029,18 @@ fn exact_factor_bounds(bytes: &[u8]) -> Result<()> {
                 ensure!(
                     exact_unit_interval(value.get()),
                     "{key} source value must lie in [0,1]"
+                );
+            }
+        }
+        if pbr_emission {
+            if let Some(value) = material.get("emissiveFactor") {
+                let channels: [&RawValue; 3] = serde_json::from_str(value.get())
+                    .context("emissiveFactor must contain three numeric values")?;
+                ensure!(
+                    channels
+                        .iter()
+                        .all(|channel| exact_unit_interval(channel.get())),
+                    "emissiveFactor source values must lie in [0,1]"
                 );
             }
         }
@@ -1058,9 +1118,14 @@ fn decode(bytes: &[u8], limits: &DecodeLimits) -> Result<StaticVisual> {
         .capabilities
         .iter()
         .any(|c| c == PBR_FACTORS_CAPABILITY);
+    let pbr_emission = h
+        .requirements
+        .capabilities
+        .iter()
+        .any(|c| c == PBR_EMISSION_CAPABILITY);
     if modern {
         array(root, "materials", limits)?;
-        exact_factor_bounds(json_bytes)?;
+        exact_factor_bounds(json_bytes, pbr_emission)?;
     } else {
         ensure!(
             !root.contains_key("extensionsUsed") && !root.contains_key("extensionsRequired"),
@@ -1084,7 +1149,14 @@ fn decode(bytes: &[u8], limits: &DecodeLimits) -> Result<StaticVisual> {
         .capabilities
         .iter()
         .any(|c| c == PBR_BLEND_CAPABILITY);
-    let materials = materials(root, textures.len(), modern, hdr_blend, limits)?;
+    let materials = materials(
+        root,
+        textures.len(),
+        modern,
+        hdr_blend,
+        pbr_emission,
+        limits,
+    )?;
     validate_unlit_declarations(root, modern, limits)?;
     let specs = meshes(root, &accessors, &views, materials.len(), &h, limits)?;
     let (instances, bounds) = instances(root, &specs, limits)?;

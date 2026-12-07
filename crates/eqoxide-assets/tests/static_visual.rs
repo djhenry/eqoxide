@@ -1069,3 +1069,96 @@ fn historical_profile_still_refuses_lit_blend_with_material_context() {
         "{error:#}"
     );
 }
+
+const EMISSION_CAPABILITY: &str = "pbr-emission-v1";
+
+fn emissive(edit: impl FnOnce(&mut Value)) -> Vec<u8> {
+    modern(|json| {
+        json["extras"]["eqoxideAsset"]["requirements"]["capabilities"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!(EMISSION_CAPABILITY));
+        edit(json);
+    })
+}
+
+#[test]
+fn pbr_emission_accepts_standard_fields_and_a_shared_image() {
+    let bytes = emissive(|doc| {
+        // Separate texture indices may reference the same validated image.
+        doc["textures"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"source": 0}));
+        doc["materials"][0]["emissiveTexture"] = json!({"index": 1, "texCoord": 0});
+        doc["materials"][0]["emissiveFactor"] = json!([0.25, 1, 0]);
+        doc["materials"][1]["emissiveFactor"] = json!([1, 0, 0.5]);
+    });
+    let scene = decode_static_visual(&bytes, &DecodeLimits::default()).unwrap();
+    assert_eq!(scene.images.len(), 1);
+    assert_eq!(scene.textures[1].image_index, 0);
+    assert_eq!(scene.materials[0].emission.factor, [0.25, 1., 0.]);
+    assert_eq!(scene.materials[0].emission.texture_index, Some(1));
+    assert_eq!(scene.materials[1].emission.factor, [1., 0., 0.5]);
+    assert_eq!(scene.materials[1].emission.texture_index, None);
+
+    let defaults = emissive(|doc| {
+        doc["materials"][0]["emissiveTexture"] = json!({"index": 0});
+    });
+    let defaults = decode_static_visual(&defaults, &DecodeLimits::default()).unwrap();
+    assert_eq!(defaults.materials[0].emission.factor, [0.; 3]);
+    assert_eq!(defaults.materials[0].emission.texture_index, Some(0));
+    assert_eq!(defaults.materials[1].emission, Default::default());
+}
+
+#[test]
+fn pbr_emission_refuses_missing_capabilities_bad_bounds_and_incompatible_texture_info() {
+    rejected(&modern(|doc| {
+        doc["materials"][0]["emissiveFactor"] = json!([1, 1, 1]);
+    }));
+    rejected(&edited(|doc| {
+        doc["extras"]["eqoxideAsset"]["requirements"]["capabilities"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!(EMISSION_CAPABILITY));
+    }));
+    for bad in [
+        json!([0, 0]),
+        json!([-1, 0, 0]),
+        json!([0, 2, 0]),
+        json!([0, 0, "0.5"]),
+    ] {
+        rejected(&emissive(|doc| doc["materials"][0]["emissiveFactor"] = bad));
+    }
+    for bad in [
+        json!({"index": 99}),
+        json!({"index": 0.5}),
+        json!({"index": 0, "texCoord": 1}),
+    ] {
+        rejected(&emissive(|doc| {
+            doc["materials"][0]["emissiveTexture"] = bad
+        }));
+    }
+    let bytes = emissive(|doc| doc["materials"][0]["emissiveFactor"] = json!([0, 0, 1]));
+    let (doc, bin) = parts(&bytes);
+    let exact_overflow = doc.to_string().replace(
+        "\"emissiveFactor\":[0,0,1]",
+        "\"emissiveFactor\":[0,0,1.0000000000000000000001]",
+    );
+    assert_ne!(exact_overflow, doc.to_string());
+    rejected(&raw_glb(exact_overflow, bin));
+
+    let unlit = emissive(|doc| {
+        let extension = json!(["KHR_materials_unlit"]);
+        doc["extensionsUsed"] = extension.clone();
+        doc["extensionsRequired"] = extension;
+        doc["materials"][0]["extensions"] = json!({"KHR_materials_unlit": {}});
+    });
+    assert!(decode_static_visual(&unlit, &DecodeLimits::default()).is_ok());
+    let (mut doc, bin) = parts(&unlit);
+    doc["materials"][0]["emissiveFactor"] = json!([1, 1, 1]);
+    let error = decode_static_visual(&glb(doc, bin), &DecodeLimits::default()).unwrap_err();
+    assert!(error
+        .to_string()
+        .contains("emissive fields require a lit PBR material"));
+}
