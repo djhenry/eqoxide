@@ -74,6 +74,8 @@ pub fn apply_packet(gs: &mut GameState, packet: &AppPacket) {
         OP_GROUP_LEADER_CHANGE  => apply_group_leader_change(gs, p),
         OP_GROUP_INVITE         => apply_group_invite(gs, p),
         OP_REZZ_REQUEST         => apply_rez_request(gs, p),
+        OP_TRADESKILL_COMBINE   => gs.push_event("tradeskill", "combine_done", "", false,
+            "the server finished the combine; see observe.inventory and observe.messages for the result"),
         OP_GROUP_ACKNOWLEDGE    => apply_group_acknowledge(gs, p),
         OP_CHAR_INVENTORY       => apply_char_inventory(gs, p),
         OP_ITEM_PACKET          => apply_item_packet(gs, p),

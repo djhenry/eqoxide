@@ -1,7 +1,7 @@
 //! `interact.*` — NPC/world interaction: hail, say, loot, give (turn-in), doors, sit/stand.
 
 use crate::ops::wire::{accepted, conflict, invalid, not_found, ok, ok_text, OpError, OpResult};
-use eqoxide_agent_protocol::op::{InteractHail, InteractSay, InteractLoot, InteractGive, InteractClickDoor, InteractDialogue, InteractRead, InteractRez};
+use eqoxide_agent_protocol::op::{InteractHail, InteractSay, InteractLoot, InteractGive, InteractClickDoor, InteractDialogue, InteractRead, InteractRez, TradeskillCombine};
 use tokio::sync::oneshot;
 use std::time::Duration;
 use eqoxide_command::{CommandResult, GiveOk};
@@ -79,6 +79,56 @@ pub(super) async fn post_rez(s: OpState, b: InteractRez) -> OpResult {
     if let Some(busy) = s.command.request_rez(b.accept).refused(BUSY_REZ) { return Err(busy); }
     tracing::info!("rez: queued answer accept={}", b.accept);
     ok_text(if b.accept { "accepting resurrection" } else { "declining resurrection" }.to_string())
+}
+
+const BUSY_COMBINE: &str = "a combine is already queued and undrained — retry in a moment (it was NOT queued)";
+
+/// `tradeskill.combine` — combine the items placed inside a carried container. Body:
+/// `{"slot": N}`, the container's general-inventory slot (23-32). Fill the container first with
+/// the Inventory `Move` verb (contents are bag slots 251+, see `observe.inventory`). The server answers
+/// every attempt with an empty ack, so `200` means "sent": the result is the products appearing in
+/// `observe.inventory`/the cursor plus the success/failure line in `observe.messages` (a
+/// `tradeskill/combine_done` event marks the ack). Forges/ovens placed in the world need world
+/// object support (#1229) and are not covered here. (#1228)
+pub(super) async fn post_combine(s: OpState, b: TradeskillCombine) -> OpResult {
+    require_live_session(&s)?;
+    if !(23..=32).contains(&b.slot) {
+        return invalid(format!("slot {} is not a general-inventory slot (23-32)", b.slot));
+    }
+    let (has_bag, has_contents) = {
+        let inv = s.inventory_slots.inventory.lock().unwrap();
+        let lo = eqoxide_core::game_state::bag_wire_slot(b.slot as i32, 0).unwrap_or(i32::MAX);
+        (inv.iter().any(|i| i.slot == b.slot as i32), inv.iter().any(|i| i.slot >= lo && i.slot < lo + 10))
+    };
+    if !has_bag { return not_found(format!("no item in slot {}", b.slot)); }
+    if !has_contents { return conflict(format!("the container in slot {} is empty: move the components into it first", b.slot)); }
+    if let Some(busy) = s.command.request_combine(b.slot).refused(BUSY_COMBINE) { return Err(busy); }
+    ok_text(format!("combining the contents of slot {} (result arrives as items + messages)", b.slot))
+}
+
+#[cfg(test)]
+mod combine_1228 {
+    use crate::ops::testkit::{call_wire, empty_state};
+    use eqoxide_agent_protocol::call::CallStatus;
+    use eqoxide_core::game_state::InvItem;
+
+    #[tokio::test]
+    async fn combine_validates_the_container_then_queues() {
+        let state = empty_state();
+        let command = state.command.clone();
+        let r = call_wire(&state, "tradeskill.combine", Some(serde_json::json!({"slot": 5}))).await;
+        assert_eq!(r.status, CallStatus::Invalid);
+        let r = call_wire(&state, "tradeskill.combine", Some(serde_json::json!({"slot": 25}))).await;
+        assert_eq!(r.status, CallStatus::NotFound);
+        state.inventory_slots.inventory.lock().unwrap().push(InvItem { slot: 25, ..Default::default() });
+        let r = call_wire(&state, "tradeskill.combine", Some(serde_json::json!({"slot": 25}))).await;
+        assert_eq!(r.status, CallStatus::Conflict, "empty container");
+        // slot 25 -> bag contents 271..=280
+        state.inventory_slots.inventory.lock().unwrap().push(InvItem { slot: 271, ..Default::default() });
+        let r = call_wire(&state, "tradeskill.combine", Some(serde_json::json!({"slot": 25}))).await;
+        assert_eq!(r.status, CallStatus::Ok);
+        assert_eq!(command.take_combine(), Some(25));
+    }
 }
 
 /// `interact.dialogue` — click one of the NPC-dialogue choices from GET

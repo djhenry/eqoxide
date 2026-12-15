@@ -258,6 +258,7 @@ fn main() {
         read_book:      Arc::new(Mutex::new(None)),
         // POST /v1/interact/rez request slot (#1236): accept (true) / decline (false) a rez offer.
         rez_answer:     Arc::new(Mutex::new(None)),
+        combine:        Arc::new(Mutex::new(None)), // #1228 tradeskill combine
     };
     let chat = ipc::ChatSlots {
         chat_events: Arc::new(Mutex::new(Vec::new())),
