@@ -78,6 +78,8 @@ pub fn apply_packet(gs: &mut GameState, packet: &AppPacket) {
         OP_BIND_WOUND           => apply_bind_wound(gs, p),
         OP_ASSIST               => apply_assist_reply(gs, p),
         OP_RANDOM_REPLY         => apply_random_reply(gs, p),
+        OP_TRADESKILL_COMBINE   => gs.push_event("tradeskill", "combine_done", "", false,
+            "the server finished the combine; see observe.inventory and observe.messages for the result"),
         OP_GROUP_ACKNOWLEDGE    => apply_group_acknowledge(gs, p),
         OP_CHAR_INVENTORY       => apply_char_inventory(gs, p),
         OP_ITEM_PACKET          => apply_item_packet(gs, p),

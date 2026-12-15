@@ -89,6 +89,7 @@ pub(crate) async fn run(s: OpState, op: Op) -> OpResult {
         Op::SocialRandom(a) => interact::post_random(s, a).await,
         Op::ChatEmote(a) => interact::post_emote(s, a).await,
         Op::SocialPresence(a) => interact::post_presence(s, a).await,
+        Op::TradeskillCombine(a) => interact::post_combine(s, a).await,
 
         Op::ObserveInventory => observe::get_inventory(s).await,
         Op::ObserveMessages(a) => observe::get_messages(s, a).await,
