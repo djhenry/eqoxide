@@ -229,6 +229,7 @@ groups are calls.
 |---|---|---|
 | hotbar | `Hotbar::*` | `hotbar.list`, `hotbar.set`, `hotbar.clear`, `hotbar.press` |
 | combat | `Combat::*` | `combat.ability`, `combat.memorize`, `combat.scribe` |
+| combat | `Combat::*` | `combat.memorize`, `combat.scribe`, `combat.assist` |
 | interact | `Interact::Sit/Stand` | `interact.` `hail`, `say`, `loot`, `give`, `click_door`, `read`, `dialogue`, `run`, `walk`, `rez` |
 | lifecycle | `Lifecycle::Respawn/Camp/Exit` | none |
 | inventory | `Inventory::Move` (also equips/unequips), `Destroy`, `Consume` | read: `observe.inventory` |

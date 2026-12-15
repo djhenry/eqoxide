@@ -67,6 +67,14 @@ pub enum Op {
     SocialFriends,
     #[serde(rename = "social.edit_friends")]
     SocialEditFriends(FriendsEdit),
+    #[serde(rename = "social.random")]
+    SocialRandom(SocialRandom),
+    #[serde(rename = "chat.emote")]
+    ChatEmote(ChatEmote),
+    #[serde(rename = "combat.assist")]
+    CombatAssist(CombatAssist),
+    #[serde(rename = "social.presence")]
+    SocialPresence(SocialPresence),
 
     #[serde(rename = "trainer.open")]
     TrainerOpen(TrainerOpen),
@@ -113,6 +121,8 @@ pub enum Op {
     InteractRead(InteractRead),
     #[serde(rename = "interact.rez")]
     InteractRez(InteractRez),
+    #[serde(rename = "tradeskill.combine")]
+    TradeskillCombine(TradeskillCombine),
 
     #[serde(rename = "observe.inventory")]
     ObserveInventory,
@@ -361,6 +371,49 @@ pub struct InteractRez {
     pub accept: bool,
 }
 
+/// `social.random`: `/random` — roll a number that the server broadcasts to nearby players.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SocialRandom {
+    /// Lower bound; omit both bounds for the server's 0–100 default.
+    pub low: Option<u32>,
+    /// Upper bound.
+    pub high: Option<u32>,
+}
+
+/// `chat.emote`: `/emote` — a custom emote line shown to nearby players.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChatEmote {
+    pub text: String,
+}
+
+/// `combat.assist`: `/assist` — ask the server for the target of a mob or player.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CombatAssist {
+    /// Spawn to assist; omit to assist the spawn you currently target.
+    pub target: Option<u32>,
+    }
+
+/// `social.presence`: set `/afk` and/or anonymity. At least one field is required.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SocialPresence {
+    /// `true` marks you away from keyboard, `false` clears it.
+    pub afk: Option<bool>,
+    /// `"off"`, `"anon"` or `"roleplay"`. Roleplay needs anonymity off first.
+    pub anon: Option<String>,
+    }
+
+/// `tradeskill.combine`: combine the items inside a carried container.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TradeskillCombine {
+    /// General-inventory slot (23-32) of the container (bag, toolkit) holding the components.
+    pub slot: u32,
+}
+
 /// `observe.messages`: read the message log.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -382,6 +435,7 @@ pub enum EventCategory {
     Merchant,
     Navigate,
     Rez,
+    Tradeskill,
 }
 
 impl EventCategory {
@@ -396,6 +450,7 @@ impl EventCategory {
             EventCategory::Merchant => "merchant",
             EventCategory::Navigate => "navigate",
             EventCategory::Rez => "rez",
+            EventCategory::Tradeskill => "tradeskill",
         }
     }
 }
@@ -452,6 +507,9 @@ impl Op {
                 | Op::CombatScribe(_) | Op::InteractHail(_) | Op::InteractSay(_) | Op::InteractLoot(_)
                 | Op::InteractGive(_) | Op::InteractClickDoor(_) | Op::InteractRun | Op::InteractWalk
                 | Op::InteractDialogue(_) | Op::InteractRead(_) | Op::InteractRez(_)
+                | Op::SocialRandom(_) | Op::ChatEmote(_) | Op::CombatAssist(_)
+                | Op::SocialPresence(_)
+                | Op::TradeskillCombine(_)
         )
     }
 
@@ -561,7 +619,7 @@ mod tests {
 
     #[test]
     fn every_category_reads_and_names_itself() {
-        for name in ["action", "chat", "combat", "group", "loot", "merchant", "navigate", "rez"] {
+        for name in ["action", "chat", "combat", "group", "loot", "merchant", "navigate", "rez", "tradeskill"] {
             let op = Op::from_wire("events.read", Some(json!({"category": name}))).unwrap();
             let Op::EventsRead(read) = op else { panic!("not events.read") };
             assert_eq!(read.category.unwrap().as_str(), name);
