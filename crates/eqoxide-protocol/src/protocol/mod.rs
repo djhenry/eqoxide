@@ -26,6 +26,8 @@ mod gm;
 mod chat;
 mod world;
 mod rez;
+mod ability;
+mod social_cmds;
 mod tradeskill;
 
 pub use combat::*;
@@ -40,6 +42,8 @@ pub use gm::*;
 pub use chat::*;
 pub use world::*;
 pub use rez::*;
+pub use ability::*;
+pub use social_cmds::*;
 pub use tradeskill::*;
 
 // ── Transport-layer opcodes ────────────────────────────────────────────────

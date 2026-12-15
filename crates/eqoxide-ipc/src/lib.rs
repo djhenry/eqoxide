@@ -1196,6 +1196,15 @@ pub type ReadBookReq = Arc<Mutex<Option<i32>>>;
 /// `POST /v1/interact/rez {"accept":bool}` request slot (#1236): `true` accepts the held
 /// resurrection offer, `false` declines it. The drain answers with OP_RezzAnswer.
 pub type RezAnswerReq = Arc<Mutex<Option<bool>>>;
+/// `combat.assist` request slot (#1233): the spawn whose target to take.
+pub type AssistReq = Arc<Mutex<Option<u32>>>;
+/// `social.random` request slot (#1233): `(low, high)`; `(0, 0)` asks for the server's 0–100 default.
+pub type RandomReq = Arc<Mutex<Option<(u32, u32)>>>;
+/// `chat.emote` request slot (#1233): the custom emote text.
+pub type EmoteReq = Arc<Mutex<Option<String>>>;
+/// `social.presence` request slot (#1232): `(afk, anon)` where `anon` is 0 off / 1 anon / 2 roleplay;
+/// `None` leaves that flag alone.
+pub type PresenceReq = Arc<Mutex<Option<(Option<bool>, Option<u8>)>>>;
 /// `tradeskill.combine` request slot (#1228): the carried container's general-inventory slot.
 pub type CombineReq = Arc<Mutex<Option<u32>>>;
 
@@ -1336,6 +1345,9 @@ pub type SellReq = Arc<Mutex<Option<(u32, u32, u32)>>>;
 /// or a Pet-window button. The net thread drains it and sends OP_PetCommands (attack uses the
 /// current target as PetCommand_Struct.target; other commands send target 0).
 pub type PetCmdReq = Arc<Mutex<Option<u8>>>;
+/// `combat.ability` request slot (#1227): the ability and the spawn it acts on (0 = none/self). The
+/// net thread drains it and sends the ability's opcode (`protocol::build_ability`).
+pub type AbilityReq = Arc<Mutex<Option<(eqoxide_core::skills::Ability, u32)>>>;
 
 /// Open/close a merchant window. `Open(merchant_id)` from POST /v1/merchant/open; `Close` from
 /// POST /v1/merchant/close. The net thread sends OP_ShopRequest (command 1/0).
@@ -1667,6 +1679,7 @@ pub struct CombatSlots {
     pub consider: ConsiderReq,
     pub target:   TargetReq,
     pub pet_cmd:  PetCmdReq,
+    pub ability:  AbilityReq,
 }
 
 /// `/v1/merchant/*`: open/close a vendor window, list wares, buy, sell.
@@ -1714,6 +1727,10 @@ pub struct InteractSlots {
     pub dialogue_click: DialogueClickReq,
     pub read_book:      ReadBookReq,
     pub rez_answer:     RezAnswerReq,
+    pub assist:         AssistReq,
+    pub random:         RandomReq,
+    pub emote:          EmoteReq,
+    pub presence:       PresenceReq,
     pub combine:        CombineReq,
 }
 
