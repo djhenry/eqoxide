@@ -1873,12 +1873,16 @@ impl App {
         // the published view position is what the net thread streams to the server.
 
         // Determine A/D mode before the movement block so the heading block can use it.
-        let a_held = self.keys_held.contains(&KeyCode::KeyA);
-        let d_held = self.keys_held.contains(&KeyCode::KeyD);
-        let w_held = self.keys_held.contains(&KeyCode::KeyW);
-        let s_held = self.keys_held.contains(&KeyCode::KeyS);
-        let q_held = self.keys_held.contains(&KeyCode::KeyQ);
-        let e_held = self.keys_held.contains(&KeyCode::KeyE);
+        let mk = {
+            let layout = self.ui_state.layout();
+            crate::keybinds::MoveKeys::from_names(|id| layout.key_for(id))
+        };
+        let a_held = self.keys_held.contains(&mk.left);
+        let d_held = self.keys_held.contains(&mk.right);
+        let w_held = self.keys_held.contains(&mk.forward);
+        let s_held = self.keys_held.contains(&mk.back);
+        let q_held = self.keys_held.contains(&mk.strafe_left);
+        let e_held = self.keys_held.contains(&mk.strafe_right);
         // Rotate mode: LMB is up (not dragging camera). Strafe mode: LMB held.
         let rotating = !self.drag_active && (a_held || d_held);
         // Any manual movement key held. When true, the player's facing is driven by heading_target
@@ -1951,7 +1955,7 @@ impl App {
             if strafe_right { de -= right_e; dn -= right_n; }
             // Translate keys into a MoveIntent; the controller owns jump/gravity/collision/step-up.
             let wasd_active = de != 0.0 || dn != 0.0 || dz != 0.0;
-            let space = self.keys_held.contains(&KeyCode::Space);
+            let space = self.keys_held.contains(&mk.jump);
             // Manual-move / jump op escape hatch (#188): drive the controller like WASD for an
             // agent that is stuck. Active only while within its deadline; yields to
             // real keyboard input.
@@ -2660,10 +2664,21 @@ impl ApplicationHandler for App {
                 if let PhysicalKey::Code(code) = event.physical_key {
                     match event.state {
                         ElementState::Pressed => {
+                            let mk = {
+                                let layout = self.ui_state.layout();
+                                crate::keybinds::MoveKeys::from_names(|id| layout.key_for(id))
+                            };
                             match code {
-                                KeyCode::KeyW | KeyCode::KeyA | KeyCode::KeyS | KeyCode::KeyD
-                                | KeyCode::KeyQ | KeyCode::KeyE | KeyCode::Space
-                                | KeyCode::ControlLeft | KeyCode::ControlRight => {
+                                // The Options window is waiting for a new movement key (#1239).
+                                _ if self.ui_state.is_capturing() => {
+                                    if code == KeyCode::Escape {
+                                        self.ui_state.capture_key("Escape");
+                                    } else if let Some(name) = crate::keybinds::bindable_name(code) {
+                                        self.ui_state.capture_key(name);
+                                    }
+                                }
+                                c if mk.is_bound(c)
+                                    || matches!(c, KeyCode::ControlLeft | KeyCode::ControlRight) => {
                                     self.keys_held.insert(code);
                                 }
                                 KeyCode::KeyR | KeyCode::F9 => {

@@ -47,6 +47,23 @@ pub struct OsWindowState {
 }
 
 /// On-disk form. Every field defaults so v1 files (locked + windows only) load.
+/// The rebindable movement actions (#1239): `(id, label, default key)`. Keys are winit `KeyCode`
+/// names so the UI crate stays free of a windowing dependency.
+pub const BINDABLE: &[(&str, &str, &str)] = &[
+    ("forward", "Move forward", "KeyW"),
+    ("back", "Move back", "KeyS"),
+    ("left", "Turn / strafe left", "KeyA"),
+    ("right", "Turn / strafe right", "KeyD"),
+    ("strafe_left", "Strafe left", "KeyQ"),
+    ("strafe_right", "Strafe right", "KeyE"),
+    ("jump", "Jump", "Space"),
+];
+
+/// A key name as shown on a button: `KeyW` is "W", `Digit1` is "1".
+pub fn key_display(name: &str) -> &str {
+    name.strip_prefix("Key").or_else(|| name.strip_prefix("Digit")).unwrap_or(name)
+}
+
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Persisted {
     #[serde(default)]
@@ -57,6 +74,9 @@ struct Persisted {
     ui_scale: f32,
     #[serde(default = "default_fades")]
     fades: bool,
+    /// Per-character overrides of [`BINDABLE`] defaults, action id to key name.
+    #[serde(default)]
+    key_bindings: HashMap<String, String>,
     /// Point-space (design-space) size at last save, for the load-time remap.
     #[serde(default)]
     screen: Option<[f32; 2]>,
@@ -82,6 +102,7 @@ impl Default for Persisted {
             locked: false,
             ui_scale: default_scale(),
             fades: default_fades(),
+            key_bindings: HashMap::new(),
             screen: None,
             os_window: None,
             windows: HashMap::new(),
@@ -95,6 +116,8 @@ pub struct Layout {
     pub ui_scale: f32,
     /// Global mouse-proximity window fading on/off.
     pub fades: bool,
+    /// Overrides of the default movement keys (#1239); read through [`Layout::key_for`].
+    key_bindings: HashMap<String, String>,
     pub os_window: Option<OsWindowState>,
     windows: HashMap<String, WinState>,
     /// Screen size (points) the stored positions were saved under; consumed by
@@ -151,6 +174,7 @@ impl Layout {
             locked: persisted.locked,
             ui_scale: persisted.ui_scale.clamp(0.5, 2.0),
             fades: persisted.fades,
+            key_bindings: persisted.key_bindings,
             os_window: persisted.os_window,
             windows: persisted.windows,
             saved_screen: persisted.screen,
@@ -275,6 +299,32 @@ impl Layout {
         }
     }
 
+    /// The key bound to action `id`: this character's override, else the default.
+    pub fn key_for(&self, id: &str) -> String {
+        self.key_bindings.get(id).cloned()
+            .or_else(|| BINDABLE.iter().find(|b| b.0 == id).map(|b| b.2.to_string()))
+            .unwrap_or_default()
+    }
+
+    /// Bind `key` to action `id`. If another action already uses `key`, it takes this action's old
+    /// key, so two actions never share one.
+    pub fn set_key_binding(&mut self, id: &str, key: &str) {
+        if !BINDABLE.iter().any(|b| b.0 == id) { return; }
+        let old = self.key_for(id);
+        if old == key { return; }
+        let clash = BINDABLE.iter().map(|b| b.0).find(|o| *o != id && self.key_for(o) == key);
+        if let Some(other) = clash { self.key_bindings.insert(other.to_string(), old); }
+        self.key_bindings.insert(id.to_string(), key.to_string());
+        self.dirty = true;
+    }
+
+    pub fn reset_key_bindings(&mut self) {
+        if !self.key_bindings.is_empty() {
+            self.key_bindings.clear();
+            self.dirty = true;
+        }
+    }
+
     pub fn set_os_window(&mut self, st: OsWindowState) {
         if self.os_window != Some(st) {
             self.os_window = Some(st);
@@ -355,6 +405,7 @@ impl Layout {
             locked: self.locked,
             ui_scale: self.ui_scale,
             fades: self.fades,
+            key_bindings: self.key_bindings.clone(),
             screen: self.saved_screen,
             os_window: self.os_window,
             windows: self.windows.clone(),
@@ -450,6 +501,30 @@ mod tests {
         l.save_now();
         let l2 = Layout::from_path(path.clone());
         assert!(l2.is_open("inventory", false));
+    }
+
+    #[test]
+    fn key_bindings_default_swap_persist_and_reset() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = tmp(&dir, "keys");
+        let mut l = Layout::from_path(path.clone());
+        assert_eq!(l.key_for("forward"), "KeyW");
+        // A free key just rebinds.
+        l.set_key_binding("forward", "ArrowUp");
+        assert_eq!(l.key_for("forward"), "ArrowUp");
+        // Taking another action's key hands it the old one: no two actions share a key.
+        l.set_key_binding("back", "ArrowUp");
+        assert_eq!(l.key_for("back"), "ArrowUp");
+        assert_eq!(l.key_for("forward"), "KeyS");
+        // Unknown actions are ignored.
+        l.set_key_binding("nonsense", "KeyZ");
+        assert_eq!(l.key_for("nonsense"), "");
+        l.save_now();
+        let l2 = Layout::from_path(path);
+        assert_eq!(l2.key_for("back"), "ArrowUp");
+        let mut l3 = l2;
+        l3.reset_key_bindings();
+        assert_eq!(l3.key_for("back"), "KeyS");
     }
 
     #[test]

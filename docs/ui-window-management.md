@@ -29,7 +29,7 @@ the Selector is always there to recover from.
 | Actions | — | attack, sit, hail, target-nearest, camp |
 | Map | M | resizable zone map, zoom slider + scroll |
 | Compass | — | heading tape + /loc |
-| Options | O | UI scale, fades, lock, reset |
+| Options | O | UI scale, fades, lock, movement key bindings, reset |
 | Help | H | hotkeys, slash commands, window how-to |
 
 **Transient windows** (Merchant, Loot, Trainer, Casting bar, NPC Dialogue,

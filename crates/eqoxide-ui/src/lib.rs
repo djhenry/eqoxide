@@ -93,6 +93,9 @@ pub enum UiCmd {
     SetUiScale(f32),
     SetLocked(bool),
     SetFades(bool),
+    /// Start capturing the next key press as the binding for this action id (#1239).
+    BeginKeyCapture(&'static str),
+    ResetKeyBindings,
     ResetAllWindows,
 }
 
@@ -108,6 +111,10 @@ pub struct UiCtx<'a> {
     pub locked: bool,
     pub ui_scale: f32,
     pub fades: bool,
+    /// `(id, label, key name)` for every rebindable action.
+    pub key_rows: &'a [(&'static str, &'static str, String)],
+    /// The action currently waiting for a key press, if any.
+    pub key_capture: Option<&'static str>,
     /// (id, title, open, hotkey) for every non-transient window — the Selector list.
     pub window_list: &'a [(&'static str, &'static str, bool, Option<egui::Key>)],
     // Map data.
@@ -146,6 +153,7 @@ pub struct UiState {
     /// (merchant visit, NPC reply, …) reopens it.
     dismissed: std::collections::HashSet<&'static str>,
     theme_applied: bool,
+    key_capture: Option<&'static str>,
 }
 
 impl UiState {
@@ -156,6 +164,7 @@ impl UiState {
             chat: ChatState::default(),
             minimap_zoom: 1.0,
             audio: eqoxide_core::audio_settings::AudioSettings::load(),
+            key_capture: None,
             cmds: Vec::new(),
             dismissed: std::collections::HashSet::new(),
             theme_applied: false,
@@ -167,6 +176,17 @@ impl UiState {
     }
     pub fn layout_mut(&mut self) -> &mut persist::Layout {
         &mut self.sys.layout
+    }
+
+    /// True while the Options window is waiting for the user to press the new key for an action.
+    pub fn is_capturing(&self) -> bool { self.key_capture.is_some() }
+
+    /// Hand the waiting action the pressed key (a winit `KeyCode` name); `"Escape"` cancels.
+    /// Returns whether a capture was waiting, i.e. whether the key press was consumed.
+    pub fn capture_key(&mut self, key_name: &str) -> bool {
+        let Some(id) = self.key_capture.take() else { return false };
+        if key_name != "Escape" { self.sys.layout.set_key_binding(id, key_name); }
+        true
     }
 
     /// Toggle a window from a hotkey (no-op for unknown / transient ids).
@@ -275,6 +295,8 @@ impl UiState {
             if !open {
                 continue;
             }
+            let key_rows: Vec<(&'static str, &'static str, String)> = persist::BINDABLE.iter()
+                .map(|(id, label, _)| (*id, *label, self.sys.layout.key_for(id))).collect();
             let mut cx = UiCtx {
                 scene,
                 spells,
@@ -285,6 +307,8 @@ impl UiState {
                 locked: self.sys.layout.locked,
                 ui_scale: self.sys.layout.ui_scale,
                 fades: self.sys.layout.fades,
+                key_rows: &key_rows,
+                key_capture: self.key_capture,
                 window_list: &window_list,
                 zone_min,
                 zone_max,
@@ -337,6 +361,8 @@ impl UiState {
                 UiCmd::SetUiScale(s) => self.sys.layout.set_ui_scale(s),
                 UiCmd::SetLocked(l) => self.sys.layout.set_locked(l),
                 UiCmd::SetFades(f) => self.sys.layout.set_fades(f),
+                UiCmd::BeginKeyCapture(id) => self.key_capture = Some(id),
+                UiCmd::ResetKeyBindings => self.sys.layout.reset_key_bindings(),
                 UiCmd::ResetAllWindows => self.sys.layout.reset_all(),
             }
         }
@@ -783,6 +809,8 @@ mod tests {
                         locked: false,
                         ui_scale: 1.0,
                         fades: false,
+                        key_rows: &[],
+                        key_capture: None,
                         window_list: &window_list,
                         zone_min: [0.0, 0.0],
                         zone_max: [100.0, 100.0],
