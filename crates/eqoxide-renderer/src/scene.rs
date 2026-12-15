@@ -166,6 +166,9 @@ pub struct SceneState {
     pub player_id: u32,
     /// Floating combat numbers still on screen (#1241).
     pub floating_text: Vec<eqoxide_core::game_state::FloatingText>,
+    /// First-person view: the local character's body is not drawn (#1240). Set by the app from the
+    /// camera zoom each frame, not derived from `GameState`.
+    pub hide_player: bool,
     pub zone_id: u16,
     /// Distance fog for the current zone (eqoxide#517), `None` = no fog (respect the zone's
     /// actual OP_NewZone values — see `GameState::zone_fog`).
@@ -457,6 +460,7 @@ impl SceneState {
             player_id: gs.player_id,
             floating_text: gs.floating_text.iter()
                 .filter(|f| f.born.elapsed() < eqoxide_core::game_state::FLOATING_TEXT_LIFETIME).cloned().collect(),
+            hide_player: false,
             zone_id: gs.world.zone_id,
             zone_fog: gs.world.zone_fog,
             eq_clock: gs.world.eq_clock,
