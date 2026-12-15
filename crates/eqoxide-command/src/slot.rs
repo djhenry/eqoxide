@@ -240,6 +240,9 @@ mod tests {
             |c| c.take_dialogue_click().map(|d| d.text), Some("first".to_string()));
         case!("request_read_book", |c| c.request_read_book(23), |c| c.request_read_book(24), |c| c.take_read_book(), Some(23));
         case!("request_rez", |c| c.request_rez(true), |c| c.request_rez(false), |c| c.take_rez(), Some(true));
+        case!("request_spellbook", |c| c.request_spellbook(eqoxide_ipc::SpellbookCmd::Delete(1)),
+            |c| c.request_spellbook(eqoxide_ipc::SpellbookCmd::Delete(2)), |c| c.take_spellbook(),
+            Some(eqoxide_ipc::SpellbookCmd::Delete(1)));
         case!("request_assist", |c| c.request_assist(5), |c| c.request_assist(6), |c| c.take_assist(), Some(5));
         case!("request_random", |c| c.request_random(1, 6), |c| c.request_random(2, 7), |c| c.take_random(), Some((1, 6)));
         case!("request_emote", |c| c.request_emote("a".into()), |c| c.request_emote("b".into()),

@@ -87,6 +87,10 @@ pub enum Op {
     CombatAbility(CombatAbility),
     #[serde(rename = "combat.memorize")]
     CombatMemorize(CombatMemorize),
+    #[serde(rename = "combat.delete_spell")]
+    CombatDeleteSpell(CombatDeleteSpell),
+    #[serde(rename = "combat.swap_spell")]
+    CombatSwapSpell(CombatSwapSpell),
     #[serde(rename = "combat.scribe")]
     CombatScribe(CombatScribe),
 
@@ -239,6 +243,25 @@ pub struct CombatMemorize {
     pub gem: u32,
 }
 
+/// `combat.delete_spell`: permanently remove the spell in a spellbook slot (#1237).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CombatDeleteSpell {
+    /// 0-based book slot, 0 to 719.
+    pub slot: u16,
+    /// Must be `true`: deleting a spell cannot be undone (the scroll is not returned).
+    #[serde(default)]
+    pub confirm: bool,
+}
+
+/// `combat.swap_spell`: exchange two spellbook slots (#1237). The second may be empty.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CombatSwapSpell {
+    pub from: u32,
+    pub to: u32,
+}
+
 /// `combat.scribe`: scribe a spell scroll into the spellbook.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -372,6 +395,7 @@ pub enum EventCategory {
     Merchant,
     Navigate,
     Rez,
+    Spellbook,
 }
 
 impl EventCategory {
@@ -386,6 +410,7 @@ impl EventCategory {
             EventCategory::Merchant => "merchant",
             EventCategory::Navigate => "navigate",
             EventCategory::Rez => "rez",
+            EventCategory::Spellbook => "spellbook",
         }
     }
 }
@@ -439,7 +464,7 @@ impl Op {
                 | Op::GuildRemove(_) | Op::MerchantOpen(_) | Op::MerchantClose | Op::MerchantBuy(_)
                 | Op::MerchantSell(_) | Op::QuestsAccept(_) | Op::QuestsDecline | Op::QuestsCancel(_)
                 | Op::TrainerOpen(_) | Op::TrainerTrain(_) | Op::TrainerClose | Op::CombatMemorize(_) | Op::CombatAbility(_)
-                | Op::CombatScribe(_) | Op::InteractHail(_) | Op::InteractSay(_) | Op::InteractLoot(_)
+                | Op::CombatScribe(_) | Op::CombatDeleteSpell(_) | Op::CombatSwapSpell(_) | Op::InteractHail(_) | Op::InteractSay(_) | Op::InteractLoot(_)
                 | Op::InteractGive(_) | Op::InteractClickDoor(_) | Op::InteractRun | Op::InteractWalk
                 | Op::InteractDialogue(_) | Op::InteractRead(_) | Op::InteractRez(_)
                 | Op::SocialRandom(_) | Op::ChatEmote(_) | Op::CombatAssist(_)
@@ -552,7 +577,7 @@ mod tests {
 
     #[test]
     fn every_category_reads_and_names_itself() {
-        for name in ["action", "chat", "combat", "group", "loot", "merchant", "navigate", "rez"] {
+        for name in ["action", "chat", "combat", "group", "loot", "merchant", "navigate", "rez", "spellbook"] {
             let op = Op::from_wire("events.read", Some(json!({"category": name}))).unwrap();
             let Op::EventsRead(read) = op else { panic!("not events.read") };
             assert_eq!(read.category.unwrap().as_str(), name);

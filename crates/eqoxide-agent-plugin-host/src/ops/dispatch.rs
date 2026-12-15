@@ -74,6 +74,8 @@ pub(crate) async fn run(s: OpState, op: Op) -> OpResult {
         Op::CombatAbility(a) => combat::post_ability(s, a).await,
         Op::CombatMemorize(a) => combat::post_memorize(s, a).await,
         Op::CombatScribe(a) => combat::post_scribe(s, a).await,
+        Op::CombatDeleteSpell(a) => combat::post_delete_spell(s, a).await,
+        Op::CombatSwapSpell(a) => combat::post_swap_spell(s, a).await,
 
         Op::InteractHail(a) => interact::post_hail(s, a).await,
         Op::InteractSay(a) => interact::post_say(s, a).await,

@@ -26,6 +26,7 @@ mod gm;
 mod chat;
 mod world;
 mod rez;
+mod spellbook;
 mod ability;
 mod social_cmds;
 
@@ -41,6 +42,7 @@ pub use gm::*;
 pub use chat::*;
 pub use world::*;
 pub use rez::*;
+pub use spellbook::*;
 pub use ability::*;
 pub use social_cmds::*;
 

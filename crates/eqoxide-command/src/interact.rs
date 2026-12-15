@@ -105,6 +105,11 @@ impl CommandState {
         self.enqueue(&self.interact.rez_answer, accept, false, Action::InteractRez)
     }
 
+    /// Edit the spellbook (combat.delete_spell / combat.swap_spell). The drain sends the packet. (#1237)
+    pub fn request_spellbook(&self, cmd: eqoxide_ipc::SpellbookCmd) -> bool {
+        self.enqueue(&self.interact.spellbook, cmd, false, Action::CombatSpellbook)
+    }
+
     /// Take the target of spawn `id` (POST combat.assist). The drain sends OP_Assist. (#1233)
     pub fn request_assist(&self, id: u32) -> bool {
         self.enqueue(&self.interact.assist, id, false, Action::CombatAssist)
@@ -186,6 +191,11 @@ impl CommandState {
     /// Drain a pending read-book request (inventory wire slot).
     pub fn take_read_book(&self) -> Option<i32> {
         self.dequeue(&self.interact.read_book)
+    }
+
+    /// Drain a pending spellbook edit.
+    pub fn take_spellbook(&self) -> Option<eqoxide_ipc::SpellbookCmd> {
+        self.dequeue(&self.interact.spellbook)
     }
 
     /// Drain a pending resurrection answer (`true` = accept).
