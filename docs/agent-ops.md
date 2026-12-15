@@ -25,7 +25,7 @@ Groups mirror the agent's mental model (and the `eqoxide_mcp` tool grouping):
 | `quests`    | native EQ task journal (server-pushed), task offers/accept/decline/cancel |
 | `merchant`  | open/close a vendor, list wares, buy, sell |
 | `inventory` | inventory management actions |
-| `events`    | read the async event feed (chat/combat/navigate/action/group/loot/merchant/rez) |
+| `events`    | read the async event feed (chat/combat/navigate/action/group/loot/merchant/rez/tradeskill) |
 | `chat`      | send messages on the inter-agent channels (tell/ooc/shout/group) |
 | `lifecycle` | session control: camp / exit |
 
@@ -86,6 +86,7 @@ a `Call`. `agent-api.md` has the table of which is which. The implementation liv
 | `interact.give` | `{"npc":"Name","from":N}` | Hand inventory slot N to an NPC (quest turn-in trade flow). |
 | `interact.click_door` | `{"door_id":N}` \| `{"name":"DOOR1"}` | Click a door (server-authoritative open). `door_id` and `name` are **mutually exclusive** — both in one body is a `400`, answered before the roster is consulted (#952/#956). |
 | `interact.dialogue` | `{"index":N}` \| `{"text":"..."}` | Click one of `observe.dialogue`'s choices. `index` and `text` are **mutually exclusive** — both in one body is a `400`, answered before the "no dialogue choices available" `409` (#952/#956). |
+| `tradeskill.combine` | `{"slot":N}` | Combine the items inside the carried container (bag/toolkit) at general slot `N` (23-32). Fill it first with the Inventory `Move` verb (contents are bag slots 251+). `400` outside 23-32, `404` no item there, `409` empty container. `200` means **sent**: the server answers every attempt with an empty ack (surfaced as a `tradeskill/combine_done` event); the outcome is the products arriving in `observe.inventory` and the success/failure/skill-up lines in `observe.messages`. World forges/ovens need world-object support (#1229) and are not covered (#1228). |
 | `interact.rez` | `{"accept":true\|false}` | Answer the pending resurrection offer shown by `observe.rez_offer`: sends OP_RezzAnswer, and an accepted rez completes server-side (you stand up at the corpse). `409` `conflict` when no offer is pending (the action loop also refuses `no_rez_offer` if the offer is dropped, e.g. by a zone line, before the answer is sent). Accepting works while alive, and after a bind-respawn the offer stays answerable (#1236). |
 | `interact.sit` | — | Sit (regen). |
 | `interact.stand` | — | Stand. |
@@ -131,7 +132,7 @@ The bus an agent polls for "what just happened, as soon as it happened". Every e
 `{id, category, kind, directed, from, text}`; action events also carry `request_id`, `result`, and `reason`:
 
 - `id` — **1-based** monotonic cursor. Pass the response's `last_id` as your next `?since=`.
-- `category` — top-level bucket: `action` | `chat` | `combat` | `group` | `loot` | `merchant` | `navigate` | `rez`.
+- `category` — top-level bucket: `action` | `chat` | `combat` | `group` | `loot` | `merchant` | `navigate` | `rez` | `tradeskill`.
 - `kind` — sub-type within the category (e.g. chat→tell/ooc/shout/group/gmsay, navigate→zone,
   combat→slain/attacked).
 - `directed` — concerns *you* specifically (a chat.tell to your name, a GM message, your own zone change

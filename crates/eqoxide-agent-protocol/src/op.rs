@@ -112,6 +112,8 @@ pub enum Op {
     InteractRead(InteractRead),
     #[serde(rename = "interact.rez")]
     InteractRez(InteractRez),
+    #[serde(rename = "tradeskill.combine")]
+    TradeskillCombine(TradeskillCombine),
 
     #[serde(rename = "observe.inventory")]
     ObserveInventory,
@@ -361,6 +363,14 @@ pub struct SocialPresence {
     pub afk: Option<bool>,
     /// `"off"`, `"anon"` or `"roleplay"`. Roleplay needs anonymity off first.
     pub anon: Option<String>,
+    }
+
+/// `tradeskill.combine`: combine the items inside a carried container.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TradeskillCombine {
+    /// General-inventory slot (23-32) of the container (bag, toolkit) holding the components.
+    pub slot: u32,
 }
 
 /// `observe.messages`: read the message log.
@@ -384,6 +394,7 @@ pub enum EventCategory {
     Merchant,
     Navigate,
     Rez,
+    Tradeskill,
 }
 
 impl EventCategory {
@@ -398,6 +409,7 @@ impl EventCategory {
             EventCategory::Merchant => "merchant",
             EventCategory::Navigate => "navigate",
             EventCategory::Rez => "rez",
+            EventCategory::Tradeskill => "tradeskill",
         }
     }
 }
@@ -456,6 +468,7 @@ impl Op {
                 | Op::InteractDialogue(_) | Op::InteractRead(_) | Op::InteractRez(_)
                 | Op::SocialRandom(_) | Op::ChatEmote(_) | Op::CombatAssist(_)
                 | Op::SocialPresence(_)
+                | Op::TradeskillCombine(_)
         )
     }
 
@@ -565,7 +578,7 @@ mod tests {
 
     #[test]
     fn every_category_reads_and_names_itself() {
-        for name in ["action", "chat", "combat", "group", "loot", "merchant", "navigate", "rez"] {
+        for name in ["action", "chat", "combat", "group", "loot", "merchant", "navigate", "rez", "tradeskill"] {
             let op = Op::from_wire("events.read", Some(json!({"category": name}))).unwrap();
             let Op::EventsRead(read) = op else { panic!("not events.read") };
             assert_eq!(read.category.unwrap().as_str(), name);
