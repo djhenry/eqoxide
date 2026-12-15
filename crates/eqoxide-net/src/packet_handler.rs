@@ -9384,6 +9384,11 @@ mod tests {
         apply_rez_request(&mut gs, &p);
         assert_eq!(gs.rez_offer.as_ref().map(|o| o.rezzer.as_str()), Some("Cleric"));
         assert_eq!(gs.chat_events.back().unwrap().kind, "offered");
+
+        // A second offer replaces the first: only the newest can be answered.
+        p[92..98].copy_from_slice(b"Druid\0");
+        apply_rez_request(&mut gs, &p);
+        assert_eq!(gs.rez_offer.as_ref().map(|o| o.rezzer.as_str()), Some("Druid"));
     }
 
     #[test]

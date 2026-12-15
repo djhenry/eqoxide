@@ -326,6 +326,7 @@ pub enum EventCategory {
     Loot,
     Merchant,
     Navigate,
+    Rez,
 }
 
 impl EventCategory {
@@ -339,6 +340,7 @@ impl EventCategory {
             EventCategory::Loot => "loot",
             EventCategory::Merchant => "merchant",
             EventCategory::Navigate => "navigate",
+            EventCategory::Rez => "rez",
         }
     }
 }
@@ -504,7 +506,7 @@ mod tests {
 
     #[test]
     fn every_category_reads_and_names_itself() {
-        for name in ["action", "chat", "combat", "group", "loot", "merchant", "navigate"] {
+        for name in ["action", "chat", "combat", "group", "loot", "merchant", "navigate", "rez"] {
             let op = Op::from_wire("events.read", Some(json!({"category": name}))).unwrap();
             let Op::EventsRead(read) = op else { panic!("not events.read") };
             assert_eq!(read.category.unwrap().as_str(), name);
