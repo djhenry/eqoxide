@@ -27,6 +27,86 @@ pub fn skill_name(id: u32) -> Option<&'static str> {
     SKILL_NAMES.get(id as usize).copied()
 }
 
+/// A skill-based ability the player can trigger on demand (`combat.ability`, #1227). Each maps to
+/// one RoF2 client→zone opcode (`eqoxide_protocol::protocol::build_ability`) and to the skill whose
+/// value the server gates it on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ability {
+    BindWound,
+    Sneak,
+    Hide,
+    FeignDeath,
+    Forage,
+    Mend,
+    Taunt,
+    Disarm,
+}
+
+impl Ability {
+    pub const ALL: [Ability; 8] = [
+        Ability::BindWound, Ability::Sneak, Ability::Hide, Ability::FeignDeath,
+        Ability::Forage, Ability::Mend, Ability::Taunt, Ability::Disarm,
+    ];
+
+    /// Agent name (`combat.ability {"ability": "<name>"}`).
+    pub fn name(self) -> &'static str {
+        match self {
+            Ability::BindWound => "bind_wound",
+            Ability::Sneak => "sneak",
+            Ability::Hide => "hide",
+            Ability::FeignDeath => "feign_death",
+            Ability::Forage => "forage",
+            Ability::Mend => "mend",
+            Ability::Taunt => "taunt",
+            Ability::Disarm => "disarm",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Ability> {
+        Ability::ALL.into_iter().find(|a| a.name() == name)
+    }
+
+    /// The skill id (index into [`SKILL_NAMES`]) the server requires a non-zero value of.
+    pub fn skill_id(self) -> u32 {
+        match self {
+            Ability::BindWound => 9,
+            Ability::Sneak => 42,
+            Ability::Hide => 29,
+            Ability::FeignDeath => 25,
+            Ability::Forage => 27,
+            Ability::Mend => 32,
+            Ability::Taunt => 73,
+            Ability::Disarm => 16,
+        }
+    }
+
+    /// Whether the ability acts on another spawn and so needs a target. Bind Wound defaults to the
+    /// player (self) when none is given, so it is not in this set.
+    pub fn needs_target(self) -> bool {
+        matches!(self, Ability::Taunt | Ability::Disarm)
+    }
+}
+
+#[cfg(test)]
+mod ability_tests {
+    use super::*;
+
+    #[test]
+    fn abilities_name_round_trip_and_point_at_the_named_skill() {
+        let skills = [
+            (Ability::BindWound, "Bind Wound"), (Ability::Sneak, "Sneak"), (Ability::Hide, "Hide"),
+            (Ability::FeignDeath, "Feign Death"), (Ability::Forage, "Forage"), (Ability::Mend, "Mend"),
+            (Ability::Taunt, "Taunt"), (Ability::Disarm, "Disarm"),
+        ];
+        assert_eq!(skills.len(), Ability::ALL.len());
+        for (a, skill) in skills {
+            assert_eq!(Ability::from_name(a.name()), Some(a));
+            assert_eq!(skill_name(a.skill_id()), Some(skill));
+        }
+        assert_eq!(Ability::from_name("kick"), None);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -105,12 +105,39 @@ impl CommandState {
         self.enqueue(&self.interact.rez_answer, accept, false, Action::InteractRez)
     }
 
+    /// Take the target of spawn `id` (POST combat.assist). The drain sends OP_Assist. (#1233)
+    pub fn request_assist(&self, id: u32) -> bool {
+        self.enqueue(&self.interact.assist, id, false, Action::CombatAssist)
+    }
+
+    /// Roll `/random low high` (social.random); `(0, 0)` is the server's 0–100 default. (#1233)
+    pub fn request_random(&self, low: u32, high: u32) -> bool {
+        self.enqueue(&self.interact.random, (low, high), false, Action::SocialRandom)
+    }
+
+    /// Send a custom `/emote` (chat.emote). (#1233)
+    pub fn request_emote(&self, text: String) -> bool {
+        self.enqueue(&self.interact.emote, text, false, Action::ChatEmote)
+    }
+
     /// Set `/afk` and/or `/anon`/`/roleplay` (social.presence): `anon` is 0 off, 1 anon, 2 roleplay. (#1232)
     pub fn request_presence(&self, afk: Option<bool>, anon: Option<u8>) -> bool {
         self.enqueue(&self.interact.presence, (afk, anon), false, Action::SocialPresence)
     }
 
     // ── take_* : the MODEL (`ActionLoop`'s drains) drains these once per tick ─────────────────────
+
+    pub fn take_assist(&self) -> Option<u32> {
+        self.dequeue(&self.interact.assist)
+    }
+
+    pub fn take_random(&self) -> Option<(u32, u32)> {
+        self.dequeue(&self.interact.random)
+    }
+
+    pub fn take_emote(&self) -> Option<String> {
+        self.dequeue(&self.interact.emote)
+    }
 
     pub fn take_presence(&self) -> Option<(Option<bool>, Option<u8>)> {
         self.dequeue(&self.interact.presence)

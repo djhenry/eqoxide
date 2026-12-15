@@ -67,6 +67,12 @@ pub enum Op {
     SocialFriends,
     #[serde(rename = "social.edit_friends")]
     SocialEditFriends(FriendsEdit),
+    #[serde(rename = "social.random")]
+    SocialRandom(SocialRandom),
+    #[serde(rename = "chat.emote")]
+    ChatEmote(ChatEmote),
+    #[serde(rename = "combat.assist")]
+    CombatAssist(CombatAssist),
     #[serde(rename = "social.presence")]
     SocialPresence(SocialPresence),
 
@@ -79,6 +85,8 @@ pub enum Op {
     #[serde(rename = "trainer.close")]
     TrainerClose,
 
+    #[serde(rename = "combat.ability")]
+    CombatAbility(CombatAbility),
     #[serde(rename = "combat.memorize")]
     CombatMemorize(CombatMemorize),
     #[serde(rename = "combat.scribe")]
@@ -212,6 +220,18 @@ pub struct TrainerTrain {
     pub skill_id: u32,
 }
 
+/// `combat.ability`: trigger a skill ability (#1227).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CombatAbility {
+    /// One of `bind_wound`, `sneak`, `hide`, `feign_death`, `forage`, `mend`, `taunt`, `disarm`.
+    pub ability: String,
+    /// Spawn id the ability acts on. Defaults to the current target; `bind_wound` falls back to
+    /// yourself, the others that need a target are refused without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<u32>,
+}
+
 /// `combat.memorize`: memorize a scribed spell into a gem.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -307,6 +327,31 @@ pub struct InteractRez {
     /// `true` accepts the resurrection, `false` declines it.
     pub accept: bool,
 }
+
+/// `social.random`: `/random` — roll a number that the server broadcasts to nearby players.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SocialRandom {
+    /// Lower bound; omit both bounds for the server's 0–100 default.
+    pub low: Option<u32>,
+    /// Upper bound.
+    pub high: Option<u32>,
+}
+
+/// `chat.emote`: `/emote` — a custom emote line shown to nearby players.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChatEmote {
+    pub text: String,
+}
+
+/// `combat.assist`: `/assist` — ask the server for the target of a mob or player.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CombatAssist {
+    /// Spawn to assist; omit to assist the spawn you currently target.
+    pub target: Option<u32>,
+    }
 
 /// `social.presence`: set `/afk` and/or anonymity. At least one field is required.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -405,10 +450,11 @@ impl Op {
                 | Op::GroupMakeLeader(_) | Op::GuildInvite(_) | Op::GuildAccept | Op::GuildLeave
                 | Op::GuildRemove(_) | Op::MerchantOpen(_) | Op::MerchantClose | Op::MerchantBuy(_)
                 | Op::MerchantSell(_) | Op::QuestsAccept(_) | Op::QuestsDecline | Op::QuestsCancel(_)
-                | Op::TrainerOpen(_) | Op::TrainerTrain(_) | Op::TrainerClose | Op::CombatMemorize(_)
+                | Op::TrainerOpen(_) | Op::TrainerTrain(_) | Op::TrainerClose | Op::CombatMemorize(_) | Op::CombatAbility(_)
                 | Op::CombatScribe(_) | Op::InteractHail(_) | Op::InteractSay(_) | Op::InteractLoot(_)
                 | Op::InteractGive(_) | Op::InteractClickDoor(_) | Op::InteractRun | Op::InteractWalk
                 | Op::InteractDialogue(_) | Op::InteractRead(_) | Op::InteractRez(_)
+                | Op::SocialRandom(_) | Op::ChatEmote(_) | Op::CombatAssist(_)
                 | Op::SocialPresence(_)
         )
     }

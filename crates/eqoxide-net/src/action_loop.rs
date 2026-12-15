@@ -1388,6 +1388,8 @@ impl ActionLoop {
         self.drain_pet(stream, gs);
         self.drain_read_book(stream, gs);
         self.drain_rez(stream, gs);
+        self.drain_ability(stream, gs);
+        self.drain_social_cmds(stream, gs);
         self.drain_presence(stream, gs);
         self.drain_guild(stream, gs);
         self.drain_cast(stream, gs);
@@ -1930,6 +1932,64 @@ impl ActionLoop {
         let verb = if accept { "accepted" } else { "declined" };
         gs.push_event("rez", verb, &offer.rezzer, true, &format!("You {verb} {}'s resurrection", offer.rezzer));
         tracing::info!("EQ: rez {verb} from '{}' spell={}", offer.rezzer, offer.spell_id);
+    }
+
+    /// `combat.ability` (#1227): send the ability's opcode. Re-checks the skill (it can change, or
+    /// the op's snapshot can be stale) and refuses locally rather than sending a request the server
+    /// would silently ignore. The `ability_sent` event means "sent", not "worked": the outcome is the
+    /// server's (success/failure text in the message log, `ability_cooldown`, `bind_wound_*`).
+    fn drain_ability(&mut self, stream: &mut EqStream, gs: &mut GameState) {
+        let Some((ability, target)) = self.command.take_ability() else { return };
+        let skill = gs.player_skills.get(ability.skill_id() as usize).copied().unwrap_or(0);
+        if skill == 0 {
+            self.command.refuse_drained(Action::CombatAbility, "no_skill");
+            return;
+        }
+        // Bind Wound with no target bandages the player.
+        let target = if target == 0 && ability == eqoxide_core::skills::Ability::BindWound { gs.player_id } else { target };
+        if ability.needs_target() && target == 0 {
+            self.command.refuse_drained(Action::CombatAbility, "no_target");
+            return;
+        }
+        let (opcode, payload) = build_ability(ability, gs.player_id, target);
+        stream.send_app_packet(opcode, &payload);
+        gs.push_event("combat", "ability_sent", ability.name(), true, &format!("You use {}", ability.name()));
+        tracing::info!("EQ: ability {} target={target}", ability.name());
+    }
+
+    /// `/assist`, `/random`, `/emote` (#1233). Assist is two-phase: the request goes out here, and the
+    /// server's OP_Assist reply (parked on `gs.assist_reply`) is adopted below — only then is our
+    /// target set, and a 0 reply is reported as a failure rather than silently ignored.
+    fn drain_social_cmds(&mut self, stream: &mut EqStream, gs: &mut GameState) {
+        if let Some(id) = self.command.take_assist() {
+            stream.send_app_packet(OP_ASSIST, &build_assist(id));
+            tracing::info!("EQ: assist spawn_id={id}");
+        }
+        if let Some((low, high)) = self.command.take_random() {
+            stream.send_app_packet(OP_RANDOM_REQ, &build_random_req(low, high));
+            tracing::info!("EQ: random {low}-{high}");
+        }
+        if let Some(text) = self.command.take_emote() {
+            stream.send_app_packet(OP_EMOTE, &build_emote(&text));
+            tracing::info!("EQ: emote {text:?}");
+        }
+        if let Some(id) = gs.assist_reply.take() {
+            if id == 0 {
+                let text = "Assist failed: that mob has no target, or is out of range.";
+                gs.log_msg("combat", text);
+                gs.push_event("combat", "assist_failed", "", true, text);
+            } else if id != gs.player_id && !gs.world.entities.contains_key(&id) {
+                let text = format!("Assist named spawn {id}, which is not in this zone; target unchanged.");
+                gs.log_msg("combat", &text);
+                gs.push_event("combat", "assist_failed", "", true, &text);
+            } else {
+                gs.set_target(id);
+                stream.send_app_packet(OP_TARGET_MOUSE, &build_target_packet(id));
+                stream.send_app_packet(OP_CONSIDER, &build_consider_packet(gs.player_id, id));
+                let name = gs.target_name.clone().unwrap_or_default();
+                gs.push_event("combat", "assist_target", &name, true, &format!("Assisting: now targeting {name} (spawn {id})"));
+            }
+        }
     }
 
     /// `/afk`, `/anon`, `/roleplay` (#1232): OP_SpawnAppearance types 24 (AFK 0/1) and 21 (anonymous
@@ -4604,6 +4664,81 @@ mod tests {
         nav.command.request_rez(true);
         nav.drain_rez(&mut stream, &mut gs);
         assert!(stream.sent_app_packets().is_empty(), "no offer, nothing on the wire");
+    }
+
+    /// `combat.ability` sends the ability's opcode and payload, defaults Bind Wound to the player,
+    /// and sends nothing (refusing locally) without the skill or a required target (#1227).
+    #[tokio::test]
+    async fn drain_ability_sends_the_opcode_and_refuses_what_it_cannot_do_1227() {
+        use eqoxide_core::skills::Ability;
+        let mut nav = new_loop();
+        let mut gs = GameState::new();
+        gs.player_id = 9;
+        gs.player_skills = vec![0; 100];
+        for a in Ability::ALL { gs.player_skills[a.skill_id() as usize] = 10; }
+        let (mut stream, _rx) = crate::transport::test_stream(0, 0).await;
+
+        nav.command.request_ability(Ability::Sneak, 0);
+        nav.drain_ability(&mut stream, &mut gs);
+        nav.command.request_ability(Ability::BindWound, 0);
+        nav.drain_ability(&mut stream, &mut gs);
+        nav.command.request_ability(Ability::Taunt, 0);
+        nav.drain_ability(&mut stream, &mut gs);
+        let sent = stream.sent_app_packets();
+        assert_eq!(sent.len(), 2, "taunt with no target must not be sent");
+        assert_eq!(sent[0], (OP_SNEAK, vec![]));
+        assert_eq!(sent[1], (OP_BIND_WOUND, vec![9, 0, 0, 0, 0, 0, 0, 0]), "bind wound defaults to self");
+        assert_eq!(gs.chat_events.back().unwrap().kind, "ability_sent");
+
+        gs.player_skills[Ability::Hide.skill_id() as usize] = 0;
+        nav.command.request_ability(Ability::Hide, 0);
+        nav.drain_ability(&mut stream, &mut gs);
+        assert_eq!(stream.sent_app_packets().len(), 2, "no skill, nothing on the wire");
+    }
+
+    /// The three #1233 commands each put exactly one packet on the wire, and an assist only changes
+    /// the target when the server's reply says so (a 0 reply, or a spawn we do not have, leaves it).
+    #[tokio::test]
+    async fn drain_social_cmds_sends_packets_and_adopts_the_assist_reply_only_when_valid_1233() {
+        let mut nav = new_loop();
+        let mut gs = GameState::new();
+        let (mut stream, _rx) = crate::transport::test_stream(0, 0).await;
+        nav.command.request_assist(9);
+        nav.command.request_random(1, 6);
+        nav.command.request_emote("waves".into());
+        nav.drain_social_cmds(&mut stream, &mut gs);
+        let sent = stream.sent_app_packets();
+        assert_eq!(sent.len(), 3);
+        assert_eq!((sent[0].0, sent[0].1.clone()), (OP_ASSIST, vec![9, 0, 0, 0]));
+        assert_eq!((sent[1].0, sent[1].1.clone()), (OP_RANDOM_REQ, vec![1, 0, 0, 0, 6, 0, 0, 0]));
+        assert_eq!((sent[2].0, sent[2].1.clone()), (OP_EMOTE, b"\0\0\0\0 waves\0".to_vec()));
+        assert_eq!(gs.target_id, None, "asking does not set the target");
+
+        gs.assist_reply = Some(0);
+        nav.drain_social_cmds(&mut stream, &mut gs);
+        assert_eq!(gs.target_id, None);
+        assert_eq!(gs.chat_events.back().unwrap().kind, "assist_failed");
+
+        gs.assist_reply = Some(55);
+        nav.drain_social_cmds(&mut stream, &mut gs);
+        assert_eq!(gs.target_id, None, "a spawn we do not have is not adopted");
+        assert_eq!(gs.chat_events.back().unwrap().kind, "assist_failed");
+
+        gs.upsert_entity(eqoxide_core::game_state::Entity {
+            walkspeed: 0.0,
+            spawn_id: 55, name: "a_gnoll".into(), level: 4, is_npc: true,
+            x: 0.0, y: 0.0, z: 0.0, hp_pct: 100.0, cur_hp: 60, max_hp: 60, race: "GNO".into(), race_id: 0,
+            heading: 0.0, dead: false, equipment: [0; 9], equipment_tint: [[0; 3]; 9],
+            gender: 0, helm: 0, showhelm: 0, face: 0, hairstyle: 0, haircolor: 0,
+            pose: eqoxide_core::game_state::Pose::Standing, gait: None, is_boat: false,
+            flymode: 0, npc_tint_index: 0,
+        });
+        gs.assist_reply = Some(55);
+        nav.drain_social_cmds(&mut stream, &mut gs);
+        assert_eq!(gs.target_id, Some(55));
+        assert_eq!(gs.chat_events.back().unwrap().kind, "assist_target");
+        let ops: Vec<u16> = stream.sent_app_packets().iter().map(|p| p.0).collect();
+        assert!(ops.contains(&OP_TARGET_MOUSE));
     }
 
     /// `/afk` and anonymity each send one OP_SpawnAppearance with the right type/parameter, and

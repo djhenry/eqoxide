@@ -99,6 +99,9 @@ pub(crate) struct PlayerState {
     pub book_text:          Option<String>,
     /// The resurrection offer awaiting `interact.rez`, if any (#1236).
     pub rez_offer:          Option<eqoxide_core::game_state::RezOffer>,
+    /// The currently targeted spawn id, for `combat.ability`'s default target (#1227).
+    /// The spawn we currently target, if any (`combat.assist` defaults to it, #1233).
+    pub target_id:          Option<u32>,
     /// Last anonymity this client sent: 0 off, 1 anon, 2 roleplay (#1232).
     pub anon_mode:          u8,
 }
@@ -131,6 +134,7 @@ impl PlayerState {
             coin_verified: gs.coin_verified(),
             book_text:       gs.last_book_text.clone(),
             rez_offer:       gs.rez_offer.clone(),
+            target_id:       gs.target_id,
             anon_mode:       gs.anon_mode,
         }
     }

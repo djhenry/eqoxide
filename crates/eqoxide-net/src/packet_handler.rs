@@ -74,6 +74,9 @@ pub fn apply_packet(gs: &mut GameState, packet: &AppPacket) {
         OP_GROUP_LEADER_CHANGE  => apply_group_leader_change(gs, p),
         OP_GROUP_INVITE         => apply_group_invite(gs, p),
         OP_REZZ_REQUEST         => apply_rez_request(gs, p),
+        OP_BIND_WOUND           => apply_bind_wound(gs, p),
+        OP_ASSIST               => apply_assist_reply(gs, p),
+        OP_RANDOM_REPLY         => apply_random_reply(gs, p),
         OP_GROUP_ACKNOWLEDGE    => apply_group_acknowledge(gs, p),
         OP_CHAR_INVENTORY       => apply_char_inventory(gs, p),
         OP_ITEM_PACKET          => apply_item_packet(gs, p),
@@ -2631,6 +2634,31 @@ fn apply_formatted_message(gs: &mut GameState, payload: &[u8]) {
 /// OP_Emote — world/NPC emote text (some quest flavor, often with [keywords]).
 /// Emote_Struct: type(u32) + message[1024]. type 0xffffffff = animation command (no
 /// useful text); only non-empty custom text is shown, in the NPC dialogue panel.
+/// OP_Assist reply: `EntityId_Struct` naming the assistee's target (0 = none / out of range).
+/// Parked on `gs.assist_reply` — adopting it means sending OP_TargetMouse, which only the action
+/// loop can do (#1233).
+pub(crate) fn apply_assist_reply(gs: &mut GameState, payload: &[u8]) {
+    if payload.len() < 4 {
+        tracing::warn!("EQ: OP_Assist reply runt ({} bytes) — ignored", payload.len());
+        return;
+    }
+    gs.assist_reply = Some(u32::from_le_bytes([payload[0], payload[1], payload[2], payload[3]]));
+}
+
+/// OP_RandomReply: the server's broadcast of a `/random` roll (ours or a nearby player's).
+pub(crate) fn apply_random_reply(gs: &mut GameState, payload: &[u8]) {
+    let Some(r) = parse_random_reply(payload) else {
+        tracing::warn!("EQ: OP_RandomReply runt ({} bytes) — ignored", payload.len());
+        return;
+    };
+    let text = format!(
+        "**A Magic Die is rolled by {}. It could have been any number from {} to {}, but this time it turned up a {}.",
+        r.name, r.low, r.high, r.result
+    );
+    gs.log_msg("random", &text);
+    gs.push_event("chat", "random", &r.name, false, &text);
+}
+
 fn apply_emote(gs: &mut GameState, payload: &[u8]) {
     if payload.len() < 5 { return; }
     let etype = u32::from_le_bytes([payload[0], payload[1], payload[2], payload[3]]);
@@ -3083,6 +3111,19 @@ fn apply_buff_create_with(gs: &mut GameState, payload: &[u8], is_levitate: impl 
 /// SpecialMesg_Struct: header[3] + msg_type(u32) + target_spawn_id(u32) +
 /// sayer(null-terminated, variable) + unknown[12] + message(null-terminated).
 /// Logged with kind "npc" so the quest dialogue panel can pick it out.
+const ABILITY_COOLDOWN_MSG: &str = "Ability recovery time not yet met";
+
+/// `OP_Bind_Wound` reply (`BindWound_Struct`: to u16, pad u16, type u16, pad u16): the server's
+/// progress report for a Bind Wound we started. Types with no meaning to an agent (0 = unlock) are
+/// ignored. (#1227)
+fn apply_bind_wound(gs: &mut GameState, payload: &[u8]) {
+    if payload.len() < 6 { return; }
+    let kind = u16::from_le_bytes([payload[4], payload[5]]);
+    if let Some((verb, text)) = bind_wound_reply(kind) {
+        gs.push_event("combat", &format!("bind_wound_{verb}"), "", verb != "failed", text);
+    }
+}
+
 fn apply_special_message(gs: &mut GameState, payload: &[u8]) {
     if payload.len() < 12 { return; }
     // sayer is a null-terminated string starting at offset 11.
@@ -3098,6 +3139,12 @@ fn apply_special_message(gs: &mut GameState, payload: &[u8]) {
         .to_string();
     let (msg, choices, item_links) = parse_say_links(&msg);
     if msg.trim().is_empty() || is_debug_spam(&msg) { return; }
+    // The server refuses a skill ability inside its reuse window with this line (EQEmu
+    // `Handle_OP_Sneak`/`Hide`/`Mend`/…); surface it as a combat event so `combat.ability`'s
+    // "outcome unconfirmed" can be resolved (#1227).
+    if sayer.is_empty() && msg.starts_with(ABILITY_COOLDOWN_MSG) {
+        gs.push_event("combat", "ability_cooldown", "", false, &msg);
+    }
     // A new NPC line carrying clickable saylinks (e.g. a Soulbinder's "[bind your soul]") replaces
     // the current dialogue choices (#120).
     if !choices.is_empty() { gs.dialogue_choices = choices; }
@@ -3677,7 +3724,7 @@ mod tests {
     use super::{apply_emote, apply_death, apply_who_all, class_name, con_color, consider_message, parse_player_profile,
                 parse_begin_cast, apply_begin_cast, parse_memorize_spell, apply_char_inventory,
                 apply_money_update, apply_money_on_corpse, apply_move_item, apply_spawn_appearance, apply_buff_with, apply_buff_create_with,
-                BUFF_SPELL_NONE,
+                BUFF_SPELL_NONE, apply_bind_wound, apply_special_message,
                 extract_saylink_text, apply_task_description, apply_task_activity, apply_completed_tasks,
                 parse_task_activity, parse_task_description, TASK_DESCRIPTION_TRAILER_LEN,
                 apply_task_select_window, TASK_ACTIVITY_SHORT_LEN, TASK_ACTIVITY_LONG_MIN_LEN,
@@ -4801,6 +4848,28 @@ mod tests {
         assert_eq!(gs.inventory.len(), 4);
     }
 
+    /// The server's ability replies become `combat` events: bind-wound completion/failure from
+    /// `OP_Bind_Wound`, and the reuse-window refusal from `OP_SpecialMesg` (#1227).
+    #[test]
+    fn ability_replies_become_combat_events_1227() {
+        let mut gs = GameState::new();
+        apply_bind_wound(&mut gs, &[0, 0, 0, 0, 1, 0, 0, 0]);
+        assert_eq!(gs.chat_events.back().unwrap().kind, "bind_wound_done");
+        apply_bind_wound(&mut gs, &[0, 0, 0, 0, 7, 0, 0, 0]);
+        assert_eq!(gs.chat_events.back().unwrap().kind, "bind_wound_failed");
+        let n = gs.chat_events.len();
+        apply_bind_wound(&mut gs, &[0, 0, 0, 0, 3, 0, 0, 0]);
+        assert_eq!(gs.chat_events.len(), n, "the unlock ack says nothing about the outcome");
+
+        // OP_SpecialMesg: 11 header bytes, empty sayer (NUL), 12 unknown bytes, then the text.
+        let mut p = vec![0u8; 11];
+        p.push(0);
+        p.extend_from_slice(&[0u8; 12]);
+        p.extend_from_slice(b"Ability recovery time not yet met.\0");
+        apply_special_message(&mut gs, &p);
+        assert_eq!(gs.chat_events.back().unwrap().kind, "ability_cooldown");
+    }
+
     #[test]
     fn apply_spawn_appearance_toggles_player_sitting() {
         // A server-broadcast sit/stand appearance for our own spawn must flip gs.sitting so the
@@ -5653,6 +5722,25 @@ mod tests {
         p.extend_from_slice(msg.as_bytes());
         p.push(0);
         p
+    }
+
+    #[test]
+    fn assist_and_random_replies_are_parked_and_announced_1233() {
+        let mut gs = GameState::new();
+        super::apply_assist_reply(&mut gs, &[7, 0, 0, 0]);
+        assert_eq!(gs.assist_reply, Some(7));
+        super::apply_assist_reply(&mut gs, &[7]);
+        assert_eq!(gs.assist_reply, Some(7), "a runt leaves the parked reply alone");
+
+        let mut p = vec![0u8; 76];
+        p[0] = 1;
+        p[4] = 6;
+        p[8] = 4;
+        p[12..17].copy_from_slice(b"Jimbo");
+        super::apply_random_reply(&mut gs, &p);
+        let e = gs.chat_events.back().unwrap();
+        assert_eq!((e.kind.as_str(), e.from.as_str()), ("random", "Jimbo"));
+        assert!(e.text.contains("from 1 to 6") && e.text.contains("turned up a 4"), "{}", e.text);
     }
 
     #[test]

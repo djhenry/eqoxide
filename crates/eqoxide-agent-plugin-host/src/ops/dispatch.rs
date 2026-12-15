@@ -71,6 +71,7 @@ pub(crate) async fn run(s: OpState, op: Op) -> OpResult {
         Op::TrainerTrain(a) => trainer::post_train(s, a).await,
         Op::TrainerClose => trainer::post_close(s).await,
 
+        Op::CombatAbility(a) => combat::post_ability(s, a).await,
         Op::CombatMemorize(a) => combat::post_memorize(s, a).await,
         Op::CombatScribe(a) => combat::post_scribe(s, a).await,
 
@@ -84,6 +85,9 @@ pub(crate) async fn run(s: OpState, op: Op) -> OpResult {
         Op::InteractDialogue(a) => interact::post_dialogue(s, a).await,
         Op::InteractRead(a) => interact::post_read(s, a).await,
         Op::InteractRez(a) => interact::post_rez(s, a).await,
+        Op::CombatAssist(a) => interact::post_assist(s, a).await,
+        Op::SocialRandom(a) => interact::post_random(s, a).await,
+        Op::ChatEmote(a) => interact::post_emote(s, a).await,
         Op::SocialPresence(a) => interact::post_presence(s, a).await,
 
         Op::ObserveInventory => observe::get_inventory(s).await,
