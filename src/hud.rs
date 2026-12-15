@@ -220,6 +220,36 @@ pub fn draw_loading(ctx: &egui::Context, zone: &str, status: &str, progress: Opt
         });
 }
 
+/// Rise (world units above the head) and opacity of a floating number `age` seconds after it spawned.
+pub fn floating_text_style(age: f32) -> (f32, f32) {
+    let life = eqoxide_core::game_state::FLOATING_TEXT_LIFETIME.as_secs_f32();
+    let t = (age / life).clamp(0.0, 1.0);
+    (3.0 + 6.0 * t, if t < 0.6 { 1.0 } else { 1.0 - (t - 0.6) / 0.4 })
+}
+
+fn draw_floating_text(ctx: &egui::Context, scene: &SceneState, view_proj: [[f32; 4]; 4], screen_w: u32, screen_h: u32) {
+    use eqoxide_core::game_state::FloatingKind;
+    let ppp = ctx.pixels_per_point();
+    let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("combat_text")));
+    for f in &scene.floating_text {
+        let age = f.born.elapsed().as_secs_f32();
+        if age >= eqoxide_core::game_state::FLOATING_TEXT_LIFETIME.as_secs_f32() { continue; }
+        let base = if f.target_id == scene.player_id { Some(scene.player_pos) }
+                   else { scene.billboards.iter().find(|b| b.id == f.target_id).map(|b| b.pos) };
+        let Some(base) = base else { continue };
+        let (rise, alpha) = floating_text_style(age);
+        let Some([sx, sy]) = project_to_screen([base[0], base[1], base[2] + 5.0 + rise], view_proj, screen_w, screen_h) else { continue };
+        let [r, g, b] = match f.kind {
+            FloatingKind::Damage => [255, 90, 70],
+            FloatingKind::Heal => [110, 230, 110],
+            FloatingKind::Miss => [200, 200, 200],
+        };
+        let a = (alpha * 255.0) as u8;
+        painter.text(egui::pos2(sx / ppp, sy / ppp), egui::Align2::CENTER_CENTER, &f.text,
+            egui::FontId::proportional(18.0), egui::Color32::from_rgba_unmultiplied(r, g, b, a));
+    }
+}
+
 pub fn draw_labels(
     ctx: &egui::Context,
     scene: &SceneState,
@@ -228,8 +258,10 @@ pub fn draw_labels(
     screen_h: u32,
     cam_eye: [f32; 3],
     collision: Option<&eqoxide_zone_geometry::collision::Collision>,
+    show_combat_text: bool,
 ) {
     let ppp = ctx.pixels_per_point();
+    if show_combat_text { draw_floating_text(ctx, scene, view_proj, screen_w, screen_h); }
 
     // NPC labels
     for (i, b) in scene.billboards.iter().enumerate() {
@@ -299,6 +331,15 @@ mod tests {
     use crate::scene::SceneState;
 
     // ── #708: loading-screen download-speed line ────────────────────────────────
+
+    #[test]
+    fn floating_text_rises_and_fades_out() {
+        let (r0, a0) = floating_text_style(0.0);
+        let (r1, a1) = floating_text_style(1.5);
+        assert!(r1 > r0);
+        assert_eq!(a0, 1.0);
+        assert!(a1 < 0.5);
+    }
 
     #[test]
     fn format_download_rate_picks_units_and_labels_avg() {
@@ -445,6 +486,7 @@ mod tests {
                 600,
                 [0.0; 3],
                 None,
+                true,
             );
         });
     }

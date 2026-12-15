@@ -2366,7 +2366,7 @@ impl App {
             if loading {
                 hud::draw_loading(ctx, current_zone, load_status, sync_progress);
             } else {
-                hud::draw_labels(ctx, scene, view_proj, screen_w, screen_h, cam_eye, collision);
+                hud::draw_labels(ctx, scene, view_proj, screen_w, screen_h, cam_eye, collision, ui_state.layout().combat_text);
                 ui_state.draw_all(ctx, screen_pts, scene, spells, acts, zone_min, zone_max, zone_map, zone_map_error, current_fps);
                 if show_debug {
                     hud::draw_debug_overlay(ctx, scene.player_pos, scene.player_heading, current_zone, corrections);

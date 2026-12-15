@@ -57,6 +57,9 @@ struct Persisted {
     ui_scale: f32,
     #[serde(default = "default_fades")]
     fades: bool,
+    /// Floating damage/heal numbers over entities (#1241).
+    #[serde(default = "default_fades")]
+    combat_text: bool,
     /// Point-space (design-space) size at last save, for the load-time remap.
     #[serde(default)]
     screen: Option<[f32; 2]>,
@@ -82,6 +85,7 @@ impl Default for Persisted {
             locked: false,
             ui_scale: default_scale(),
             fades: default_fades(),
+            combat_text: default_fades(),
             screen: None,
             os_window: None,
             windows: HashMap::new(),
@@ -95,6 +99,8 @@ pub struct Layout {
     pub ui_scale: f32,
     /// Global mouse-proximity window fading on/off.
     pub fades: bool,
+    /// Floating combat numbers on/off.
+    pub combat_text: bool,
     pub os_window: Option<OsWindowState>,
     windows: HashMap<String, WinState>,
     /// Screen size (points) the stored positions were saved under; consumed by
@@ -151,6 +157,7 @@ impl Layout {
             locked: persisted.locked,
             ui_scale: persisted.ui_scale.clamp(0.5, 2.0),
             fades: persisted.fades,
+            combat_text: persisted.combat_text,
             os_window: persisted.os_window,
             windows: persisted.windows,
             saved_screen: persisted.screen,
@@ -275,6 +282,13 @@ impl Layout {
         }
     }
 
+    pub fn set_combat_text(&mut self, on: bool) {
+        if self.combat_text != on {
+            self.combat_text = on;
+            self.dirty = true;
+        }
+    }
+
     pub fn set_os_window(&mut self, st: OsWindowState) {
         if self.os_window != Some(st) {
             self.os_window = Some(st);
@@ -355,6 +369,7 @@ impl Layout {
             locked: self.locked,
             ui_scale: self.ui_scale,
             fades: self.fades,
+            combat_text: self.combat_text,
             screen: self.saved_screen,
             os_window: self.os_window,
             windows: self.windows.clone(),

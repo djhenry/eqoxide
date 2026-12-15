@@ -93,6 +93,7 @@ pub enum UiCmd {
     SetUiScale(f32),
     SetLocked(bool),
     SetFades(bool),
+    SetCombatText(bool),
     ResetAllWindows,
 }
 
@@ -108,6 +109,7 @@ pub struct UiCtx<'a> {
     pub locked: bool,
     pub ui_scale: f32,
     pub fades: bool,
+    pub combat_text: bool,
     /// (id, title, open, hotkey) for every non-transient window — the Selector list.
     pub window_list: &'a [(&'static str, &'static str, bool, Option<egui::Key>)],
     // Map data.
@@ -285,6 +287,7 @@ impl UiState {
                 locked: self.sys.layout.locked,
                 ui_scale: self.sys.layout.ui_scale,
                 fades: self.sys.layout.fades,
+                combat_text: self.sys.layout.combat_text,
                 window_list: &window_list,
                 zone_min,
                 zone_max,
@@ -337,6 +340,7 @@ impl UiState {
                 UiCmd::SetUiScale(s) => self.sys.layout.set_ui_scale(s),
                 UiCmd::SetLocked(l) => self.sys.layout.set_locked(l),
                 UiCmd::SetFades(f) => self.sys.layout.set_fades(f),
+                UiCmd::SetCombatText(c) => self.sys.layout.set_combat_text(c),
                 UiCmd::ResetAllWindows => self.sys.layout.reset_all(),
             }
         }
@@ -783,6 +787,7 @@ mod tests {
                         locked: false,
                         ui_scale: 1.0,
                         fades: false,
+                        combat_text: true,
                         window_list: &window_list,
                         zone_min: [0.0, 0.0],
                         zone_max: [100.0, 100.0],
