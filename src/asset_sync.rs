@@ -1458,7 +1458,7 @@ mod compatibility_transport_tests {
         assert!(error.contains("asset_reader_incompatible") && error.contains("future-material") && error.contains("reader_version"));
         let request = handle.join().unwrap();
         assert!(request.contains("x-eqoxide-asset-readers: 1\r\n"));
-        assert!(request.contains("x-eqoxide-asset-capabilities: legacy-assets-v1\r\n"));
+        assert!(request.contains("x-eqoxide-asset-capabilities: legacy-assets-v1,audio-ogg-v1\r\n"));
         assert!(request.contains(&format!("if-none-match: \"{}\"\r\n", "a".repeat(64))));
     }
 

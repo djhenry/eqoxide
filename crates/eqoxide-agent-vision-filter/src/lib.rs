@@ -70,6 +70,7 @@ mod tests {
 
     fn entity_at(spawn_id: u32, pos: [f32; 3]) -> Entity {
         Entity {
+            walkspeed: 0.0,
             spawn_id,
             name: format!("entity{spawn_id}"),
             level: 1,
@@ -80,7 +81,7 @@ mod tests {
             hp_pct: 100.0,
             cur_hp: 100,
             max_hp: 100,
-            race: "Rat".into(),
+            race: "Rat".into(), race_id: 0,
             heading: 0.0,
             dead: false,
             equipment: [0; 9],

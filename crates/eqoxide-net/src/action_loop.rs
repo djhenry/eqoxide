@@ -5934,8 +5934,9 @@ mod tests {
         for (id, name, x) in [(238u32, "a_decaying_skeleton005", 10.0f32),
                               (275u32, "a_decaying_skeleton014", 30.0f32)] {
             gs.upsert_entity(eqoxide_core::game_state::Entity {
+                walkspeed: 0.0,
                 spawn_id: id, name: name.into(), level: 4, is_npc: true,
-                x, y: 0.0, z: 0.0, hp_pct: 100.0, cur_hp: 60, max_hp: 60, race: "SKE".into(),
+                x, y: 0.0, z: 0.0, hp_pct: 100.0, cur_hp: 60, max_hp: 60, race: "SKE".into(), race_id: 0,
                 heading: 0.0, dead: false, equipment: [0; 9], equipment_tint: [[0; 3]; 9],
                 gender: 0, helm: 0, showhelm: 0, face: 0, hairstyle: 0, haircolor: 0,
                 pose: eqoxide_core::game_state::Pose::Standing, gait: None, is_boat: false,
@@ -6025,8 +6026,9 @@ mod tests {
             GroupMember { name: "Sariel".into(), level: 8, ..Default::default() },
         ];
         gs.upsert_entity(Entity {
+            walkspeed: 0.0,
             spawn_id: 99, name: "Sariel".into(), level: 8, is_npc: false,
-            x: 0.0, y: 0.0, z: 0.0, hp_pct: 42.0, cur_hp: 42, max_hp: 100, race: "HUM".into(),
+            x: 0.0, y: 0.0, z: 0.0, hp_pct: 42.0, cur_hp: 42, max_hp: 100, race: "HUM".into(), race_id: 0,
             heading: 0.0, dead: false, equipment: [0; 9], equipment_tint: [[0; 3]; 9],
             gender: 0, helm: 0, showhelm: 0, face: 0, hairstyle: 0, haircolor: 0, pose: eqoxide_core::game_state::Pose::Standing, gait: None, is_boat: false, flymode: 0, npc_tint_index: 0,
         });

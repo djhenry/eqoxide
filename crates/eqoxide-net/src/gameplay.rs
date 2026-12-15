@@ -465,6 +465,10 @@ pub async fn run_gameplay_phase(
                         s.send_app_packet(OP_TRANSLOCATE, &build_translocate_ack(&packet.payload));
                         gs.log_msg("zone", &format!("Accepting translocate to zone {zone_id}"));
                         tracing::info!("EQ: OP_Translocate → auto-accepting (zone_id={zone_id}, spell_id={spell_id})");
+                    } else {
+                        // The completed translocate: the move follows, and the native client plays this
+                        // at the player's feet.
+                        gs.push_sound(eqoxide_core::sound_cue::number::TELEPORT, None);
                     }
                 }
                 OP_ZONE_CHANGE if packet.payload.len() >= 96 => {

@@ -134,6 +134,10 @@ pub struct Entity {
     pub cur_hp: i32,
     pub max_hp: i32,
     pub race: String,
+    /// The server's race id; `race` above is only the renderer's model code.
+    pub race_id: u32,
+    /// The server's walking speed for this spawn; moving faster than it is running.
+    pub walkspeed: f32,
     pub heading: f32,
     pub dead: bool,
     pub equipment: [u32; 9],
@@ -1182,6 +1186,8 @@ pub struct GameState {
     pub player_class: String,
     /// 0 = male, 1 = female (selects the gender model variant).
     pub player_gender: u8,
+    /// The server's race id for the player; `player_race` is only the renderer's model code.
+    pub player_race_id: u32,
     /// Player face variant (0-indexed from PlayerProfile `face`, offset 00898).
     pub player_face: u8,
     /// Player hair style (from PlayerProfile `hairstyle`, offset 00896). 0 = bald.
@@ -1343,6 +1349,10 @@ pub struct GameState {
     // Inter-agent chat events (tells/ooc/shout/group/gmsay) for the GET /events feed.
     pub chat_events:  VecDeque<ChatLogEvent>,
     pub next_chat_id: u64,
+
+    // Sound cues for the audio system (combat, spells); bounded, newest last. See `sound_cue`.
+    pub sound_cues: VecDeque<crate::sound_cue::SoundCue>,
+    pub next_sound_seq: u64,
 
     // UCS (chat server) connection params from OP_SetChatServer; Some once received at zone-in.
     // `UcsInfo` is a core-local POD (moved down in #544 Step 2b); the wire parser lives in
@@ -1782,6 +1792,39 @@ impl GameState {
         });
     }
 
+    /// Raise a sound for the audio system: `number` is a `soundassets.txt` entry, `at` where it
+    /// sounds in server coordinates (`None` = on the listener). Costs nothing when no one listens.
+    pub fn push_sound(&mut self, number: u32, at: Option<[f32; 3]>) {
+        self.push_cue(crate::sound_cue::CueSound::Number(number), at);
+    }
+
+    /// Raise what a creature of `race` does (swings, is struck, dies). Whether it has such a sound
+    /// is for the audio side to say.
+    pub fn push_creature_sound(&mut self, race: u32, female: bool, kind: crate::creature_sound::CreatureSound, at: Option<[f32; 3]>) {
+        self.push_cue(crate::sound_cue::CueSound::Creature { race, female, kind }, at);
+    }
+
+    /// Raise a spell's cast or landing sound.
+    pub fn push_spell_sound(&mut self, id: u32, land: bool, at: Option<[f32; 3]>) {
+        self.push_cue(crate::sound_cue::CueSound::Spell { id, land }, at);
+    }
+
+    fn push_cue(&mut self, sound: crate::sound_cue::CueSound, at: Option<[f32; 3]>) {
+        self.next_sound_seq += 1;
+        if self.sound_cues.len() >= crate::sound_cue::MAX_CUES {
+            self.sound_cues.pop_front();
+        }
+        self.sound_cues.push_back(crate::sound_cue::SoundCue { seq: self.next_sound_seq, sound, at });
+    }
+
+    /// Where a spawn is, or `None` if it is not known; for positioning a cue.
+    pub fn spawn_pos(&self, id: u32) -> Option<[f32; 3]> {
+        if id == self.player_id {
+            return Some([self.player_x, self.player_y, self.player_z]);
+        }
+        self.world.entities.get(&id).map(|e| [e.x, e.y, e.z])
+    }
+
     /// Record a server echo for `ActionLoop::tick` to settle against held requests (#347). Bounded
     /// because the login phase applies packets without a tick draining this.
     pub fn push_ack(&mut self, ack: ServerAck) {
@@ -2106,8 +2149,18 @@ impl GameState {
 
     /// Apply a server door-state change. Unknown door ids are ignored.
     pub fn set_door_open(&mut self, door_id: u8, open: bool) {
+        let mut sound = None;
         if let Some(d) = self.world.doors.get_mut(&door_id) {
+            if d.is_open != open {
+                // `is_open` is true-for-moved only for lifts; for a door, "open" is the XOR with
+                // `invert_state`, which is what the player sees.
+                let visibly_open = open != d.invert_state;
+                sound = crate::sound_cue::door_number(d.opentype, visibly_open).map(|n| (n, [d.x, d.y, d.z]));
+            }
             d.is_open = open;
+        }
+        if let Some((n, at)) = sound {
+            self.push_sound(n, Some(at));
         }
         self.plan_lift_revert(door_id, std::time::Instant::now());
     }
@@ -2358,6 +2411,7 @@ pub fn clean_entity_name(raw: &str) -> String {
 #[cfg(any(test, feature = "test-fixtures"))]
 pub fn make_entity(id: u32, name: &str, x: f32, y: f32, z: f32, is_npc: bool) -> Entity {
     Entity {
+        walkspeed: 0.0,
         spawn_id: id,
         name: name.to_string(),
         level: 1,
@@ -2369,6 +2423,7 @@ pub fn make_entity(id: u32, name: &str, x: f32, y: f32, z: f32, is_npc: bool) ->
         cur_hp: 100,
         max_hp: 100,
         race: String::new(),
+        race_id: 0,
         heading: 0.0,
         dead: false,
         equipment: [0; 9], equipment_tint: [[0; 3]; 9], gender: 0, helm: 0, showhelm: 0,
@@ -4050,7 +4105,7 @@ pub(crate) mod tests {
             server_acks: _,
             // Identity + character sheet: the same character, in a different zone.
             player_id: _, player_name: _, player_level: _, player_race: _, player_class: _,
-            player_gender: _, player_face: _, player_hairstyle: _, player_haircolor: _,
+            player_gender: _, player_race_id: _, player_face: _, player_hairstyle: _, player_haircolor: _,
             player_guild_id: _, player_guild_rank: _, stats: _, player_skills: _,
             player_equipment: _, player_equipment_tint: _, mem_spells: _,
             // Position/posture: `player_x/y/z` deliberately keep the last-known numbers (there is
@@ -4082,7 +4137,7 @@ pub(crate) mod tests {
             inventory: _, inventory_received: _, trade_ack_ready: _,
             tasks: _, completed_task_history: _,
             // Logs, feeds and session plumbing.
-            messages: _, chat_events: _, next_chat_id: _, last_book_text: _, ucs: _,
+            messages: _, chat_events: _, next_chat_id: _, sound_cues: _, next_sound_seq: _, last_book_text: _, ucs: _,
             strategy: _, server_corrections: _,
         } = GameState::new();
     }
