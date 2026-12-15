@@ -1390,6 +1390,7 @@ impl ActionLoop {
         self.drain_rez(stream, gs);
         self.drain_ability(stream, gs);
         self.drain_social_cmds(stream, gs);
+        self.drain_presence(stream, gs);
         self.drain_guild(stream, gs);
         self.drain_cast(stream, gs);
         self.drain_mem_spell(stream, gs);
@@ -1989,6 +1990,27 @@ impl ActionLoop {
                 gs.push_event("combat", "assist_target", &name, true, &format!("Assisting: now targeting {name} (spawn {id})"));
             }
         }
+    }
+
+    /// `/afk`, `/anon`, `/roleplay` (#1232): OP_SpawnAppearance types 24 (AFK 0/1) and 21 (anonymous
+    /// 0/1/2). The server does not echo either to the sender, so the flags are recorded at send time.
+    /// Roleplay is refused while anon is on (re-checked here: it can change after op validation).
+    fn drain_presence(&mut self, stream: &mut EqStream, gs: &mut GameState) {
+        let Some((afk, anon)) = self.command.take_presence() else { return };
+        if anon == Some(2) && gs.anon_mode == 1 {
+            self.command.refuse_drained(Action::SocialPresence, "anon_on");
+            return;
+        }
+        let me = gs.player_id as u16;
+        if let Some(afk) = afk {
+            stream.send_app_packet(OP_SPAWN_APPEARANCE, &build_spawn_appearance_packet(me, 24, u32::from(afk)));
+            gs.afk = afk;
+        }
+        if let Some(mode) = anon {
+            stream.send_app_packet(OP_SPAWN_APPEARANCE, &build_spawn_appearance_packet(me, 21, u32::from(mode)));
+            gs.anon_mode = mode;
+        }
+        tracing::info!("EQ: presence afk={afk:?} anon={anon:?}");
     }
 
     fn drain_read_book(&mut self, stream: &mut EqStream, gs: &mut GameState) {
@@ -4717,6 +4739,36 @@ mod tests {
         assert_eq!(gs.chat_events.back().unwrap().kind, "assist_target");
         let ops: Vec<u16> = stream.sent_app_packets().iter().map(|p| p.0).collect();
         assert!(ops.contains(&OP_TARGET_MOUSE));
+    }
+
+    /// `/afk` and anonymity each send one OP_SpawnAppearance with the right type/parameter, and
+    /// roleplay is refused (nothing sent) while anon is on (#1232).
+    #[tokio::test]
+    async fn drain_presence_sends_appearance_and_refuses_roleplay_over_anon_1232() {
+        let mut nav = new_loop();
+        let mut gs = GameState::new();
+        gs.player_id = 7;
+        let (mut stream, _rx) = crate::transport::test_stream(0, 0).await;
+        nav.command.request_presence(Some(true), Some(1));
+        nav.drain_presence(&mut stream, &mut gs);
+        let sent = stream.sent_app_packets();
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[0], (OP_SPAWN_APPEARANCE, vec![7, 0, 24, 0, 1, 0, 0, 0]));
+        assert_eq!(sent[1], (OP_SPAWN_APPEARANCE, vec![7, 0, 21, 0, 1, 0, 0, 0]));
+        assert!(gs.afk && gs.anon_mode == 1);
+
+        nav.command.request_presence(None, Some(2));
+        nav.drain_presence(&mut stream, &mut gs);
+        assert_eq!(stream.sent_app_packets().len(), 2, "roleplay over anon sends nothing");
+        assert_eq!(gs.anon_mode, 1);
+
+        nav.command.request_presence(Some(false), Some(0));
+        nav.drain_presence(&mut stream, &mut gs);
+        nav.command.request_presence(None, Some(2));
+        nav.drain_presence(&mut stream, &mut gs);
+        let sent = stream.sent_app_packets();
+        assert_eq!(sent[sent.len() - 1], (OP_SPAWN_APPEARANCE, vec![7, 0, 21, 0, 2, 0, 0, 0]));
+        assert!(!gs.afk && gs.anon_mode == 2);
     }
 
     /// A command can become invalid after op validation. Its own request must receive

@@ -73,6 +73,8 @@ pub enum Op {
     ChatEmote(ChatEmote),
     #[serde(rename = "combat.assist")]
     CombatAssist(CombatAssist),
+    #[serde(rename = "social.presence")]
+    SocialPresence(SocialPresence),
 
     #[serde(rename = "trainer.open")]
     TrainerOpen(TrainerOpen),
@@ -349,6 +351,16 @@ pub struct ChatEmote {
 pub struct CombatAssist {
     /// Spawn to assist; omit to assist the spawn you currently target.
     pub target: Option<u32>,
+    }
+
+/// `social.presence`: set `/afk` and/or anonymity. At least one field is required.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SocialPresence {
+    /// `true` marks you away from keyboard, `false` clears it.
+    pub afk: Option<bool>,
+    /// `"off"`, `"anon"` or `"roleplay"`. Roleplay needs anonymity off first.
+    pub anon: Option<String>,
 }
 
 /// `observe.messages`: read the message log.
@@ -443,6 +455,7 @@ impl Op {
                 | Op::InteractGive(_) | Op::InteractClickDoor(_) | Op::InteractRun | Op::InteractWalk
                 | Op::InteractDialogue(_) | Op::InteractRead(_) | Op::InteractRez(_)
                 | Op::SocialRandom(_) | Op::ChatEmote(_) | Op::CombatAssist(_)
+                | Op::SocialPresence(_)
         )
     }
 
