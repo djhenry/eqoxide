@@ -125,6 +125,11 @@ impl CommandState {
         self.enqueue(&self.interact.presence, (afk, anon), false, Action::SocialPresence)
     }
 
+    /// Combine the items inside the carried container at general slot `slot` (tradeskill.combine). (#1228)
+    pub fn request_combine(&self, slot: u32) -> bool {
+        self.enqueue(&self.interact.combine, slot, false, Action::TradeskillCombine)
+    }
+
     // ── take_* : the MODEL (`ActionLoop`'s drains) drains these once per tick ─────────────────────
 
     pub fn take_assist(&self) -> Option<u32> {
@@ -195,6 +200,11 @@ impl CommandState {
     /// Drain a pending read-book request (inventory wire slot).
     pub fn take_read_book(&self) -> Option<i32> {
         self.dequeue(&self.interact.read_book)
+    }
+
+    /// Drain a pending combine request (the container's general slot).
+    pub fn take_combine(&self) -> Option<u32> {
+        self.dequeue(&self.interact.combine)
     }
 
     /// Drain a pending resurrection answer (`true` = accept).

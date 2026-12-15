@@ -1391,6 +1391,7 @@ impl ActionLoop {
         self.drain_ability(stream, gs);
         self.drain_social_cmds(stream, gs);
         self.drain_presence(stream, gs);
+        self.drain_combine(stream, gs);
         self.drain_guild(stream, gs);
         self.drain_cast(stream, gs);
         self.drain_mem_spell(stream, gs);
@@ -2011,6 +2012,18 @@ impl ActionLoop {
             gs.anon_mode = mode;
         }
         tracing::info!("EQ: presence afk={afk:?} anon={anon:?}");
+    }
+
+    /// `tradeskill.combine` (#1228): OP_TradeSkillCombine for a carried container. Re-checks that the
+    /// container still holds an item (it can be moved between op validation and the drain).
+    fn drain_combine(&mut self, stream: &mut EqStream, gs: &mut GameState) {
+        let Some(slot) = self.command.take_combine() else { return };
+        if !gs.inventory.iter().any(|i| i.slot == slot as i32) {
+            self.command.refuse_drained(Action::TradeskillCombine, "no_container");
+            return;
+        }
+        stream.send_app_packet(OP_TRADESKILL_COMBINE, &build_combine(slot));
+        tracing::info!("EQ: tradeskill combine container slot={slot}");
     }
 
     fn drain_read_book(&mut self, stream: &mut EqStream, gs: &mut GameState) {
@@ -4635,6 +4648,25 @@ mod tests {
 
     /// `interact.rez` sends exactly the held 236-byte struct back with only `action` changed, and
     /// consumes the offer; with no offer the drain refuses and sends nothing (#1236).
+    /// The combine packet names the carried container; a vanished container sends nothing (#1228).
+    #[tokio::test]
+    async fn drain_combine_sends_for_a_present_container_only_1228() {
+        let mut nav = new_loop();
+        let mut gs = GameState::new();
+        let (mut stream, _rx) = crate::transport::test_stream(0, 0).await;
+        nav.command.request_combine(24);
+        nav.drain_combine(&mut stream, &mut gs);
+        assert!(stream.sent_app_packets().is_empty(), "no item in slot 24");
+        gs.inventory.push(eqoxide_core::game_state::InvItem { slot: 24, item_id: 17005, ..Default::default() });
+        nav.command.request_combine(24);
+        nav.drain_combine(&mut stream, &mut gs);
+        let sent = stream.sent_app_packets();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].0, OP_TRADESKILL_COMBINE);
+        assert_eq!(sent[0].1.len(), 24);
+        assert_eq!(&sent[0].1[4..6], &24i16.to_le_bytes());
+    }
+
     #[tokio::test]
     async fn drain_rez_answers_the_held_offer_and_refuses_without_one_1236() {
         for accept in [true, false] {
