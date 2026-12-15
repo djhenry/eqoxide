@@ -125,6 +125,16 @@ impl CommandState {
         self.enqueue(&self.interact.emote, text, false, Action::ChatEmote)
     }
 
+    /// Set `/afk` and/or `/anon`/`/roleplay` (social.presence): `anon` is 0 off, 1 anon, 2 roleplay. (#1232)
+    pub fn request_presence(&self, afk: Option<bool>, anon: Option<u8>) -> bool {
+        self.enqueue(&self.interact.presence, (afk, anon), false, Action::SocialPresence)
+    }
+
+    /// Combine the items inside the carried container at general slot `slot` (tradeskill.combine). (#1228)
+    pub fn request_combine(&self, slot: u32) -> bool {
+        self.enqueue(&self.interact.combine, slot, false, Action::TradeskillCombine)
+    }
+
     // ── take_* : the MODEL (`ActionLoop`'s drains) drains these once per tick ─────────────────────
 
     pub fn take_assist(&self) -> Option<u32> {
@@ -137,6 +147,10 @@ impl CommandState {
 
     pub fn take_emote(&self) -> Option<String> {
         self.dequeue(&self.interact.emote)
+    }
+
+    pub fn take_presence(&self) -> Option<(Option<bool>, Option<u8>)> {
+        self.dequeue(&self.interact.presence)
     }
 
     /// Drain a pending hail request as `(display_name, spawn_id)`.
@@ -196,6 +210,11 @@ impl CommandState {
     /// Drain a pending spellbook edit.
     pub fn take_spellbook(&self) -> Option<eqoxide_ipc::SpellbookCmd> {
         self.dequeue(&self.interact.spellbook)
+    }
+
+    /// Drain a pending combine request (the container's general slot).
+    pub fn take_combine(&self) -> Option<u32> {
+        self.dequeue(&self.interact.combine)
     }
 
     /// Drain a pending resurrection answer (`true` = accept).
