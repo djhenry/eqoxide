@@ -71,6 +71,7 @@ pub(crate) async fn run(s: OpState, op: Op) -> OpResult {
         Op::TrainerTrain(a) => trainer::post_train(s, a).await,
         Op::TrainerClose => trainer::post_close(s).await,
 
+        Op::CombatAbility(a) => combat::post_ability(s, a).await,
         Op::CombatMemorize(a) => combat::post_memorize(s, a).await,
         Op::CombatScribe(a) => combat::post_scribe(s, a).await,
 

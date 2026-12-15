@@ -221,6 +221,7 @@ fn main() {
         consider:  Arc::new(Mutex::new(None)),
         target:    Arc::new(Mutex::new(None)),
         pet_cmd:   Arc::new(Mutex::new(None)),
+        ability:   Arc::new(Mutex::new(None)),
     };
     let social = ipc::SocialSlots {
         who_req:      Arc::new(Mutex::new(None)),

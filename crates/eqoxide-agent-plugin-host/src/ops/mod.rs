@@ -99,6 +99,7 @@ pub(crate) struct PlayerState {
     pub book_text:          Option<String>,
     /// The resurrection offer awaiting `interact.rez`, if any (#1236).
     pub rez_offer:          Option<eqoxide_core::game_state::RezOffer>,
+    /// The currently targeted spawn id, for `combat.ability`'s default target (#1227).
     /// The spawn we currently target, if any (`combat.assist` defaults to it, #1233).
     pub target_id:          Option<u32>,
 }

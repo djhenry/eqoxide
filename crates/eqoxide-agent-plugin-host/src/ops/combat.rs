@@ -1,7 +1,7 @@
 //! `combat.*` — targeting, auto-attack, consider, and spell scribe/memorize/cast.
 
-use crate::ops::wire::{invalid, not_found, ok_text, OpResult};
-use eqoxide_agent_protocol::op::{CombatMemorize, CombatScribe};
+use crate::ops::wire::{conflict, invalid, not_found, ok_text, OpResult};
+use eqoxide_agent_protocol::op::{CombatAbility, CombatMemorize, CombatScribe};
 use super::*;
 use crate::ops::refusal::Refusal;
 
@@ -17,6 +17,34 @@ use crate::ops::refusal::Refusal;
 // `interact.rs` (round-1 review, N1).
 const BUSY_MEM_SPELL: &str = "a memorize/scribe request is already queued and undrained — retry in a moment (it was NOT queued)";
 
+
+const BUSY_ABILITY: &str = "an ability request is already queued and undrained — retry in a moment (it was NOT queued)";
+
+/// `combat.ability` {"ability":"<name>","target":N?} — trigger a skill ability (#1227).
+///
+/// Refused locally, before anything is queued, when the ability name is unknown (400), the player
+/// has no skill in it (409), or it needs a target and none was given or targeted (400). Cooldowns
+/// and endurance are the server's to judge: the reply says "queued", and the outcome — success,
+/// failure, "Ability recovery time not yet met." — arrives as a `combat` event / in the message log.
+pub(super) async fn post_ability(s: OpState, b: CombatAbility) -> OpResult {
+    require_live_session(&s)?;
+    let Some(ability) = eqoxide_core::skills::Ability::from_name(&b.ability) else {
+        let names: Vec<&str> = eqoxide_core::skills::Ability::ALL.iter().map(|a| a.name()).collect();
+        return invalid(format!("unknown ability '{}' — one of: {}", b.ability, names.join(", ")));
+    };
+    let player = s.player();
+    let skill = player.skills.get(ability.skill_id() as usize).copied().unwrap_or(0);
+    if skill == 0 {
+        let skill_name = eqoxide_core::skills::skill_name(ability.skill_id()).unwrap_or("?");
+        return conflict(format!("you have no {skill_name} skill, so {} would be ignored by the server", ability.name()));
+    }
+    let target = b.target.or(player.target_id).filter(|&t| t != 0).unwrap_or(0);
+    if ability.needs_target() && target == 0 {
+        return invalid(format!("{} needs a target: pass \"target\" or target a spawn first", ability.name()));
+    }
+    if let Some(busy) = s.command.request_ability(ability, target).refused(BUSY_ABILITY) { return Err(busy); }
+    ok_text(format!("{} requested — outcome unconfirmed; watch events.read category combat", ability.name()))
+}
 
 /// `combat.memorize` {"spell_id":N,"gem":0-8} — memorize a known (scribed) spell into a gem.
 /// Sends OP_MemorizeSpell with scribing=1.
@@ -90,6 +118,66 @@ mod tests {
         let resp = call_wire(&state, "combat.scribe", Some(serde_json::json!({"spell_id": 202, "from": 23}))).await;
         assert_eq!(resp.status, CallStatus::Ok);
         assert_eq!(command.take_mem_spell(), Some((0, 202, 0, Some(23))));
+    }
+
+    // ── #1227: combat.ability ──────────────────────────────────────────────────────────────────
+
+    use eqoxide_core::skills::Ability;
+
+    /// Seed the player's skill table with `value` at `skill_id`.
+    fn seed_skill(state: &crate::ops::OpState, skill_id: usize, value: u32) {
+        crate::ops::testkit::set_gs(state, |gs| {
+            gs.player_skills = vec![0; 100];
+            gs.player_skills[skill_id] = value;
+        });
+    }
+
+    #[tokio::test]
+    async fn ability_unknown_name_is_400_and_lists_the_valid_ones() {
+        let state = empty_state();
+        let command = state.command.clone();
+        let resp = call_wire(&state, "combat.ability", Some(serde_json::json!({"ability": "kick"}))).await;
+        assert_eq!(resp.status, CallStatus::Invalid);
+        assert!(resp.body.to_string().contains("feign_death"), "{}", resp.body);
+        assert_eq!(command.take_ability(), None);
+    }
+
+    #[tokio::test]
+    async fn ability_without_the_skill_is_409_and_queues_nothing() {
+        let state = empty_state();
+        let command = state.command.clone();
+        let resp = call_wire(&state, "combat.ability", Some(serde_json::json!({"ability": "sneak"}))).await;
+        assert_eq!(resp.status, CallStatus::Conflict);
+        assert_eq!(command.take_ability(), None, "an ability the server would ignore must not be sent");
+    }
+
+    #[tokio::test]
+    async fn ability_with_the_skill_is_queued() {
+        let state = empty_state();
+        seed_skill(&state, Ability::Sneak.skill_id() as usize, 50);
+        let command = state.command.clone();
+        let resp = call_wire(&state, "combat.ability", Some(serde_json::json!({"ability": "sneak"}))).await;
+        assert_eq!(resp.status, CallStatus::Ok);
+        assert_eq!(command.take_ability(), Some((Ability::Sneak, 0)));
+    }
+
+    #[tokio::test]
+    async fn targeted_ability_without_a_target_is_400_and_uses_the_current_target_otherwise() {
+        let state = empty_state();
+        seed_skill(&state, Ability::Taunt.skill_id() as usize, 100);
+        let command = state.command.clone();
+        let resp = call_wire(&state, "combat.ability", Some(serde_json::json!({"ability": "taunt"}))).await;
+        assert_eq!(resp.status, CallStatus::Invalid);
+        assert_eq!(command.take_ability(), None);
+
+        crate::ops::testkit::set_gs(&state, |gs| gs.target_id = Some(77));
+        let resp = call_wire(&state, "combat.ability", Some(serde_json::json!({"ability": "taunt"}))).await;
+        assert_eq!(resp.status, CallStatus::Ok);
+        assert_eq!(command.take_ability(), Some((Ability::Taunt, 77)));
+
+        let resp = call_wire(&state, "combat.ability", Some(serde_json::json!({"ability": "taunt", "target": 5}))).await;
+        assert_eq!(resp.status, CallStatus::Ok);
+        assert_eq!(command.take_ability(), Some((Ability::Taunt, 5)), "an explicit target wins");
     }
 
     // ── #348: /combat/target must not adopt a spawn id the zone doesn't have ────────────────────

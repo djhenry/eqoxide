@@ -1340,6 +1340,9 @@ pub type SellReq = Arc<Mutex<Option<(u32, u32, u32)>>>;
 /// or a Pet-window button. The net thread drains it and sends OP_PetCommands (attack uses the
 /// current target as PetCommand_Struct.target; other commands send target 0).
 pub type PetCmdReq = Arc<Mutex<Option<u8>>>;
+/// `combat.ability` request slot (#1227): the ability and the spawn it acts on (0 = none/self). The
+/// net thread drains it and sends the ability's opcode (`protocol::build_ability`).
+pub type AbilityReq = Arc<Mutex<Option<(eqoxide_core::skills::Ability, u32)>>>;
 
 /// Open/close a merchant window. `Open(merchant_id)` from POST /v1/merchant/open; `Close` from
 /// POST /v1/merchant/close. The net thread sends OP_ShopRequest (command 1/0).
@@ -1671,6 +1674,7 @@ pub struct CombatSlots {
     pub consider: ConsiderReq,
     pub target:   TargetReq,
     pub pet_cmd:  PetCmdReq,
+    pub ability:  AbilityReq,
 }
 
 /// `/v1/merchant/*`: open/close a vendor window, list wares, buy, sell.
