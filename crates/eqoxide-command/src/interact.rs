@@ -105,6 +105,12 @@ impl CommandState {
         self.enqueue(&self.interact.rez_answer, accept, false, Action::InteractRez)
     }
 
+    /// Queue one consent or duel command. One slot serves all of them, so a second before the
+    /// drain is refused rather than replacing the first. (#1234)
+    pub fn request_consent_duel(&self, cmd: eqoxide_ipc::ConsentDuelCmd) -> bool {
+        self.enqueue(&self.interact.consent_duel, cmd, false, Action::ConsentDuel)
+    }
+
     // ── take_* : the MODEL (`ActionLoop`'s drains) drains these once per tick ─────────────────────
 
     /// Drain a pending hail request as `(display_name, spawn_id)`.
@@ -159,6 +165,11 @@ impl CommandState {
     /// Drain a pending read-book request (inventory wire slot).
     pub fn take_read_book(&self) -> Option<i32> {
         self.dequeue(&self.interact.read_book)
+    }
+
+    /// Drain a pending consent or duel command.
+    pub fn take_consent_duel(&self) -> Option<eqoxide_ipc::ConsentDuelCmd> {
+        self.dequeue(&self.interact.consent_duel)
     }
 
     /// Drain a pending resurrection answer (`true` = accept).

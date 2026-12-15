@@ -227,6 +227,8 @@ groups are calls.
 
 | Group | Verbs | Calls (full list and bodies in [agent-ops.md](agent-ops.md)) |
 |---|---|---|
+| consent | `Consent::*` | `consent.grant`, `consent.deny` |
+| duel | `Duel::*` | `duel.status`, `duel.request`, `duel.accept`, `duel.decline` |
 | combat | `Combat::*` | `combat.ability`, `combat.memorize`, `combat.scribe` |
 | interact | `Interact::Sit/Stand` | `interact.` `hail`, `say`, `loot`, `give`, `click_door`, `read`, `dialogue`, `run`, `walk`, `rez` |
 | lifecycle | `Lifecycle::Respawn/Camp/Exit` | none |

@@ -26,6 +26,7 @@ mod gm;
 mod chat;
 mod world;
 mod rez;
+mod duel;
 mod ability;
 
 pub use combat::*;
@@ -40,6 +41,7 @@ pub use gm::*;
 pub use chat::*;
 pub use world::*;
 pub use rez::*;
+pub use duel::*;
 pub use ability::*;
 
 // ── Transport-layer opcodes ────────────────────────────────────────────────

@@ -1388,6 +1388,7 @@ impl ActionLoop {
         self.drain_pet(stream, gs);
         self.drain_read_book(stream, gs);
         self.drain_rez(stream, gs);
+        self.drain_consent_duel(stream, gs);
         self.drain_ability(stream, gs);
         self.drain_guild(stream, gs);
         self.drain_cast(stream, gs);
@@ -1953,6 +1954,39 @@ impl ActionLoop {
         stream.send_app_packet(opcode, &payload);
         gs.push_event("combat", "ability_sent", ability.name(), true, &format!("You use {}", ability.name()));
         tracing::info!("EQ: ability {} target={target}", ability.name());
+    }
+
+    /// `consent.*` / `duel.*` (#1234). Each command is re-checked against live state and refused
+    /// locally rather than sending something the server would drop or choke on: the server does not
+    /// null-check a duel target, so a challenge only goes out for a spawn we know is another player.
+    fn drain_consent_duel(&mut self, stream: &mut EqStream, gs: &mut GameState) {
+        use eqoxide_ipc::ConsentDuelCmd as C;
+        let Some(cmd) = self.command.take_consent_duel() else { return };
+        let me = gs.player_id;
+        let refuse = |this: &mut Self, why: &str| this.command.refuse_drained(Action::ConsentDuel, why);
+        match &cmd {
+            C::Consent(n) | C::ConsentDeny(n) => {
+                if n.eq_ignore_ascii_case(&gs.player_name) { return refuse(self, "self"); }
+                let op = if matches!(cmd, C::Consent(_)) { OP_CONSENT } else { OP_CONSENT_DENY };
+                stream.send_app_packet(op, &build_consent(n));
+            }
+            C::DuelRequest(id) => {
+                let is_player = gs.world.entities.get(id).is_some_and(|e| !e.is_npc);
+                if *id == 0 || *id == me || !is_player { return refuse(self, "not_a_player"); }
+                if gs.duel_opponent.is_some() { return refuse(self, "already_dueling"); }
+                stream.send_app_packet(OP_REQUEST_DUEL, &build_duel_pair(*id, me));
+                gs.duel_outgoing = Some(*id);
+            }
+            C::DuelAccept | C::DuelDecline => {
+                let Some(challenger) = gs.duel_challenger.take() else { return refuse(self, "no_duel_request") };
+                if matches!(cmd, C::DuelAccept) {
+                    stream.send_app_packet(OP_DUEL_ACCEPT, &build_duel_pair(challenger, me));
+                } else {
+                    stream.send_app_packet(OP_DUEL_DECLINE, &build_duel_decline(me, challenger));
+                }
+            }
+        }
+        tracing::info!("EQ: consent/duel command {cmd:?}");
     }
 
     fn drain_read_book(&mut self, stream: &mut EqStream, gs: &mut GameState) {
@@ -4636,6 +4670,46 @@ mod tests {
         nav.command.request_ability(Ability::Hide, 0);
         nav.drain_ability(&mut stream, &mut gs);
         assert_eq!(stream.sent_app_packets().len(), 2, "no skill, nothing on the wire");
+    }
+
+    /// Consent and duel commands put the expected packets on the wire and refuse the rest (#1234).
+    #[tokio::test]
+    async fn drain_consent_duel_sends_valid_commands_only_1234() {
+        use eqoxide_ipc::ConsentDuelCmd as C;
+        let mut nav = new_loop();
+        let mut gs = GameState::new();
+        gs.player_id = 5;
+        gs.player_name = "Me".into();
+        gs.world.entities.insert(9, eqoxide_core::game_state::make_entity(9, "Ann", 0.0, 0.0, 0.0, false));
+        gs.world.entities.insert(10, eqoxide_core::game_state::make_entity(10, "Orc", 0.0, 0.0, 0.0, true));
+        let (mut stream, _rx) = crate::transport::test_stream(0, 0).await;
+
+        for cmd in [C::Consent("me".into()), C::DuelRequest(10), C::DuelRequest(5), C::DuelAccept, C::DuelDecline] {
+            nav.command.request_consent_duel(cmd);
+            nav.drain_consent_duel(&mut stream, &mut gs);
+        }
+        assert!(stream.sent_app_packets().is_empty(), "every one of those is refused locally");
+
+        nav.command.request_consent_duel(C::Consent("Ann".into()));
+        nav.drain_consent_duel(&mut stream, &mut gs);
+        nav.command.request_consent_duel(C::ConsentDeny("Ann".into()));
+        nav.drain_consent_duel(&mut stream, &mut gs);
+        nav.command.request_consent_duel(C::DuelRequest(9));
+        nav.drain_consent_duel(&mut stream, &mut gs);
+        assert_eq!(gs.duel_outgoing, Some(9));
+        gs.duel_challenger = Some(9);
+        nav.command.request_consent_duel(C::DuelAccept);
+        nav.drain_consent_duel(&mut stream, &mut gs);
+        gs.duel_challenger = Some(9);
+        nav.command.request_consent_duel(C::DuelDecline);
+        nav.drain_consent_duel(&mut stream, &mut gs);
+        let sent = stream.sent_app_packets();
+        assert_eq!(sent[0], (OP_CONSENT, b"Ann\0".to_vec()));
+        assert_eq!(sent[1], (OP_CONSENT_DENY, b"Ann\0".to_vec()));
+        assert_eq!(sent[2], (OP_REQUEST_DUEL, build_duel_pair(9, 5)));
+        assert_eq!(sent[3], (OP_DUEL_ACCEPT, build_duel_pair(9, 5)));
+        assert_eq!(sent[4], (OP_DUEL_DECLINE, build_duel_decline(5, 9)));
+        assert_eq!(sent.len(), 5);
     }
 
     /// A command can become invalid after op validation. Its own request must receive

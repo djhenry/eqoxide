@@ -1446,6 +1446,13 @@ pub struct GameState {
     /// A resurrection offer awaiting `interact.rez` (OP_RezzRequest). Zone-scoped: the server holds
     /// the pending rez on the zone's client object, so it dies with the zone and so must this (#1236).
     pub rez_offer: Option<RezOffer>,
+    /// Spawn id of the player who challenged us to a duel, until we answer (#1234).
+    pub duel_challenger: Option<u32>,
+    /// Spawn id of the player we challenged, until they accept (a decline only arrives as text).
+    pub duel_outgoing: Option<u32>,
+    /// Spawn id of the player we are dueling. The server sends no end packet; this clears when
+    /// either duelist dies or we change zones.
+    pub duel_opponent: Option<u32>,
     /// Completed-task history with titles, from OP_CompletedTasks (server sends the full record,
     /// not bare ids — see `apply_completed_tasks`).
     pub completed_task_history: Vec<CompletedTaskEntry>,
@@ -1689,6 +1696,9 @@ impl GameState {
         // A pending resurrection offer lives on the zone server's client object, which does not
         // survive the zone line, so an answer sent after it would be rejected as unexpected (#1236).
         self.rez_offer = None;
+        self.duel_challenger = None;
+        self.duel_outgoing = None;
+        self.duel_opponent = None;
         // An open guildmaster-training window: the trainer's spawn id plus the caps IT offers.
         // Exposed as `player.trainer_open`/`player.trainer_skills` on the agent observation and read by
         // POST /v1/trainer/train, which addresses OP_GMTrainSkill to `trainer_open` — a stale id
@@ -4137,6 +4147,7 @@ pub(crate) mod tests {
             loot_defensive_close_at: _,
             combat_anims: _, recent_attackers: _,
             task_offers: _, rez_offer: _,
+            duel_challenger: _, duel_outgoing: _, duel_opponent: _,
 
             // ── NOT ZONE-SCOPED: survives a zone line by design. ──
             // Drained by `ActionLoop::tick` every tick; a stale ack matches no held request.

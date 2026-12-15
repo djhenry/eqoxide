@@ -1197,6 +1197,23 @@ pub type ReadBookReq = Arc<Mutex<Option<i32>>>;
 /// resurrection offer, `false` declines it. The drain answers with OP_RezzAnswer.
 pub type RezAnswerReq = Arc<Mutex<Option<bool>>>;
 
+/// A corpse-consent or duel command for the net thread (#1234).
+#[derive(Debug, Clone, PartialEq)]
+pub enum ConsentDuelCmd {
+    /// Let the named player (or "group", "raid", "guild") drag and loot our corpses.
+    Consent(String),
+    /// Withdraw that permission.
+    ConsentDeny(String),
+    /// Challenge the player with this spawn id to a duel.
+    DuelRequest(u32),
+    /// Accept the open duel challenge.
+    DuelAccept,
+    /// Decline the open duel challenge.
+    DuelDecline,
+}
+/// `consent.*` / `duel.*` request slot (#1234): one command per tick.
+pub type ConsentDuelReq = Arc<Mutex<Option<ConsentDuelCmd>>>;
+
 /// One group member's live view for GET /v1/group/roster (role badges are read-only display
 /// flags pushed by the server — not settable via this API in v1).
 #[derive(Clone, serde::Serialize)]
@@ -1716,6 +1733,7 @@ pub struct InteractSlots {
     pub dialogue_click: DialogueClickReq,
     pub read_book:      ReadBookReq,
     pub rez_answer:     RezAnswerReq,
+    pub consent_duel:   ConsentDuelReq,
 }
 
 /// `/v1/quests/*`: the native Task-system log/offers/history plus accept/cancel requests.

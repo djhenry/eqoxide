@@ -98,6 +98,26 @@ pub struct Currency {
     pub copper: u32,
 }
 
+/// `duel.status`: who is involved in a duel with you. Each is a spawn id and, while the spawn is
+/// still in the zone, its name.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DuelStatus {
+    /// The player whose challenge to you is open.
+    pub challenger: Option<DuelPeer>,
+    /// The player you challenged who has not accepted.
+    pub outgoing: Option<DuelPeer>,
+    /// Your current duel opponent.
+    pub opponent: Option<DuelPeer>,
+    pub snapshot_age_ms: u64,
+}
+
+/// One duel participant.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DuelPeer {
+    pub id: u32,
+    pub name: Option<String>,
+}
+
 /// `group.roster`. An empty `members` means the player is not grouped.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GroupRoster {
@@ -617,6 +637,7 @@ pub enum Reply {
     Text(String),
     Receipt(Receipt),
     GroupRoster(GroupRoster),
+    DuelStatus(DuelStatus),
     GuildRoster(GuildRoster),
     MerchantList(MerchantList),
     QuestLog(QuestLog),
@@ -650,7 +671,7 @@ macro_rules! reply_from {
 }
 
 reply_from!(
-    Receipt, GroupRoster, GuildRoster, MerchantList, QuestLog, QuestsCompleted, QuestOffers, Friends,
+    Receipt, GroupRoster, DuelStatus, GuildRoster, MerchantList, QuestLog, QuestsCompleted, QuestOffers, Friends,
     TrainerList, Events, ItemText, RezOffer, Who, Frame, Inventory, Messages, Dialogue, Spells, Skills, Doors,
     ZoneEntrances, ZoneExits,
 );
@@ -702,6 +723,7 @@ impl Reply {
         }
         match op {
             Op::GroupRoster => read(body, Reply::GroupRoster),
+            Op::DuelStatus => read(body, Reply::DuelStatus),
             Op::GuildRoster => read(body, Reply::GuildRoster),
             Op::MerchantList => read(body, Reply::MerchantList),
             Op::QuestsLog => read(body, Reply::QuestLog),
@@ -763,6 +785,7 @@ mod tests {
 
     #[test]
     fn receipts_keep_their_wire_shape() {
+        round_trip(Op::DuelStatus, json!({"challenger":{"id":9,"name":"Ann"},"outgoing":null,"opponent":null,"snapshot_age_ms":2}));
         round_trip(Op::GroupAccept, json!({"status":"accepted","request_id":3,"message":"queued"}));
         round_trip(
             Op::MerchantOpen(crate::op::MerchantOpen { merchant: "Vendor".into() }),
