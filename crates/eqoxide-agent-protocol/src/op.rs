@@ -67,6 +67,8 @@ pub enum Op {
     SocialFriends,
     #[serde(rename = "social.edit_friends")]
     SocialEditFriends(FriendsEdit),
+    #[serde(rename = "social.presence")]
+    SocialPresence(SocialPresence),
 
     #[serde(rename = "trainer.open")]
     TrainerOpen(TrainerOpen),
@@ -306,6 +308,16 @@ pub struct InteractRez {
     pub accept: bool,
 }
 
+/// `social.presence`: set `/afk` and/or anonymity. At least one field is required.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SocialPresence {
+    /// `true` marks you away from keyboard, `false` clears it.
+    pub afk: Option<bool>,
+    /// `"off"`, `"anon"` or `"roleplay"`. Roleplay needs anonymity off first.
+    pub anon: Option<String>,
+}
+
 /// `observe.messages`: read the message log.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -397,6 +409,7 @@ impl Op {
                 | Op::CombatScribe(_) | Op::InteractHail(_) | Op::InteractSay(_) | Op::InteractLoot(_)
                 | Op::InteractGive(_) | Op::InteractClickDoor(_) | Op::InteractRun | Op::InteractWalk
                 | Op::InteractDialogue(_) | Op::InteractRead(_) | Op::InteractRez(_)
+                | Op::SocialPresence(_)
         )
     }
 

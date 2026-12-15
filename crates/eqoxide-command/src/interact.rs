@@ -105,7 +105,16 @@ impl CommandState {
         self.enqueue(&self.interact.rez_answer, accept, false, Action::InteractRez)
     }
 
+    /// Set `/afk` and/or `/anon`/`/roleplay` (social.presence): `anon` is 0 off, 1 anon, 2 roleplay. (#1232)
+    pub fn request_presence(&self, afk: Option<bool>, anon: Option<u8>) -> bool {
+        self.enqueue(&self.interact.presence, (afk, anon), false, Action::SocialPresence)
+    }
+
     // ── take_* : the MODEL (`ActionLoop`'s drains) drains these once per tick ─────────────────────
+
+    pub fn take_presence(&self) -> Option<(Option<bool>, Option<u8>)> {
+        self.dequeue(&self.interact.presence)
+    }
 
     /// Drain a pending hail request as `(display_name, spawn_id)`.
     pub fn take_hail(&self) -> Option<(String, Option<u32>)> {

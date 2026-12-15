@@ -237,6 +237,8 @@ mod tests {
             |c| c.take_dialogue_click().map(|d| d.text), Some("first".to_string()));
         case!("request_read_book", |c| c.request_read_book(23), |c| c.request_read_book(24), |c| c.take_read_book(), Some(23));
         case!("request_rez", |c| c.request_rez(true), |c| c.request_rez(false), |c| c.take_rez(), Some(true));
+        case!("request_presence", |c| c.request_presence(Some(true), None), |c| c.request_presence(None, Some(1)),
+            |c| c.take_presence(), Some((Some(true), None)));
 
         case!("request_accept_task", |c| c.request_accept_task(42), |c| c.request_accept_task(43), |c| c.take_accept_task(), Some(42));
         case!("request_cancel_task", |c| c.request_cancel_task(42), |c| c.request_cancel_task(43), |c| c.take_cancel_task(), Some(42));

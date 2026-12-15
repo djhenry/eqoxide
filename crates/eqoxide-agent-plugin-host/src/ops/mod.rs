@@ -99,6 +99,8 @@ pub(crate) struct PlayerState {
     pub book_text:          Option<String>,
     /// The resurrection offer awaiting `interact.rez`, if any (#1236).
     pub rez_offer:          Option<eqoxide_core::game_state::RezOffer>,
+    /// Last anonymity this client sent: 0 off, 1 anon, 2 roleplay (#1232).
+    pub anon_mode:          u8,
 }
 
 impl PlayerState {
@@ -129,6 +131,7 @@ impl PlayerState {
             coin_verified: gs.coin_verified(),
             book_text:       gs.last_book_text.clone(),
             rez_offer:       gs.rez_offer.clone(),
+            anon_mode:       gs.anon_mode,
         }
     }
 }
