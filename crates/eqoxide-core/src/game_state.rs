@@ -1453,6 +1453,9 @@ pub struct GameState {
     /// Spawn id of the player we are dueling. The server sends no end packet; this clears when
     /// either duelist dies or we change zones.
     pub duel_opponent: Option<u32>,
+    /// The spawn id the server's OP_Assist reply named (0 = the assistee has no target), parked here
+    /// for the action loop to adopt as our target and announce (#1233). Zone-scoped.
+    pub assist_reply: Option<u32>,
     /// Completed-task history with titles, from OP_CompletedTasks (server sends the full record,
     /// not bare ids — see `apply_completed_tasks`).
     pub completed_task_history: Vec<CompletedTaskEntry>,
@@ -1536,6 +1539,12 @@ pub struct GameState {
     pub suppress_cast_end: bool,
     /// True when the player is sitting.
     pub sitting: bool,
+    /// Last `/afk` state this client sent (#1232). The server never echoes it to the sender, so this
+    /// is send-time intent; the server also clears AFK itself on activity.
+    pub afk: bool,
+    /// Last anonymity this client sent (#1232): 0 off, 1 `/anon`, 2 `/roleplay`. Send-time intent,
+    /// as `afk`; the server persists anonymity in the character profile across logins.
+    pub anon_mode: u8,
     /// Run/walk toggle (#625): `true` = run, `false` = walk. Mirrors the last `OP_SetRunMode` (0x009f) this client sent. The server never echoes
     /// this flag back (no ack packet exists for it), so this is the send-time intent, exactly
     /// like `sitting`/`auto_attack` above track the last posture/attack request sent, not a
@@ -1699,6 +1708,8 @@ impl GameState {
         self.duel_challenger = None;
         self.duel_outgoing = None;
         self.duel_opponent = None;
+        // An undrained assist reply names a spawn of the zone we just left (#1233).
+        self.assist_reply = None;
         // An open guildmaster-training window: the trainer's spawn id plus the caps IT offers.
         // Exposed as `player.trainer_open`/`player.trainer_skills` on the agent observation and read by
         // POST /v1/trainer/train, which addresses OP_GMTrainSkill to `trainer_open` — a stale id
@@ -4146,7 +4157,7 @@ pub(crate) mod tests {
             loot_last_activity: _, loot_end_requested_at: _, loot_queued_at: _,
             loot_defensive_close_at: _,
             combat_anims: _, recent_attackers: _,
-            task_offers: _, rez_offer: _,
+            task_offers: _, rez_offer: _, assist_reply: _,
             duel_challenger: _, duel_outgoing: _, duel_opponent: _,
 
             // ── NOT ZONE-SCOPED: survives a zone line by design. ──
@@ -4160,7 +4171,7 @@ pub(crate) mod tests {
             // Position/posture: `player_x/y/z` deliberately keep the last-known numbers (there is
             // nothing else to set them to) — `player_pos_known`, above, is what marks them untrusted.
             player_x: _, player_y: _, player_z: _, player_heading: _, player_action: _,
-            sitting: _, run_mode: _, auto_attack: _, levitate: _, buffs: _,
+            sitting: _, afk: _, anon_mode: _, run_mode: _, auto_attack: _, levitate: _, buffs: _,
             // Vitals + wallet: server truth about the player, not about a spawn.
             // (#1005: `hp_confirmed`/`unverified_hp_writes` are the HP counterparts of
             // `coin_confirmed`/`unverified_buys` on the next line, and are classified the same way.

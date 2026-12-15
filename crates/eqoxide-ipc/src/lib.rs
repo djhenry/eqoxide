@@ -1196,6 +1196,17 @@ pub type ReadBookReq = Arc<Mutex<Option<i32>>>;
 /// `POST /v1/interact/rez {"accept":bool}` request slot (#1236): `true` accepts the held
 /// resurrection offer, `false` declines it. The drain answers with OP_RezzAnswer.
 pub type RezAnswerReq = Arc<Mutex<Option<bool>>>;
+/// `combat.assist` request slot (#1233): the spawn whose target to take.
+pub type AssistReq = Arc<Mutex<Option<u32>>>;
+/// `social.random` request slot (#1233): `(low, high)`; `(0, 0)` asks for the server's 0–100 default.
+pub type RandomReq = Arc<Mutex<Option<(u32, u32)>>>;
+/// `chat.emote` request slot (#1233): the custom emote text.
+pub type EmoteReq = Arc<Mutex<Option<String>>>;
+/// `social.presence` request slot (#1232): `(afk, anon)` where `anon` is 0 off / 1 anon / 2 roleplay;
+/// `None` leaves that flag alone.
+pub type PresenceReq = Arc<Mutex<Option<(Option<bool>, Option<u8>)>>>;
+/// `tradeskill.combine` request slot (#1228): the carried container's general-inventory slot.
+pub type CombineReq = Arc<Mutex<Option<u32>>>;
 
 /// A corpse-consent or duel command for the net thread (#1234).
 #[derive(Debug, Clone, PartialEq)]
@@ -1734,6 +1745,11 @@ pub struct InteractSlots {
     pub read_book:      ReadBookReq,
     pub rez_answer:     RezAnswerReq,
     pub consent_duel:   ConsentDuelReq,
+    pub assist:         AssistReq,
+    pub random:         RandomReq,
+    pub emote:          EmoteReq,
+    pub presence:       PresenceReq,
+    pub combine:        CombineReq,
 }
 
 /// `/v1/quests/*`: the native Task-system log/offers/history plus accept/cancel requests.
