@@ -99,6 +99,8 @@ pub(crate) struct PlayerState {
     pub book_text:          Option<String>,
     /// The resurrection offer awaiting `interact.rez`, if any (#1236).
     pub rez_offer:          Option<eqoxide_core::game_state::RezOffer>,
+    /// Objects the server placed in this zone, nearest-id first (#1229).
+    pub ground_objects:     Vec<eqoxide_core::game_state::GroundObject>,
 }
 
 impl PlayerState {
@@ -129,6 +131,7 @@ impl PlayerState {
             coin_verified: gs.coin_verified(),
             book_text:       gs.last_book_text.clone(),
             rez_offer:       gs.rez_offer.clone(),
+            ground_objects:  gs.ground_objects.values().cloned().collect(),
         }
     }
 }

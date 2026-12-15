@@ -102,6 +102,10 @@ pub enum Op {
     InteractRead(InteractRead),
     #[serde(rename = "interact.rez")]
     InteractRez(InteractRez),
+    #[serde(rename = "interact.pickup")]
+    InteractPickup(InteractPickup),
+    #[serde(rename = "interact.drop")]
+    InteractDrop,
 
     #[serde(rename = "observe.inventory")]
     ObserveInventory,
@@ -123,6 +127,8 @@ pub enum Op {
     ObserveItemText,
     #[serde(rename = "observe.rez_offer")]
     ObserveRezOffer,
+    #[serde(rename = "observe.ground")]
+    ObserveGround,
     #[serde(rename = "observe.who")]
     ObserveWho,
     #[serde(rename = "observe.frame")]
@@ -306,6 +312,14 @@ pub struct InteractRez {
     pub accept: bool,
 }
 
+/// `interact.pickup`: pick up a ground item listed by `observe.ground`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InteractPickup {
+    /// The object's `drop_id` from `observe.ground`.
+    pub id: u32,
+}
+
 /// `observe.messages`: read the message log.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -322,6 +336,7 @@ pub enum EventCategory {
     Action,
     Chat,
     Combat,
+    Ground,
     Group,
     Loot,
     Merchant,
@@ -336,6 +351,7 @@ impl EventCategory {
             EventCategory::Action => "action",
             EventCategory::Chat => "chat",
             EventCategory::Combat => "combat",
+            EventCategory::Ground => "ground",
             EventCategory::Group => "group",
             EventCategory::Loot => "loot",
             EventCategory::Merchant => "merchant",
@@ -397,6 +413,7 @@ impl Op {
                 | Op::CombatScribe(_) | Op::InteractHail(_) | Op::InteractSay(_) | Op::InteractLoot(_)
                 | Op::InteractGive(_) | Op::InteractClickDoor(_) | Op::InteractRun | Op::InteractWalk
                 | Op::InteractDialogue(_) | Op::InteractRead(_) | Op::InteractRez(_)
+                | Op::InteractPickup(_) | Op::InteractDrop
         )
     }
 
@@ -506,7 +523,7 @@ mod tests {
 
     #[test]
     fn every_category_reads_and_names_itself() {
-        for name in ["action", "chat", "combat", "group", "loot", "merchant", "navigate", "rez"] {
+        for name in ["action", "chat", "combat", "ground", "group", "loot", "merchant", "navigate", "rez"] {
             let op = Op::from_wire("events.read", Some(json!({"category": name}))).unwrap();
             let Op::EventsRead(read) = op else { panic!("not events.read") };
             assert_eq!(read.category.unwrap().as_str(), name);

@@ -553,6 +553,26 @@ pub struct GroupMember {
     pub offline: bool,
 }
 
+/// An object the server placed in the zone: a ground item (`object_type` 1), a tradeskill
+/// container such as a forge (10 and up) or static scenery (0). From OP_GroundSpawn (#1229).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct GroundObject {
+    /// The zone's unique id for the object; the key `OP_ClickObject` takes.
+    pub drop_id: u32,
+    /// The actor name, such as `IT63_ACTORDEF`.
+    pub name: String,
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    pub heading: f32,
+    pub size: f32,
+    /// EQEmu's `ObjectTypes`: 1 is a ground item you can pick up.
+    pub object_type: u32,
+}
+
+/// `object_type` of an item lying on the ground (EQEmu `ObjectTypes::Temporary`).
+pub const OBJECT_TYPE_GROUND_ITEM: u32 = 1;
+
 /// A resurrection offer the server is waiting on us to answer (OP_RezzRequest, #1236).
 ///
 /// `raw` is the whole Resurrect_Struct the server sent: the answer is that same struct echoed back
@@ -1446,6 +1466,9 @@ pub struct GameState {
     /// A resurrection offer awaiting `interact.rez` (OP_RezzRequest). Zone-scoped: the server holds
     /// the pending rez on the zone's client object, so it dies with the zone and so must this (#1236).
     pub rez_offer: Option<RezOffer>,
+    /// Objects the server placed in this zone, keyed by `drop_id` (OP_GroundSpawn, #1229). Zone-
+    /// scoped: the next zone sends its own, and a stale id would address an object that is gone.
+    pub ground_objects: std::collections::BTreeMap<u32, GroundObject>,
     /// Completed-task history with titles, from OP_CompletedTasks (server sends the full record,
     /// not bare ids — see `apply_completed_tasks`).
     pub completed_task_history: Vec<CompletedTaskEntry>,
@@ -1689,6 +1712,8 @@ impl GameState {
         // A pending resurrection offer lives on the zone server's client object, which does not
         // survive the zone line, so an answer sent after it would be rejected as unexpected (#1236).
         self.rez_offer = None;
+        // The previous zone's objects: the new zone re-sends its own (#1229).
+        self.ground_objects.clear();
         // An open guildmaster-training window: the trainer's spawn id plus the caps IT offers.
         // Exposed as `player.trainer_open`/`player.trainer_skills` on the agent observation and read by
         // POST /v1/trainer/train, which addresses OP_GMTrainSkill to `trainer_open` — a stale id
@@ -3880,6 +3905,15 @@ pub(crate) mod tests {
              produce it");
     }
 
+    /// #1229 — object ids belong to one zone, so a zone-in must drop the old zone's objects.
+    #[test]
+    fn begin_zone_in_clears_ground_objects_1229() {
+        let mut gs = GameState::new();
+        gs.ground_objects.insert(5, crate::game_state::GroundObject { drop_id: 5, ..Default::default() });
+        gs.begin_zone_in();
+        assert!(gs.ground_objects.is_empty());
+    }
+
     /// #1236 — a pending resurrection offer lives on the zone server's client object, so it must
     /// not survive a zone-in: `interact.rez` would answer an offer the new zone never made.
     #[test]
@@ -4136,7 +4170,7 @@ pub(crate) mod tests {
             loot_last_activity: _, loot_end_requested_at: _, loot_queued_at: _,
             loot_defensive_close_at: _,
             combat_anims: _, recent_attackers: _,
-            task_offers: _, rez_offer: _,
+            task_offers: _, rez_offer: _, ground_objects: _,
 
             // ── NOT ZONE-SCOPED: survives a zone line by design. ──
             // Drained by `ActionLoop::tick` every tick; a stale ack matches no held request.

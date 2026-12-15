@@ -74,6 +74,8 @@ pub fn apply_packet(gs: &mut GameState, packet: &AppPacket) {
         OP_GROUP_LEADER_CHANGE  => apply_group_leader_change(gs, p),
         OP_GROUP_INVITE         => apply_group_invite(gs, p),
         OP_REZZ_REQUEST         => apply_rez_request(gs, p),
+        OP_GROUND_SPAWN         => apply_ground_spawn(gs, p),
+        OP_CLICK_OBJECT         => apply_click_object(gs, p),
         OP_GROUP_ACKNOWLEDGE    => apply_group_acknowledge(gs, p),
         OP_CHAR_INVENTORY       => apply_char_inventory(gs, p),
         OP_ITEM_PACKET          => apply_item_packet(gs, p),
@@ -823,6 +825,25 @@ fn apply_rez_request(gs: &mut GameState, p: &[u8]) {
     gs.push_event("rez", "offered", &offer.rezzer, true, &msg);
     gs.log_msg("rez", &msg);
     gs.rez_offer = Some(offer);
+}
+
+/// OP_GroundSpawn (received) — the server placed an object: a ground item, a forge, scenery. A
+/// repeat of a known `drop_id` replaces it. A malformed packet is dropped (#1229).
+fn apply_ground_spawn(gs: &mut GameState, p: &[u8]) {
+    if let Some(obj) = parse_ground_spawn(p) {
+        gs.ground_objects.insert(obj.drop_id, obj);
+    }
+}
+
+/// OP_ClickObject (received) — the server removed an object: someone picked it up, or it decayed.
+/// A `drop_id` of 0 is a pickup the server refused and removes nothing. Only an object we knew of
+/// raises an event, so a stray removal is silent (#1229).
+fn apply_click_object(gs: &mut GameState, p: &[u8]) {
+    let Some(id) = parse_click_object_removal(p) else { return };
+    if let Some(obj) = gs.ground_objects.remove(&id) {
+        let text = format!("{} (object {id}) is gone", obj.name);
+        gs.push_event("ground", "removed", &obj.name, false, &text);
+    }
 }
 
 /// OP_GroupAcknowledge — 4-byte, no fields. Server→client only; purely a "you joined" UI trigger.
@@ -9389,6 +9410,36 @@ mod tests {
         p[92..98].copy_from_slice(b"Druid\0");
         apply_rez_request(&mut gs, &p);
         assert_eq!(gs.rez_offer.as_ref().map(|o| o.rezzer.as_str()), Some("Druid"));
+    }
+
+    /// #1229 — a ground spawn is recorded by `drop_id` and a server click removes it with an event;
+    /// a refused pickup (drop_id 0), an unknown id and a malformed spawn change nothing.
+    #[test]
+    fn ground_objects_are_recorded_and_removed_by_the_servers_click_1229() {
+        let mut spawn = Vec::new();
+        spawn.extend_from_slice(&41u32.to_le_bytes());
+        spawn.extend_from_slice(b"IT63_ACTORDEF\0");
+        spawn.extend_from_slice(&[0u8; 12]); // zone, instance, drop id, zero
+        for f in [0.0f32, 0.0, 0.0, 1.0, -2.0, 1.0, 3.0] {
+            spawn.extend_from_slice(&f.to_le_bytes());
+        }
+        spawn.extend_from_slice(&1u32.to_le_bytes());
+        let mut gs = GameState::new();
+        super::apply_ground_spawn(&mut gs, &spawn[..spawn.len() - 1]);
+        assert!(gs.ground_objects.is_empty(), "a truncated spawn is dropped");
+        super::apply_ground_spawn(&mut gs, &spawn);
+        let o = &gs.ground_objects[&41];
+        assert_eq!((o.name.as_str(), o.x, o.y, o.z, o.object_type), ("IT63_ACTORDEF", 1.0, -2.0, 3.0, 1));
+
+        let click = |id: u32| { let mut b = id.to_le_bytes().to_vec(); b.extend_from_slice(&[0; 4]); b };
+        super::apply_click_object(&mut gs, &click(0));
+        super::apply_click_object(&mut gs, &click(99));
+        assert!(gs.ground_objects.contains_key(&41), "a refusal or an unknown id removes nothing");
+        assert!(gs.chat_events.is_empty());
+        super::apply_click_object(&mut gs, &click(41));
+        assert!(gs.ground_objects.is_empty());
+        let e = gs.chat_events.back().unwrap();
+        assert_eq!((e.category.as_str(), e.kind.as_str()), ("ground", "removed"));
     }
 
     #[test]

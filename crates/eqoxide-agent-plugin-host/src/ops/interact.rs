@@ -1,7 +1,7 @@
 //! `interact.*` — NPC/world interaction: hail, say, loot, give (turn-in), doors, sit/stand.
 
 use crate::ops::wire::{accepted, conflict, invalid, not_found, ok, ok_text, OpError, OpResult};
-use eqoxide_agent_protocol::op::{InteractHail, InteractSay, InteractLoot, InteractGive, InteractClickDoor, InteractDialogue, InteractRead, InteractRez};
+use eqoxide_agent_protocol::op::{InteractHail, InteractSay, InteractLoot, InteractGive, InteractClickDoor, InteractDialogue, InteractRead, InteractRez, InteractPickup};
 use tokio::sync::oneshot;
 use std::time::Duration;
 use eqoxide_command::{CommandResult, GiveOk};
@@ -79,6 +79,70 @@ pub(super) async fn post_rez(s: OpState, b: InteractRez) -> OpResult {
     if let Some(busy) = s.command.request_rez(b.accept).refused(BUSY_REZ) { return Err(busy); }
     tracing::info!("rez: queued answer accept={}", b.accept);
     ok_text(if b.accept { "accepting resurrection" } else { "declining resurrection" }.to_string())
+}
+
+const BUSY_PICKUP: &str = "a pickup is already queued and undrained — retry in a moment (it was NOT queued)";
+const BUSY_DROP: &str = "a drop is already queued and undrained — retry in a moment (it was NOT queued)";
+
+/// How close you must be to take a ground item. The server checks nothing here (EQEmu's
+/// `Handle_OP_ClickObject` takes any click), so this is a client-side guard against reaching across
+/// the zone; the real client's click range is of the same order.
+pub(super) const PICKUP_RANGE: f32 = 25.0;
+/// The cursor slot in `observe.inventory`.
+const CURSOR_SLOT: i32 = 33;
+
+/// What an object is, from EQEmu's `ObjectTypes`: 1 is a ground item, 10 and up are tradeskill
+/// containers (forge, oven, loom, kiln, research tables), 0 is static scenery.
+pub(super) fn ground_kind(object_type: u32) -> &'static str {
+    match object_type {
+        eqoxide_core::game_state::OBJECT_TYPE_GROUND_ITEM => "item",
+        0 => "scenery",
+        _ => "container",
+    }
+}
+
+/// Straight-line distance from the player to `o`.
+pub(super) fn ground_distance(p: &super::PlayerState, o: &eqoxide_core::game_state::GroundObject) -> f32 {
+    let (dx, dy, dz) = (o.x - p.pos_east, o.y - p.pos_north, o.z - p.pos_up);
+    (dx * dx + dy * dy + dz * dz).sqrt()
+}
+
+/// `interact.pickup` — take the ground item `{"id": N}` listed by `observe.ground`. Refused when the
+/// object is not known (404), is not an item (409: forges and ovens open instead, which is not
+/// supported), or is farther than [`PICKUP_RANGE`] (409, with the distance). Accepted means the
+/// click was sent: the item arrives on the cursor and the object leaves `observe.ground` when the
+/// server agrees, and a refusal by the server removes nothing. (#1229)
+pub(super) async fn post_pickup(s: OpState, b: InteractPickup) -> OpResult {
+    require_live_session(&s)?;
+    let p = s.player();
+    let Some(obj) = p.ground_objects.iter().find(|o| o.drop_id == b.id) else {
+        return not_found(format!("no object {} on the ground (see observe.ground)", b.id));
+    };
+    if obj.object_type != eqoxide_core::game_state::OBJECT_TYPE_GROUND_ITEM {
+        return conflict(format!(
+            "object {} ({}) is a {}, not an item you can pick up", b.id, obj.name, ground_kind(obj.object_type)));
+    }
+    let dist = ground_distance(&p, obj);
+    if dist > PICKUP_RANGE {
+        return conflict(format!("object {} is {dist:.0} units away; move within {PICKUP_RANGE:.0} to pick it up", b.id));
+    }
+    if let Some(busy) = s.command.request_pickup(b.id).refused(BUSY_PICKUP) { return Err(busy); }
+    tracing::info!("pickup: queued object {}", b.id);
+    ok_text(format!("picking up object {} ({})", b.id, obj.name))
+}
+
+/// `interact.drop` — drop the item on your cursor onto the ground at your feet. Refused with 404
+/// when nothing is on the cursor. The new object shows up in `observe.ground` once the server
+/// announces it. (#1229)
+pub(super) async fn post_drop(s: OpState) -> OpResult {
+    require_live_session(&s)?;
+    let on_cursor = s.inventory_slots.inventory.lock().unwrap().iter().any(|i| i.slot == CURSOR_SLOT);
+    if !on_cursor {
+        return not_found("nothing is on the cursor to drop".to_string());
+    }
+    if let Some(busy) = s.command.request_drop().refused(BUSY_DROP) { return Err(busy); }
+    tracing::info!("drop: queued cursor item");
+    ok_text("dropping the item on the cursor".to_string())
 }
 
 /// `interact.dialogue` — click one of the NPC-dialogue choices from GET
@@ -544,6 +608,42 @@ mod tests {
         state.inventory_slots.inventory.lock().unwrap().push(eqoxide_core::game_state::InvItem {
             slot, item_id: 13073, name: name.into(), charges: 1, ..Default::default()
         });
+    }
+
+    // --- ground objects (#1229) ----
+
+    fn seed_ground(state: &crate::ops::OpState, id: u32, object_type: u32, x: f32) {
+        crate::ops::testkit::set_gs(state, |gs| {
+            gs.ground_objects.insert(id, eqoxide_core::game_state::GroundObject {
+                drop_id: id, name: "IT63_ACTORDEF".into(), x, object_type, ..Default::default()
+            });
+        });
+    }
+
+    #[tokio::test]
+    async fn pickup_queues_a_near_item_and_refuses_the_rest() {
+        let state = empty_state();
+        seed_ground(&state, 7, 1, 5.0);
+        seed_ground(&state, 8, 1, 500.0);
+        seed_ground(&state, 9, 20, 1.0);
+        let command = state.command.clone();
+        assert_eq!(post(&state, "/pickup", Some(r#"{"id":99}"#)).await.status, CallStatus::NotFound);
+        assert_eq!(post(&state, "/pickup", Some(r#"{"id":8}"#)).await.status, CallStatus::Conflict, "too far");
+        assert_eq!(post(&state, "/pickup", Some(r#"{"id":9}"#)).await.status, CallStatus::Conflict, "a forge is not an item");
+        assert_eq!(command.take_pickup(), None, "refused requests queue nothing");
+        assert_eq!(post(&state, "/pickup", Some(r#"{"id":7}"#)).await.status, CallStatus::Ok);
+        assert_eq!(command.take_pickup(), Some(7));
+    }
+
+    #[tokio::test]
+    async fn drop_needs_something_on_the_cursor() {
+        let state = empty_state();
+        let command = state.command.clone();
+        assert_eq!(post(&state, "/drop", None).await.status, CallStatus::NotFound);
+        assert_eq!(command.take_drop(), None);
+        seed_item(&state, 33, "Rusty Dagger");
+        assert_eq!(post(&state, "/drop", None).await.status, CallStatus::Ok);
+        assert!(command.take_drop().is_some());
     }
 
     // --- resurrection offers (#1236) ----
