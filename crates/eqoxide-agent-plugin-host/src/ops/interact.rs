@@ -1,7 +1,7 @@
 //! `interact.*` — NPC/world interaction: hail, say, loot, give (turn-in), doors, sit/stand.
 
 use crate::ops::wire::{accepted, conflict, invalid, not_found, ok, ok_text, OpError, OpResult};
-use eqoxide_agent_protocol::op::{InteractHail, InteractSay, InteractLoot, InteractGive, InteractClickDoor, InteractDialogue, InteractRead, InteractRez, CombatAssist, SocialRandom, ChatEmote};
+use eqoxide_agent_protocol::op::{InteractHail, InteractSay, InteractLoot, InteractGive, InteractClickDoor, InteractDialogue, InteractRead, InteractRez, InteractInspect, CombatAssist, SocialRandom, ChatEmote};
 use tokio::sync::oneshot;
 use std::time::Duration;
 use eqoxide_command::{CommandResult, GiveOk};
@@ -66,6 +66,25 @@ pub(super) async fn post_read(s: OpState, b: InteractRead) -> OpResult {
         Some(false) => conflict(format!("item in slot {} is not readable", b.slot)),
         None => not_found(format!("no item in slot {}", b.slot)),
     }
+}
+
+/// `interact.inspect` {"id":N} — ask to see another player's equipment; read it with
+/// `observe.inspect`. Only players can be inspected, and the server never answers for anything
+/// else, so NPCs and unknown spawns are refused here. (#1235)
+pub(super) async fn post_inspect(s: OpState, b: InteractInspect) -> OpResult {
+    require_live_session(&s)?;
+    let gs = s.game_state.load();
+    if b.id == gs.player_id {
+        return Err(OpError::invalid("you cannot inspect yourself"));
+    }
+    match gs.world.entities.get(&b.id) {
+        None => return Err(OpError::not_found(format!("no spawn with id {}", b.id))),
+        Some(e) if e.is_npc => return Err(OpError::invalid(format!("{} is not a player", e.name))),
+        Some(_) => {}
+    }
+    drop(gs);
+    if let Some(busy) = s.command.request_inspect(b.id).refused("an inspection is already queued and undrained — retry in a moment (it was NOT queued)") { return Err(busy); }
+    ok_text(format!("inspecting spawn {} — poll observe.inspect", b.id))
 }
 
 /// `interact.rez` — answer the pending resurrection offer from `observe.rez_offer`. Body:
@@ -1437,5 +1456,48 @@ mod tests {
         let body = miss_body(&[(6, "HHCELL")], r#"{"door_id":250}"#).await;
         assert!(body.contains("among the 1 door this client currently holds"),
             "a single-entry roster must not be reported as '1 doors': {body:?}");
+    }
+}
+
+#[cfg(test)]
+mod inspect_tests_1235 {
+    use crate::ops::testkit::{call_wire, empty_state, set_gs};
+    use eqoxide_agent_protocol::call::CallStatus;
+    use eqoxide_core::game_state::make_entity;
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn inspect_only_queues_other_players() {
+        let state = empty_state();
+        set_gs(&state, |gs| {
+            gs.player_id = 5;
+            gs.world.entities.insert(9, make_entity(9, "Ann", 0.0, 0.0, 0.0, false));
+            gs.world.entities.insert(10, make_entity(10, "Orc", 0.0, 0.0, 0.0, true));
+        });
+        for (id, want) in [(5, CallStatus::Invalid), (10, CallStatus::Invalid), (77, CallStatus::NotFound)] {
+            let r = call_wire(&state, "interact.inspect", Some(json!({"id": id}))).await;
+            assert_eq!(r.status, want, "id {id}: {}", r.body);
+        }
+        assert_eq!(state.command.take_inspect(), None);
+        let r = call_wire(&state, "interact.inspect", Some(json!({"id": 9}))).await;
+        assert_ne!(r.status, CallStatus::Invalid, "{}", r.body);
+        assert_eq!(state.command.take_inspect(), Some(9));
+    }
+
+    #[tokio::test]
+    async fn observe_inspect_reports_pending_and_result() {
+        let state = empty_state();
+        let r = call_wire(&state, "observe.inspect", None).await;
+        assert_eq!(r.body["pending"], json!(null));
+        set_gs(&state, |gs| {
+            gs.inspect_pending = Some(3);
+            gs.inspect_result = Some(eqoxide_core::game_state::InspectResult {
+                target_id: 9, text: "hi".into(),
+                items: vec![eqoxide_core::game_state::InspectItem { slot: 2, name: "Sword".into(), icon: 5 }],
+            });
+        });
+        let r = call_wire(&state, "observe.inspect", None).await;
+        assert_eq!(r.body["pending"], 3);
+        assert_eq!(r.body["result"]["items"][0]["name"], "Sword");
     }
 }

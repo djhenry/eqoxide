@@ -74,6 +74,7 @@ pub fn apply_packet(gs: &mut GameState, packet: &AppPacket) {
         OP_GROUP_LEADER_CHANGE  => apply_group_leader_change(gs, p),
         OP_GROUP_INVITE         => apply_group_invite(gs, p),
         OP_REZZ_REQUEST         => apply_rez_request(gs, p),
+        OP_INSPECT_ANSWER       => apply_inspect_answer(gs, p),
         OP_BIND_WOUND           => apply_bind_wound(gs, p),
         OP_ASSIST               => apply_assist_reply(gs, p),
         OP_RANDOM_REPLY         => apply_random_reply(gs, p),
@@ -815,6 +816,15 @@ fn apply_group_invite(gs: &mut GameState, p: &[u8]) {
     gs.pending_invite = Some(inviter_name.clone());
     gs.push_event("group", "invite_received", &inviter_name, true, &format!("{inviter_name} invited you to a group"));
     gs.log_msg("group", &format!("{inviter_name} invited you to a group"));
+}
+
+/// OP_InspectAnswer (received): kept only when it answers the inspection we are waiting on, so an
+/// unsolicited or stale answer cannot masquerade as the result of the current request (#1235).
+fn apply_inspect_answer(gs: &mut GameState, p: &[u8]) {
+    let Some(r) = parse_inspect_answer(p) else { return };
+    if gs.inspect_pending != Some(r.target_id) { return; }
+    gs.inspect_pending = None;
+    gs.inspect_result = Some(r);
 }
 
 /// OP_RezzRequest (received) — someone cast a resurrection on our corpse; held until answered by
@@ -9612,5 +9622,32 @@ mod tests {
         guilds.extend_from_slice(&u32::MAX.to_le_bytes());
         crate::packet_handler::apply_guild_list(&mut gs, &guilds);
         assert!(gs.guild_names.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod inspect_tests_1235 {
+    use super::*;
+
+    fn answer(player: u32) -> Vec<u8> {
+        let mut p = vec![0u8; crate::protocol::INSPECT_ANSWER_LEN];
+        p[4..8].copy_from_slice(&player.to_le_bytes());
+        p[8..13].copy_from_slice(b"Sword");
+        p
+    }
+
+    #[test]
+    fn only_the_awaited_answer_is_kept() {
+        let mut gs = GameState::new();
+        apply_inspect_answer(&mut gs, &answer(9));
+        assert!(gs.inspect_result.is_none(), "unsolicited");
+        gs.inspect_pending = Some(9);
+        apply_inspect_answer(&mut gs, &answer(7));
+        assert!(gs.inspect_result.is_none() && gs.inspect_pending == Some(9), "wrong player");
+        apply_inspect_answer(&mut gs, &answer(9)[..50]);
+        assert!(gs.inspect_result.is_none(), "truncated");
+        apply_inspect_answer(&mut gs, &answer(9));
+        assert_eq!(gs.inspect_pending, None);
+        assert_eq!(gs.inspect_result.unwrap().items[0].name, "Sword");
     }
 }

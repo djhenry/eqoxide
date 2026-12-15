@@ -1196,6 +1196,8 @@ pub type ReadBookReq = Arc<Mutex<Option<i32>>>;
 /// `POST /v1/interact/rez {"accept":bool}` request slot (#1236): `true` accepts the held
 /// resurrection offer, `false` declines it. The drain answers with OP_RezzAnswer.
 pub type RezAnswerReq = Arc<Mutex<Option<bool>>>;
+/// `interact.inspect` request slot (#1235): the player spawn to inspect.
+pub type InspectReq = Arc<Mutex<Option<u32>>>;
 /// `combat.assist` request slot (#1233): the spawn whose target to take.
 pub type AssistReq = Arc<Mutex<Option<u32>>>;
 /// `social.random` request slot (#1233): `(low, high)`; `(0, 0)` asks for the server's 0–100 default.
@@ -1722,6 +1724,7 @@ pub struct InteractSlots {
     pub dialogue_click: DialogueClickReq,
     pub read_book:      ReadBookReq,
     pub rez_answer:     RezAnswerReq,
+    pub inspect:        InspectReq,
     pub assist:         AssistReq,
     pub random:         RandomReq,
     pub emote:          EmoteReq,

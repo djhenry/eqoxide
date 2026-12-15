@@ -105,6 +105,11 @@ impl CommandState {
         self.enqueue(&self.interact.rez_answer, accept, false, Action::InteractRez)
     }
 
+    /// Inspect player spawn `id` (POST interact.inspect). The drain sends OP_InspectRequest. (#1235)
+    pub fn request_inspect(&self, id: u32) -> bool {
+        self.enqueue(&self.interact.inspect, id, false, Action::InteractInspect)
+    }
+
     /// Take the target of spawn `id` (POST combat.assist). The drain sends OP_Assist. (#1233)
     pub fn request_assist(&self, id: u32) -> bool {
         self.enqueue(&self.interact.assist, id, false, Action::CombatAssist)
@@ -186,6 +191,11 @@ impl CommandState {
     /// Drain a pending read-book request (inventory wire slot).
     pub fn take_read_book(&self) -> Option<i32> {
         self.dequeue(&self.interact.read_book)
+    }
+
+    /// Drain a pending inspection request.
+    pub fn take_inspect(&self) -> Option<u32> {
+        self.dequeue(&self.interact.inspect)
     }
 
     /// Drain a pending resurrection answer (`true` = accept).
