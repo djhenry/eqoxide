@@ -227,6 +227,7 @@ groups are calls.
 
 | Group | Verbs | Calls (full list and bodies in [agent-ops.md](agent-ops.md)) |
 |---|---|---|
+| hotbar | `Hotbar::*` | `hotbar.list`, `hotbar.set`, `hotbar.clear`, `hotbar.press` |
 | combat | `Combat::*` | `combat.ability`, `combat.memorize`, `combat.scribe` |
 | interact | `Interact::Sit/Stand` | `interact.` `hail`, `say`, `loot`, `give`, `click_door`, `read`, `dialogue`, `run`, `walk`, `rez` |
 | lifecycle | `Lifecycle::Respawn/Camp/Exit` | none |
