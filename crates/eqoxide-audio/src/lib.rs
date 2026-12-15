@@ -124,6 +124,10 @@ fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
     ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
 }
 
+/// A creature's looping sound (standing, walking, running) runs the whole time it is in earshot,
+/// so it plays below the one-shots that punctuate it.
+const ATTACHED_LOOP_TRIM: f32 = 0.35;
+
 fn attached_gain(distance: f32) -> f32 {
     if !distance.is_finite() || distance >= ATTACHED_MAX_DIST {
         return 0.0;
@@ -395,7 +399,7 @@ impl AudioSystem {
             if !finished && (fx <= 0.0 || voices >= MAX_ATTACHED) {
                 continue;
             }
-            let gain = attached_gain(d);
+            let gain = attached_gain(d) * if w.looping { ATTACHED_LOOP_TRIM } else { 1.0 };
             let entry = match same {
                 Some(mut a) => {
                     a.gain = gain;
