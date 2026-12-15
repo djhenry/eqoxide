@@ -57,7 +57,18 @@ impl CommandState {
         self.enqueue(&self.combat.pet_cmd, cmd, false, Action::CombatPetCmd)
     }
 
+    /// Trigger a skill ability (POST combat.ability, #1227) on `target` (0 = none/self). The drain
+    /// sends the ability's opcode.
+    pub fn request_ability(&self, ability: eqoxide_core::skills::Ability, target: u32) -> bool {
+        self.enqueue(&self.combat.ability, (ability, target), false, Action::CombatAbility)
+    }
+
     // ── take_* : the MODEL (`ActionLoop::tick`) drains these once per tick ────────────────────────
+
+    /// Drain a pending ability request as `(ability, target)`.
+    pub fn take_ability(&self) -> Option<(eqoxide_core::skills::Ability, u32)> {
+        self.dequeue(&self.combat.ability)
+    }
 
     /// Drain a pending target request. `Some(spawn_id)` if one was queued since the last tick.
     pub fn take_target(&self) -> Option<u32> {
