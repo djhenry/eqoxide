@@ -69,6 +69,7 @@ pub fn apply_packet(gs: &mut GameState, packet: &AppPacket) {
         OP_SKILL_UPDATE         => apply_skill_update(gs, p),
         OP_GROUP_UPDATE_B       => apply_group_update_b(gs, p),
         OP_GROUP_UPDATE         => apply_group_join(gs, p),
+        OP_RAID_UPDATE          => apply_raid_update(gs, p),
         OP_GROUP_DISBAND_YOU    => apply_group_disband_you(gs, p),
         OP_GROUP_DISBAND_OTHER  => apply_group_disband_other(gs, p),
         OP_GROUP_LEADER_CHANGE  => apply_group_leader_change(gs, p),
@@ -713,6 +714,50 @@ fn apply_group_join(gs: &mut GameState, p: &[u8]) {
     });
     gs.push_event("group", "member_joined", &member_name, false, &format!("{member_name} joined the group"));
     gs.log_msg("group", &format!("{member_name} joined the group"));
+}
+
+/// OP_RaidUpdate (#1230): raid create/add/remove/leader/disband, plus the invite. We are in the raid
+/// from the server's `Create` until our own name is removed or the raid disbands.
+fn apply_raid_update(gs: &mut GameState, p: &[u8]) {
+    use crate::protocol::RaidUpdate as U;
+    let Some(u) = crate::protocol::parse_raid_update(p) else { return };
+    match u {
+        U::Create { leader } => {
+            gs.raid_members.clear();
+            gs.raid_invite = None;
+            gs.push_event("raid", "joined", &leader, false, &format!("You joined {leader}'s raid"));
+            gs.raid_leader = leader;
+        }
+        U::Add { name, group, class, level, group_leader } => {
+            if name.is_empty() { return; }
+            let is_new = !gs.raid_members.contains_key(&name);
+            gs.raid_members.insert(name.clone(), eqoxide_core::game_state::RaidMember {
+                name: name.clone(), group, class, level, group_leader });
+            if is_new { gs.push_event("raid", "member_joined", &name, false, &format!("{name} joined the raid")); }
+        }
+        U::Remove { name } if name.eq_ignore_ascii_case(&gs.player_name) => {
+            gs.raid_members.clear();
+            gs.raid_leader.clear();
+            gs.push_event("raid", "left", "", false, "You left the raid");
+        }
+        U::Remove { name } => {
+            if gs.raid_members.remove(&name).is_some() {
+                gs.push_event("raid", "member_left", &name, false, &format!("{name} left the raid"));
+            }
+        }
+        U::Disband | U::NoRaid => {
+            if !gs.raid_members.is_empty() || !gs.raid_leader.is_empty() {
+                gs.push_event("raid", "disbanded", "", false, "The raid was disbanded");
+            }
+            gs.raid_members.clear();
+            gs.raid_leader.clear();
+        }
+        U::Invited { by } => {
+            gs.push_event("raid", "invited", &by, true, &format!("{by} invited you to a raid"));
+            gs.raid_invite = Some(by);
+        }
+        U::MakeLeader { leader } => gs.raid_leader = leader,
+    }
 }
 
 /// OP_GroupDisbandYou — the server telling US we left/were kicked/the group disbanded. 148-byte
@@ -9267,6 +9312,32 @@ mod tests {
             p.extend_from_slice(&0u32.to_le_bytes()); // timestamp
         }
         p
+    }
+
+    #[test]
+    fn raid_updates_build_and_clear_the_roster_1230() {
+        use crate::protocol::{action, build_raid_command};
+        let mut gs = GameState::new();
+        gs.player_name = "Me".into();
+        let send = |gs: &mut GameState, a: u32, player: &str, leader: &str| {
+            super::apply_raid_update(gs, &build_raid_command(a, player, leader));
+        };
+        send(&mut gs, action::INVITED, "Me", "Boss");
+        assert_eq!(gs.raid_invite.as_deref(), Some("Boss"));
+        send(&mut gs, action::CREATE, "Boss", "Boss");
+        assert!(gs.raid_invite.is_none());
+        send(&mut gs, action::ADD, "Boss", "Boss");
+        send(&mut gs, action::ADD, "Me", "Me");
+        send(&mut gs, action::MAKE_LEADER, "Boss", "Boss");
+        assert_eq!(gs.raid_members.len(), 2);
+        assert_eq!(gs.raid_leader, "Boss");
+        send(&mut gs, action::REMOVE_2, "Boss", "Boss");
+        assert_eq!(gs.raid_members.len(), 1);
+        send(&mut gs, action::REMOVE_2, "Me", "Me");
+        assert!(gs.raid_members.is_empty() && gs.raid_leader.is_empty(), "removing ourselves clears the raid");
+        send(&mut gs, action::CREATE, "Boss", "Boss");
+        send(&mut gs, action::DISBAND, "Me", "Me");
+        assert!(gs.raid_leader.is_empty());
     }
 
     #[test]

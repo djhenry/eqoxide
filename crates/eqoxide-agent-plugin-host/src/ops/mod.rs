@@ -23,6 +23,7 @@ use eqoxide_agent_protocol::reply;
 mod observe;
 mod quests;
 mod group;
+mod raid;
 mod guild;
 mod trainer;
 mod combat;
@@ -99,6 +100,11 @@ pub(crate) struct PlayerState {
     pub book_text:          Option<String>,
     /// The resurrection offer awaiting `interact.rez`, if any (#1236).
     pub rez_offer:          Option<eqoxide_core::game_state::RezOffer>,
+    /// Raid roster, leader and any open raid invite (#1230).
+    pub raid_members:       Vec<eqoxide_core::game_state::RaidMember>,
+    pub raid_leader:        String,
+    pub raid_invite:        Option<String>,
+    pub player_name:        String,
     /// The currently targeted spawn id, for `combat.ability`'s default target (#1227).
     pub target_id:          Option<u32>,
 }
@@ -131,6 +137,10 @@ impl PlayerState {
             coin_verified: gs.coin_verified(),
             book_text:       gs.last_book_text.clone(),
             rez_offer:       gs.rez_offer.clone(),
+            raid_members:    gs.raid_members.values().cloned().collect(),
+            raid_leader:     gs.raid_leader.clone(),
+            raid_invite:     gs.raid_invite.clone(),
+            player_name:     gs.player_name.clone(),
             target_id:       gs.target_id,
         }
     }

@@ -52,6 +52,7 @@ action_labels! {
     InteractDialogueClick => interact.dialogue_click,
     InteractReadBook      => interact.read_book,
     InteractRez           => interact.rez_answer,
+    RaidCommand           => interact.raid,
     QuestAcceptTask       => quest.accept_task,
     QuestCancelTask       => quest.cancel_task,
     GroupInvite           => group.group_invite,

@@ -1566,6 +1566,23 @@ pub struct GameState {
     /// Inviter's name while an incoming invite awaits accept/decline via POST
     /// /v1/group/accept|decline. None when there's no open invite.
     pub pending_invite: Option<String>,
+    /// Raid members, keyed by name (empty = not in a raid) (#1230). Built from OP_RaidUpdate.
+    pub raid_members: std::collections::BTreeMap<String, RaidMember>,
+    /// The raid leader's name ("" when not in a raid).
+    pub raid_leader: String,
+    /// Who invited us to a raid, until we accept. None when no raid invite is open.
+    pub raid_invite: Option<String>,
+}
+
+/// One raid member (#1230).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RaidMember {
+    pub name: String,
+    /// Raid group number; None when the member is not in a group.
+    pub group: Option<u32>,
+    pub class: u8,
+    pub level: u8,
+    pub group_leader: bool,
 }
 
 impl GameState {
@@ -4166,6 +4183,7 @@ pub(crate) mod tests {
             player_dead: _, player_dead_since: _, killed_by: _, last_cast: _,
             // Group/guild/social: keyed by NAME, and a group follows the player across a zone line.
             group_members: _, group_leader: _, pending_invite: _,
+            raid_members: _, raid_leader: _, raid_invite: _,
             guild_names: _, guild_members: _, pending_guild_invite: _, who_roster: _,
             // Inventory + quest log: character-scoped, server-replicated, not spawn-keyed.
             // (`task_offers` is NOT here — see the ZONE-SCOPED group above: each offer names the

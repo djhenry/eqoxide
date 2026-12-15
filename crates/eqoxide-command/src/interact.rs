@@ -105,6 +105,12 @@ impl CommandState {
         self.enqueue(&self.interact.rez_answer, accept, false, Action::InteractRez)
     }
 
+    /// Queue one raid command (`raid.invite|accept|leave|makeleader`). One slot serves all four,
+    /// so a second raid command before the drain is refused rather than replacing the first. (#1230)
+    pub fn request_raid(&self, cmd: eqoxide_ipc::RaidCmd) -> bool {
+        self.enqueue(&self.interact.raid, cmd, false, Action::RaidCommand)
+    }
+
     // ── take_* : the MODEL (`ActionLoop`'s drains) drains these once per tick ─────────────────────
 
     /// Drain a pending hail request as `(display_name, spawn_id)`.
@@ -159,6 +165,11 @@ impl CommandState {
     /// Drain a pending read-book request (inventory wire slot).
     pub fn take_read_book(&self) -> Option<i32> {
         self.dequeue(&self.interact.read_book)
+    }
+
+    /// Drain a pending raid command.
+    pub fn take_raid(&self) -> Option<eqoxide_ipc::RaidCmd> {
+        self.dequeue(&self.interact.raid)
     }
 
     /// Drain a pending resurrection answer (`true` = accept).

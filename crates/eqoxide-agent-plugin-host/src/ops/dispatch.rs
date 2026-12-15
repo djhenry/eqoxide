@@ -6,7 +6,7 @@
 
 use crate::ops::wire::{invalid, OpResult};
 use crate::ops::OpState;
-use crate::ops::{combat, events, group, guild, interact, merchant, observe, quests, social, trainer};
+use crate::ops::{combat, events, group, guild, interact, merchant, observe, quests, raid, social, trainer};
 use eqoxide_agent_protocol::call::{Call, CallStatus};
 use eqoxide_agent_protocol::op::Op;
 use serde_json::Value;
@@ -37,6 +37,11 @@ pub(crate) async fn run(s: OpState, op: Op) -> OpResult {
         Op::Unreadable(why) => invalid(why),
 
         Op::GroupRoster => group::get_roster(s).await,
+        Op::RaidRoster => raid::get_roster(s).await,
+        Op::RaidInvite(a) => raid::post_invite(s, a).await,
+        Op::RaidAccept => raid::post_accept(s).await,
+        Op::RaidLeave => raid::post_leave(s).await,
+        Op::RaidMakeLeader(a) => raid::post_makeleader(s, a).await,
         Op::GroupInvite(a) => group::post_invite(s, a).await,
         Op::GroupAccept => group::post_accept(s).await,
         Op::GroupDecline => group::post_decline(s).await,
