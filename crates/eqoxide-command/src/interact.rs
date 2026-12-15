@@ -120,6 +120,11 @@ impl CommandState {
         self.enqueue(&self.interact.emote, text, false, Action::ChatEmote)
     }
 
+    /// Set `/afk` and/or `/anon`/`/roleplay` (social.presence): `anon` is 0 off, 1 anon, 2 roleplay. (#1232)
+    pub fn request_presence(&self, afk: Option<bool>, anon: Option<u8>) -> bool {
+        self.enqueue(&self.interact.presence, (afk, anon), false, Action::SocialPresence)
+    }
+
     // ── take_* : the MODEL (`ActionLoop`'s drains) drains these once per tick ─────────────────────
 
     pub fn take_assist(&self) -> Option<u32> {
@@ -132,6 +137,10 @@ impl CommandState {
 
     pub fn take_emote(&self) -> Option<String> {
         self.dequeue(&self.interact.emote)
+    }
+
+    pub fn take_presence(&self) -> Option<(Option<bool>, Option<u8>)> {
+        self.dequeue(&self.interact.presence)
     }
 
     /// Drain a pending hail request as `(display_name, spawn_id)`.

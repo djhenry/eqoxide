@@ -263,6 +263,7 @@ fn main() {
         assist:         Arc::new(Mutex::new(None)),
         random:         Arc::new(Mutex::new(None)),
         emote:          Arc::new(Mutex::new(None)),
+        presence:       Arc::new(Mutex::new(None)), // #1232 /afk, /anon, /roleplay
     };
     let chat = ipc::ChatSlots {
         chat_events: Arc::new(Mutex::new(Vec::new())),
