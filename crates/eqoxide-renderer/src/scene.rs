@@ -162,6 +162,10 @@ pub struct SceneState {
     pub player_dead: bool,
     /// Who last killed the player — shown on the HUD death overlay (#284).
     pub killed_by: String,
+    /// Own spawn id, so floating text aimed at the player can be anchored to `player_pos`.
+    pub player_id: u32,
+    /// Floating combat numbers still on screen (#1241).
+    pub floating_text: Vec<eqoxide_core::game_state::FloatingText>,
     pub zone_id: u16,
     /// Distance fog for the current zone (eqoxide#517), `None` = no fog (respect the zone's
     /// actual OP_NewZone values — see `GameState::zone_fog`).
@@ -450,6 +454,9 @@ impl SceneState {
             loot_active: gs.loot_session_active,
             player_dead: gs.player_dead,
             killed_by: gs.killed_by.clone(),
+            player_id: gs.player_id,
+            floating_text: gs.floating_text.iter()
+                .filter(|f| f.born.elapsed() < eqoxide_core::game_state::FLOATING_TEXT_LIFETIME).cloned().collect(),
             zone_id: gs.world.zone_id,
             zone_fog: gs.world.zone_fog,
             eq_clock: gs.world.eq_clock,
