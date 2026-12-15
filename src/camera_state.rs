@@ -18,6 +18,9 @@ pub const RADIUS_MIN:    f32 = 20.0;
 pub const RADIUS_MAX:    f32 = 500.0;
 const DESIRED_ELEVATION: f32 = 0.34907; // 20° (default tilt; restored only by F9/R/reset)
 const DESIRED_RADIUS:    f32 = 80.0;
+/// Zoomed in closer than this, the camera sits inside the character and the local body is hidden
+/// (first-person view, #1240).
+pub const FIRST_PERSON_RADIUS: f32 = 5.0;
 /// How high above the player's feet the camera looks. Humanoids are ~20 EQ units
 /// tall, so 5 units targets roughly the mid-torso.
 const LOOK_TARGET_Z:     f32 = 5.0;
@@ -133,6 +136,9 @@ pub struct CameraState {
     pub mode:            CameraMode,
 }
 
+/// True when the zoom is close enough that the local character's body should not be drawn.
+pub fn is_first_person(radius: f32) -> bool { radius < FIRST_PERSON_RADIUS }
+
 impl CameraState {
     /// Initialise in AutoFollow mode, pointed at `player_pos` from behind `heading_deg`.
     pub fn new(player_pos: [f32; 3], heading_deg: f32) -> Self {
@@ -198,6 +204,13 @@ impl CameraState {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn first_person_starts_below_the_threshold() {
+        assert!(super::is_first_person(0.5));
+        assert!(!super::is_first_person(super::FIRST_PERSON_RADIUS));
+        assert!(!super::is_first_person(super::DESIRED_RADIUS));
+    }
+
     use super::*;
     use std::f32::consts::{PI, TAU};
 

@@ -2224,6 +2224,7 @@ impl App {
         );
 
         let prof_render = crate::profiling::Stopwatch::start();
+        self.scene.hide_player = crate::camera_state::is_first_person(self.camera.radius);
         renderer.render_frame(&mut enc, &view, &self.scene, cam_eye, cam_target, dt);
         let dur_render = prof_render.elapsed();
 

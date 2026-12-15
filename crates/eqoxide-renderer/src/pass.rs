@@ -1311,6 +1311,7 @@ pub fn encode_player_pass(
     use crate::models::race_to_archetype;
     use crate::gpu::{EntityUniform, GpuModel};
 
+    if scene.hide_player { return; }
     if !scene.player_race.is_empty() {
         let archetype = race_to_archetype(&scene.player_race);
 
