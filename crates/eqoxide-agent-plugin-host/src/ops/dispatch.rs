@@ -83,6 +83,7 @@ pub(crate) async fn run(s: OpState, op: Op) -> OpResult {
         Op::InteractWalk => interact::post_walk(s).await,
         Op::InteractDialogue(a) => interact::post_dialogue(s, a).await,
         Op::InteractRead(a) => interact::post_read(s, a).await,
+        Op::InteractRez(a) => interact::post_rez(s, a).await,
 
         Op::ObserveInventory => observe::get_inventory(s).await,
         Op::ObserveMessages(a) => observe::get_messages(s, a).await,
@@ -93,6 +94,7 @@ pub(crate) async fn run(s: OpState, op: Op) -> OpResult {
         Op::ObserveZoneEntrances => observe::get_zone_entrances(s).await,
         Op::ObserveZoneExits => observe::get_zone_exits(s).await,
         Op::ObserveItemText => observe::get_item_text(s).await,
+        Op::ObserveRezOffer => observe::get_rez_offer(s).await,
         Op::ObserveWho => observe::get_who(s).await,
         Op::ObserveFrame => observe::get_frame(s).await,
 

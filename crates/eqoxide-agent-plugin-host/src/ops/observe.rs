@@ -125,6 +125,18 @@ pub(super) async fn get_item_text(s: OpState) -> OpResult {
 }
 
 
+/// `observe.rez_offer` — the resurrection offer waiting on `interact.rez`, or `{"offer": null}`.
+/// The experience it would restore is not in the packet, so it is not reported. (#1236)
+pub(super) async fn get_rez_offer(s: OpState) -> OpResult {
+    let offer = s.player().rez_offer.map(|o| reply::RezOfferDetail {
+        rezzer: o.rezzer, corpse: o.corpse, spell_id: o.spell_id, zone_id: o.zone_id,
+        instance_id: o.instance_id, x: o.x, y: o.y, z: o.z,
+    });
+    let snapshot_age_ms = s.health().snapshot_age_ms;
+    ok(reply::RezOffer { offer, snapshot_age_ms })
+}
+
+
 /// `observe.who` — server-wide `/who all` roster of everyone currently online. Triggers an
 /// OP_WhoAllRequest and awaits the OP_WhoAllResponse (so an agent can see which fellow agents/players
 /// are online before coordinating). Returns `{online: [{name, level, class, race, zone_id, guild,

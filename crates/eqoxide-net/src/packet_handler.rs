@@ -73,6 +73,7 @@ pub fn apply_packet(gs: &mut GameState, packet: &AppPacket) {
         OP_GROUP_DISBAND_OTHER  => apply_group_disband_other(gs, p),
         OP_GROUP_LEADER_CHANGE  => apply_group_leader_change(gs, p),
         OP_GROUP_INVITE         => apply_group_invite(gs, p),
+        OP_REZZ_REQUEST         => apply_rez_request(gs, p),
         OP_GROUP_ACKNOWLEDGE    => apply_group_acknowledge(gs, p),
         OP_CHAR_INVENTORY       => apply_char_inventory(gs, p),
         OP_ITEM_PACKET          => apply_item_packet(gs, p),
@@ -811,6 +812,17 @@ fn apply_group_invite(gs: &mut GameState, p: &[u8]) {
     gs.pending_invite = Some(inviter_name.clone());
     gs.push_event("group", "invite_received", &inviter_name, true, &format!("{inviter_name} invited you to a group"));
     gs.log_msg("group", &format!("{inviter_name} invited you to a group"));
+}
+
+/// OP_RezzRequest (received) — someone cast a resurrection on our corpse; held until answered by
+/// `interact.rez`. A packet that is not a whole `Resurrect_Struct` is dropped: the server would
+/// reject the answer built from it.
+fn apply_rez_request(gs: &mut GameState, p: &[u8]) {
+    let Some(offer) = parse_rez_offer(p) else { return };
+    let msg = format!("{} offers to resurrect you", offer.rezzer);
+    gs.push_event("rez", "offered", &offer.rezzer, true, &msg);
+    gs.log_msg("rez", &msg);
+    gs.rez_offer = Some(offer);
 }
 
 /// OP_GroupAcknowledge — 4-byte, no fields. Server→client only; purely a "you joined" UI trigger.
@@ -3671,7 +3683,7 @@ mod tests {
                 apply_task_select_window, TASK_ACTIVITY_SHORT_LEN, TASK_ACTIVITY_LONG_MIN_LEN,
                 strip_say_links, SAY_LINK_BODY_SIZE, SIZE_DEATH, SIZE_NEW_ZONE,
                 apply_group_update_b, apply_group_join, apply_group_disband_you,
-                apply_group_disband_other, apply_group_leader_change, apply_group_invite, apply_group_acknowledge};
+                apply_group_disband_other, apply_group_leader_change, apply_group_invite, apply_group_acknowledge, apply_rez_request};
     use crate::protocol::enc_eq19;
     use crate::wire::WireReader;
     use eqoxide_core::game_state::{ActivityProgress, GameState, Entity, TaskStatus};
@@ -9359,6 +9371,24 @@ mod tests {
         p[0..6].copy_from_slice(b"Sariel"); // invitee is someone else
         apply_group_invite(&mut gs, &p);
         assert!(gs.pending_invite.is_none());
+    }
+
+    #[test]
+    fn apply_rez_request_holds_the_offer_and_a_short_packet_is_ignored_1236() {
+        let mut gs = GameState::new();
+        apply_rez_request(&mut gs, &[0u8; 100]);
+        assert!(gs.rez_offer.is_none(), "a short packet cannot be answered, so it is no offer");
+
+        let mut p = vec![0u8; 236];
+        p[92..98].copy_from_slice(b"Cleric");
+        apply_rez_request(&mut gs, &p);
+        assert_eq!(gs.rez_offer.as_ref().map(|o| o.rezzer.as_str()), Some("Cleric"));
+        assert_eq!(gs.chat_events.back().unwrap().kind, "offered");
+
+        // A second offer replaces the first: only the newest can be answered.
+        p[92..98].copy_from_slice(b"Druid\0");
+        apply_rez_request(&mut gs, &p);
+        assert_eq!(gs.rez_offer.as_ref().map(|o| o.rezzer.as_str()), Some("Druid"));
     }
 
     #[test]

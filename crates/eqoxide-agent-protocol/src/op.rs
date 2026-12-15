@@ -100,6 +100,8 @@ pub enum Op {
     InteractDialogue(InteractDialogue),
     #[serde(rename = "interact.read")]
     InteractRead(InteractRead),
+    #[serde(rename = "interact.rez")]
+    InteractRez(InteractRez),
 
     #[serde(rename = "observe.inventory")]
     ObserveInventory,
@@ -119,6 +121,8 @@ pub enum Op {
     ObserveZoneExits,
     #[serde(rename = "observe.item_text")]
     ObserveItemText,
+    #[serde(rename = "observe.rez_offer")]
+    ObserveRezOffer,
     #[serde(rename = "observe.who")]
     ObserveWho,
     #[serde(rename = "observe.frame")]
@@ -294,6 +298,14 @@ pub struct InteractRead {
     pub slot: i32,
 }
 
+/// `interact.rez`: answer the pending resurrection offer (`observe.rez_offer`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InteractRez {
+    /// `true` accepts the resurrection, `false` declines it.
+    pub accept: bool,
+}
+
 /// `observe.messages`: read the message log.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -314,6 +326,7 @@ pub enum EventCategory {
     Loot,
     Merchant,
     Navigate,
+    Rez,
 }
 
 impl EventCategory {
@@ -327,6 +340,7 @@ impl EventCategory {
             EventCategory::Loot => "loot",
             EventCategory::Merchant => "merchant",
             EventCategory::Navigate => "navigate",
+            EventCategory::Rez => "rez",
         }
     }
 }
@@ -382,7 +396,7 @@ impl Op {
                 | Op::TrainerOpen(_) | Op::TrainerTrain(_) | Op::TrainerClose | Op::CombatMemorize(_)
                 | Op::CombatScribe(_) | Op::InteractHail(_) | Op::InteractSay(_) | Op::InteractLoot(_)
                 | Op::InteractGive(_) | Op::InteractClickDoor(_) | Op::InteractRun | Op::InteractWalk
-                | Op::InteractDialogue(_) | Op::InteractRead(_)
+                | Op::InteractDialogue(_) | Op::InteractRead(_) | Op::InteractRez(_)
         )
     }
 
@@ -492,7 +506,7 @@ mod tests {
 
     #[test]
     fn every_category_reads_and_names_itself() {
-        for name in ["action", "chat", "combat", "group", "loot", "merchant", "navigate"] {
+        for name in ["action", "chat", "combat", "group", "loot", "merchant", "navigate", "rez"] {
             let op = Op::from_wire("events.read", Some(json!({"category": name}))).unwrap();
             let Op::EventsRead(read) = op else { panic!("not events.read") };
             assert_eq!(read.category.unwrap().as_str(), name);

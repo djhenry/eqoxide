@@ -1387,6 +1387,7 @@ impl ActionLoop {
         self.drain_combat(stream, gs);
         self.drain_pet(stream, gs);
         self.drain_read_book(stream, gs);
+        self.drain_rez(stream, gs);
         self.drain_guild(stream, gs);
         self.drain_cast(stream, gs);
         self.drain_mem_spell(stream, gs);
@@ -1913,6 +1914,21 @@ impl ActionLoop {
                 }));
             }
         }
+    }
+
+    /// `interact.rez {accept}` (#1236): answer the held resurrection offer with OP_RezzAnswer. The
+    /// offer is consumed either way. The `rez` event means the answer was sent, not that the server
+    /// honored it; an accepted rez is completed server-side.
+    fn drain_rez(&mut self, stream: &mut EqStream, gs: &mut GameState) {
+        let Some(accept) = self.command.take_rez() else { return };
+        let Some(offer) = gs.rez_offer.take() else {
+            self.command.refuse_drained(Action::InteractRez, "no_rez_offer");
+            return;
+        };
+        stream.send_app_packet(OP_REZZ_ANSWER, &build_rez_answer(&offer, accept));
+        let verb = if accept { "accepted" } else { "declined" };
+        gs.push_event("rez", verb, &offer.rezzer, true, &format!("You {verb} {}'s resurrection", offer.rezzer));
+        tracing::info!("EQ: rez {verb} from '{}' spell={}", offer.rezzer, offer.spell_id);
     }
 
     fn drain_read_book(&mut self, stream: &mut EqStream, gs: &mut GameState) {
@@ -4533,6 +4549,39 @@ mod tests {
     fn new_loop() -> ActionLoop {
         let g: eqoxide_ipc::GroupShared = std::sync::Arc::new(std::sync::Mutex::new(eqoxide_ipc::GroupSnapshot::default()));
         test_action_loop(g)
+    }
+
+    /// `interact.rez` sends exactly the held 236-byte struct back with only `action` changed, and
+    /// consumes the offer; with no offer the drain refuses and sends nothing (#1236).
+    #[tokio::test]
+    async fn drain_rez_answers_the_held_offer_and_refuses_without_one_1236() {
+        for accept in [true, false] {
+            let mut nav = new_loop();
+            let mut gs = GameState::new();
+            let mut p = vec![0u8; 236];
+            p[92..98].copy_from_slice(b"Cleric");
+            p[4] = 7;
+            gs.rez_offer = parse_rez_offer(&p);
+            assert!(gs.rez_offer.is_some());
+            let (mut stream, _rx) = crate::transport::test_stream(0, 0).await;
+            nav.command.request_rez(accept);
+            nav.drain_rez(&mut stream, &mut gs);
+            let sent = stream.sent_app_packets();
+            assert_eq!(sent.len(), 1, "accept={accept}");
+            assert_eq!(sent[0].0, OP_REZZ_ANSWER);
+            assert_eq!(sent[0].1.len(), 236);
+            assert_eq!(sent[0].1[224], u8::from(accept));
+            assert_eq!(&sent[0].1[..224], &p[..224]);
+            assert!(gs.rez_offer.is_none(), "the offer is consumed");
+            assert_eq!(gs.chat_events.back().unwrap().kind, if accept { "accepted" } else { "declined" });
+        }
+
+        let mut nav = new_loop();
+        let mut gs = GameState::new();
+        let (mut stream, _rx) = crate::transport::test_stream(0, 0).await;
+        nav.command.request_rez(true);
+        nav.drain_rez(&mut stream, &mut gs);
+        assert!(stream.sent_app_packets().is_empty(), "no offer, nothing on the wire");
     }
 
     /// A command can become invalid after op validation. Its own request must receive

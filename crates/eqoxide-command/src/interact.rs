@@ -99,6 +99,12 @@ impl CommandState {
         self.enqueue(&self.interact.read_book, slot, false, Action::InteractReadBook)
     }
 
+    /// Answer the held resurrection offer (POST /v1/interact/rez): `true` accepts, `false`
+    /// declines. The drain sends OP_RezzAnswer. (#1236)
+    pub fn request_rez(&self, accept: bool) -> bool {
+        self.enqueue(&self.interact.rez_answer, accept, false, Action::InteractRez)
+    }
+
     // ── take_* : the MODEL (`ActionLoop`'s drains) drains these once per tick ─────────────────────
 
     /// Drain a pending hail request as `(display_name, spawn_id)`.
@@ -153,6 +159,11 @@ impl CommandState {
     /// Drain a pending read-book request (inventory wire slot).
     pub fn take_read_book(&self) -> Option<i32> {
         self.dequeue(&self.interact.read_book)
+    }
+
+    /// Drain a pending resurrection answer (`true` = accept).
+    pub fn take_rez(&self) -> Option<bool> {
+        self.dequeue(&self.interact.rez_answer)
     }
 }
 

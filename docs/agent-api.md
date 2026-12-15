@@ -228,7 +228,7 @@ groups are calls.
 | Group | Verbs | Calls (full list and bodies in [agent-ops.md](agent-ops.md)) |
 |---|---|---|
 | combat | `Combat::*` | `combat.memorize`, `combat.scribe` |
-| interact | `Interact::Sit/Stand` | `interact.` `hail`, `say`, `loot`, `give`, `click_door`, `read`, `dialogue`, `run`, `walk` |
+| interact | `Interact::Sit/Stand` | `interact.` `hail`, `say`, `loot`, `give`, `click_door`, `read`, `dialogue`, `run`, `walk`, `rez` |
 | lifecycle | `Lifecycle::Respawn/Camp/Exit` | none |
 | inventory | `Inventory::Move` (also equips/unequips), `Destroy`, `Consume` | read: `observe.inventory` |
 | chat | `Chat::Tell/Ooc/Shout/Group/Guild` | read: `observe.messages`, `events.read` |
@@ -236,7 +236,7 @@ groups are calls.
 | merchant | none | `merchant.` `open`, `close`, `buy`, `sell`, `list` |
 | quests | none | `quests.` `log`, `completed`, `offers`, `accept`, `decline`, `cancel` |
 | trainer, group, guild, social | none | `trainer.`, `group.`, `guild.` and `social.` ops |
-| observe | none | `observe.` `inventory`, `messages`, `dialogue`, `spells`, `skills`, `doors`, `zone_entrances`, `zone_exits`, `item_text`, `who` |
+| observe | none | `observe.` `inventory`, `messages`, `dialogue`, `spells`, `skills`, `doors`, `zone_entrances`, `zone_exits`, `item_text`, `who`, `rez_offer` |
 
 ### Malformed input
 

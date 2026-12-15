@@ -97,6 +97,8 @@ pub(crate) struct PlayerState {
     /// Text of the most recently read book/note (OP_ReadBook reply), newline-decoded. None until a
     /// book is read. Surfaced via `observe.item_text` so an agent can read a quest note (#288).
     pub book_text:          Option<String>,
+    /// The resurrection offer awaiting `interact.rez`, if any (#1236).
+    pub rez_offer:          Option<eqoxide_core::game_state::RezOffer>,
 }
 
 impl PlayerState {
@@ -126,6 +128,7 @@ impl PlayerState {
             coin:       gs.coin,
             coin_verified: gs.coin_verified(),
             book_text:       gs.last_book_text.clone(),
+            rez_offer:       gs.rez_offer.clone(),
         }
     }
 }
