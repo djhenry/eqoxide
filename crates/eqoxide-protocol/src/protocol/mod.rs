@@ -27,6 +27,7 @@ mod chat;
 mod world;
 mod rez;
 mod ground;
+mod ability;
 
 pub use combat::*;
 pub use spells::*;
@@ -41,6 +42,7 @@ pub use chat::*;
 pub use world::*;
 pub use rez::*;
 pub use ground::*;
+pub use ability::*;
 
 // ── Transport-layer opcodes ────────────────────────────────────────────────
 

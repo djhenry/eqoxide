@@ -32,6 +32,7 @@ action_labels! {
     CombatCastAwait       => combat.cast_await,
     CombatMemSpell        => combat.mem_spell,
     CombatPetCmd          => combat.pet_cmd,
+    CombatAbility         => combat.ability,
     MerchantBuy           => merchant.buy,
     MerchantBuyAwait      => merchant.buy_await,
     MerchantSell          => merchant.sell,

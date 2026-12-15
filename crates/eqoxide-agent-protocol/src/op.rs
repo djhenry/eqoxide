@@ -77,6 +77,8 @@ pub enum Op {
     #[serde(rename = "trainer.close")]
     TrainerClose,
 
+    #[serde(rename = "combat.ability")]
+    CombatAbility(CombatAbility),
     #[serde(rename = "combat.memorize")]
     CombatMemorize(CombatMemorize),
     #[serde(rename = "combat.scribe")]
@@ -214,6 +216,18 @@ pub struct TrainerOpen {
 #[serde(deny_unknown_fields)]
 pub struct TrainerTrain {
     pub skill_id: u32,
+}
+
+/// `combat.ability`: trigger a skill ability (#1227).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CombatAbility {
+    /// One of `bind_wound`, `sneak`, `hide`, `feign_death`, `forage`, `mend`, `taunt`, `disarm`.
+    pub ability: String,
+    /// Spawn id the ability acts on. Defaults to the current target; `bind_wound` falls back to
+    /// yourself, the others that need a target are refused without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<u32>,
 }
 
 /// `combat.memorize`: memorize a scribed spell into a gem.
@@ -409,7 +423,7 @@ impl Op {
                 | Op::GroupMakeLeader(_) | Op::GuildInvite(_) | Op::GuildAccept | Op::GuildLeave
                 | Op::GuildRemove(_) | Op::MerchantOpen(_) | Op::MerchantClose | Op::MerchantBuy(_)
                 | Op::MerchantSell(_) | Op::QuestsAccept(_) | Op::QuestsDecline | Op::QuestsCancel(_)
-                | Op::TrainerOpen(_) | Op::TrainerTrain(_) | Op::TrainerClose | Op::CombatMemorize(_)
+                | Op::TrainerOpen(_) | Op::TrainerTrain(_) | Op::TrainerClose | Op::CombatMemorize(_) | Op::CombatAbility(_)
                 | Op::CombatScribe(_) | Op::InteractHail(_) | Op::InteractSay(_) | Op::InteractLoot(_)
                 | Op::InteractGive(_) | Op::InteractClickDoor(_) | Op::InteractRun | Op::InteractWalk
                 | Op::InteractDialogue(_) | Op::InteractRead(_) | Op::InteractRez(_)

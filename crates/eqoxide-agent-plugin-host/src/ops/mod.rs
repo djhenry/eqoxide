@@ -101,6 +101,8 @@ pub(crate) struct PlayerState {
     pub rez_offer:          Option<eqoxide_core::game_state::RezOffer>,
     /// Objects the server placed in this zone, nearest-id first (#1229).
     pub ground_objects:     Vec<eqoxide_core::game_state::GroundObject>,
+    /// The currently targeted spawn id, for `combat.ability`'s default target (#1227).
+    pub target_id:          Option<u32>,
 }
 
 impl PlayerState {
@@ -132,6 +134,7 @@ impl PlayerState {
             book_text:       gs.last_book_text.clone(),
             rez_offer:       gs.rez_offer.clone(),
             ground_objects:  gs.ground_objects.values().cloned().collect(),
+            target_id:       gs.target_id,
         }
     }
 }
