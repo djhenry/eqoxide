@@ -258,6 +258,10 @@ fn main() {
         read_book:      Arc::new(Mutex::new(None)),
         // POST /v1/interact/rez request slot (#1236): accept (true) / decline (false) a rez offer.
         rez_answer:     Arc::new(Mutex::new(None)),
+        // #1233: /assist, /random, /emote request slots.
+        assist:         Arc::new(Mutex::new(None)),
+        random:         Arc::new(Mutex::new(None)),
+        emote:          Arc::new(Mutex::new(None)),
     };
     let chat = ipc::ChatSlots {
         chat_events: Arc::new(Mutex::new(Vec::new())),
