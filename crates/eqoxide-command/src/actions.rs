@@ -56,6 +56,7 @@ action_labels! {
     SocialRandom          => interact.random,
     ChatEmote             => interact.emote,
     SocialPresence        => interact.presence,
+    TradeskillCombine     => interact.combine,
     QuestAcceptTask       => quest.accept_task,
     QuestCancelTask       => quest.cancel_task,
     GroupInvite           => group.group_invite,
