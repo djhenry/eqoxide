@@ -1,7 +1,7 @@
 //! `interact.*` — NPC/world interaction: hail, say, loot, give (turn-in), doors, sit/stand.
 
 use crate::ops::wire::{accepted, conflict, invalid, not_found, ok, ok_text, OpError, OpResult};
-use eqoxide_agent_protocol::op::{InteractHail, InteractSay, InteractLoot, InteractGive, InteractClickDoor, InteractDialogue, InteractRead};
+use eqoxide_agent_protocol::op::{InteractHail, InteractSay, InteractLoot, InteractGive, InteractClickDoor, InteractDialogue, InteractRead, InteractRez};
 use tokio::sync::oneshot;
 use std::time::Duration;
 use eqoxide_command::{CommandResult, GiveOk};
@@ -42,6 +42,7 @@ const BUSY_DOOR: &str = "a door click is already queued and undrained — retry 
 // strictly more authoritative than the one it replaces.
 const BUSY_RUN_MODE: &str = "a run/walk toggle is already queued and undrained — retry in a moment (it was NOT queued)";
 const BUSY_DIALOGUE: &str = "a dialogue click is already queued and undrained — retry in a moment (it was NOT queued)";
+const BUSY_REZ: &str = "a resurrection answer is already queued and undrained — retry in a moment (it was NOT queued)";
 const BUSY_READ: &str = "a book read is already queued and undrained — retry in a moment (it was NOT queued)";
 
 
@@ -65,6 +66,19 @@ pub(super) async fn post_read(s: OpState, b: InteractRead) -> OpResult {
         Some(false) => conflict(format!("item in slot {} is not readable", b.slot)),
         None => not_found(format!("no item in slot {}", b.slot)),
     }
+}
+
+/// `interact.rez` — answer the pending resurrection offer from `observe.rez_offer`. Body:
+/// `{"accept": true|false}`. Refused with a conflict when no offer is pending, so an agent never
+/// believes it declined something that was not there. (#1236)
+pub(super) async fn post_rez(s: OpState, b: InteractRez) -> OpResult {
+    require_live_session(&s)?;
+    if s.player().rez_offer.is_none() {
+        return conflict("no resurrection offer is pending".to_string());
+    }
+    if let Some(busy) = s.command.request_rez(b.accept).refused(BUSY_REZ) { return Err(busy); }
+    tracing::info!("rez: queued answer accept={}", b.accept);
+    ok_text(if b.accept { "accepting resurrection" } else { "declining resurrection" }.to_string())
 }
 
 /// `interact.dialogue` — click one of the NPC-dialogue choices from GET
@@ -530,6 +544,48 @@ mod tests {
         state.inventory_slots.inventory.lock().unwrap().push(eqoxide_core::game_state::InvItem {
             slot, item_id: 13073, name: name.into(), charges: 1, ..Default::default()
         });
+    }
+
+    // --- resurrection offers (#1236) ----
+
+    fn seed_rez_offer(state: &crate::ops::OpState) {
+        crate::ops::testkit::set_gs(state, |gs| {
+            gs.rez_offer = Some(eqoxide_core::game_state::RezOffer {
+                rezzer: "Cleric".into(), corpse: "Me's corpse".into(), spell_id: 1524,
+                raw: vec![0; 236], ..Default::default()
+            });
+        });
+    }
+
+    #[tokio::test]
+    async fn rez_with_no_offer_is_409_and_queues_nothing() {
+        let state = empty_state();
+        let command = state.command.clone();
+        let resp = post(&state, "/rez", Some(r#"{"accept":true}"#)).await;
+        assert_eq!(resp.status, CallStatus::Conflict);
+        assert_eq!(command.take_rez(), None, "an answer to no offer must not be queued");
+    }
+
+    #[tokio::test]
+    async fn rez_with_offer_queues_the_answer() {
+        for accept in [true, false] {
+            let state = empty_state();
+            seed_rez_offer(&state);
+            let command = state.command.clone();
+            let resp = post(&state, "/rez", Some(&format!(r#"{{"accept":{accept}}}"#))).await;
+            assert_eq!(resp.status, CallStatus::Ok);
+            assert_eq!(command.take_rez(), Some(accept));
+        }
+    }
+
+    #[tokio::test]
+    async fn rez_without_accept_is_400() {
+        let state = empty_state();
+        seed_rez_offer(&state);
+        let command = state.command.clone();
+        let resp = post(&state, "/rez", Some("{}")).await;
+        assert_eq!(resp.status, CallStatus::Invalid);
+        assert_eq!(command.take_rez(), None, "an answer with no verdict must not default to either");
     }
 
     // --- run/walk (#625): the toggle queues an intent for action_loop to send OP_SetRunMode ----

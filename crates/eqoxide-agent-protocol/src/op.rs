@@ -100,6 +100,8 @@ pub enum Op {
     InteractDialogue(InteractDialogue),
     #[serde(rename = "interact.read")]
     InteractRead(InteractRead),
+    #[serde(rename = "interact.rez")]
+    InteractRez(InteractRez),
 
     #[serde(rename = "observe.inventory")]
     ObserveInventory,
@@ -119,6 +121,8 @@ pub enum Op {
     ObserveZoneExits,
     #[serde(rename = "observe.item_text")]
     ObserveItemText,
+    #[serde(rename = "observe.rez_offer")]
+    ObserveRezOffer,
     #[serde(rename = "observe.who")]
     ObserveWho,
     #[serde(rename = "observe.frame")]
@@ -294,6 +298,14 @@ pub struct InteractRead {
     pub slot: i32,
 }
 
+/// `interact.rez`: answer the pending resurrection offer (`observe.rez_offer`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InteractRez {
+    /// `true` accepts the resurrection, `false` declines it.
+    pub accept: bool,
+}
+
 /// `observe.messages`: read the message log.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -382,7 +394,7 @@ impl Op {
                 | Op::TrainerOpen(_) | Op::TrainerTrain(_) | Op::TrainerClose | Op::CombatMemorize(_)
                 | Op::CombatScribe(_) | Op::InteractHail(_) | Op::InteractSay(_) | Op::InteractLoot(_)
                 | Op::InteractGive(_) | Op::InteractClickDoor(_) | Op::InteractRun | Op::InteractWalk
-                | Op::InteractDialogue(_) | Op::InteractRead(_)
+                | Op::InteractDialogue(_) | Op::InteractRead(_) | Op::InteractRez(_)
         )
     }
 

@@ -1193,6 +1193,9 @@ pub type CancelTaskReq = Arc<Mutex<Option<u32>>>;
 /// slot of the item to read. The net thread takes it, looks up the item's Filename in gs.inventory,
 /// and sends OP_ReadBook; the server replies with the text (surfaced via /v1/observe/item_text). (#288)
 pub type ReadBookReq = Arc<Mutex<Option<i32>>>;
+/// `POST /v1/interact/rez {"accept":bool}` request slot (#1236): `true` accepts the held
+/// resurrection offer, `false` declines it. The drain answers with OP_RezzAnswer.
+pub type RezAnswerReq = Arc<Mutex<Option<bool>>>;
 
 /// One group member's live view for GET /v1/group/roster (role badges are read-only display
 /// flags pushed by the server — not settable via this API in v1).
@@ -1708,6 +1711,7 @@ pub struct InteractSlots {
     pub dialogue:       DialogueShared,
     pub dialogue_click: DialogueClickReq,
     pub read_book:      ReadBookReq,
+    pub rez_answer:     RezAnswerReq,
 }
 
 /// `/v1/quests/*`: the native Task-system log/offers/history plus accept/cancel requests.

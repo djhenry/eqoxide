@@ -553,6 +553,28 @@ pub struct GroupMember {
     pub offline: bool,
 }
 
+/// A resurrection offer the server is waiting on us to answer (OP_RezzRequest, #1236).
+///
+/// `raw` is the whole Resurrect_Struct the server sent: the answer is that same struct echoed back
+/// with only its `action` word changed, so the bytes are kept rather than re-synthesised from the
+/// parsed fields. The experience the corpse would restore is NOT in the packet (the server holds it
+/// as `PendingRezzXP`), so it is not here.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RezOffer {
+    /// Who cast the resurrection.
+    pub rezzer: String,
+    /// The corpse being raised (ours).
+    pub corpse: String,
+    pub spell_id: u32,
+    pub zone_id: u16,
+    pub instance_id: u16,
+    /// Corpse location (x, y, z): the server sends y then x on the wire.
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    pub raw: Vec<u8>,
+}
+
 /// One clickable NPC-dialogue choice parsed from a saylink embedded in an NPC message.
 ///
 /// EQ NPCs offer interactive choices as "saylinks" — links woven into their dialogue text (the
@@ -1421,6 +1443,9 @@ pub struct GameState {
     /// Pending offers from an open task-selector window (OP_TaskSelectWindow). Replaced wholesale
     /// on each new window; cleared after an accept/decline is sent.
     pub task_offers: Vec<TaskOffer>,
+    /// A resurrection offer awaiting `interact.rez` (OP_RezzRequest). Zone-scoped: the server holds
+    /// the pending rez on the zone's client object, so it dies with the zone and so must this (#1236).
+    pub rez_offer: Option<RezOffer>,
     /// Completed-task history with titles, from OP_CompletedTasks (server sends the full record,
     /// not bare ids — see `apply_completed_tasks`).
     pub completed_task_history: Vec<CompletedTaskEntry>,
@@ -1661,6 +1686,9 @@ impl GameState {
         // from THIS zone's NPC, so without this clear a stale offer (and its stale `npc_id`)
         // survives indefinitely, not just for the zone-in window.
         self.task_offers.clear();
+        // A pending resurrection offer lives on the zone server's client object, which does not
+        // survive the zone line, so an answer sent after it would be rejected as unexpected (#1236).
+        self.rez_offer = None;
         // An open guildmaster-training window: the trainer's spawn id plus the caps IT offers.
         // Exposed as `player.trainer_open`/`player.trainer_skills` on the agent observation and read by
         // POST /v1/trainer/train, which addresses OP_GMTrainSkill to `trainer_open` — a stale id
@@ -3852,6 +3880,16 @@ pub(crate) mod tests {
              produce it");
     }
 
+    /// #1236 — a pending resurrection offer lives on the zone server's client object, so it must
+    /// not survive a zone-in: `interact.rez` would answer an offer the new zone never made.
+    #[test]
+    fn begin_zone_in_clears_a_pending_rez_offer_1236() {
+        let mut gs = GameState::new();
+        gs.rez_offer = Some(crate::game_state::RezOffer { rezzer: "Cleric".into(), ..Default::default() });
+        gs.begin_zone_in();
+        assert!(gs.rez_offer.is_none());
+    }
+
     /// #941 (2/6) — the departed zone's trainer window must NOT survive a zone-in.
     ///
     /// `trainer_open` is a guildmaster's SPAWN id and `trainer_skills` are the caps THAT trainer
@@ -4098,7 +4136,7 @@ pub(crate) mod tests {
             loot_last_activity: _, loot_end_requested_at: _, loot_queued_at: _,
             loot_defensive_close_at: _,
             combat_anims: _, recent_attackers: _,
-            task_offers: _,
+            task_offers: _, rez_offer: _,
 
             // ── NOT ZONE-SCOPED: survives a zone line by design. ──
             // Drained by `ActionLoop::tick` every tick; a stale ack matches no held request.

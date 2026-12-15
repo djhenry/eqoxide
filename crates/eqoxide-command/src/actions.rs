@@ -50,6 +50,7 @@ action_labels! {
     InteractRunMode       => interact.run_mode,
     InteractDialogueClick => interact.dialogue_click,
     InteractReadBook      => interact.read_book,
+    InteractRez           => interact.rez_answer,
     QuestAcceptTask       => quest.accept_task,
     QuestCancelTask       => quest.cancel_task,
     GroupInvite           => group.group_invite,

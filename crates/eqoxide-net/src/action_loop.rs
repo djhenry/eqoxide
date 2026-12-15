@@ -1387,6 +1387,7 @@ impl ActionLoop {
         self.drain_combat(stream, gs);
         self.drain_pet(stream, gs);
         self.drain_read_book(stream, gs);
+        self.drain_rez(stream, gs);
         self.drain_guild(stream, gs);
         self.drain_cast(stream, gs);
         self.drain_mem_spell(stream, gs);
@@ -1913,6 +1914,20 @@ impl ActionLoop {
                 }));
             }
         }
+    }
+
+    /// `interact.rez {accept}` (#1236): answer the held resurrection offer with OP_RezzAnswer. The
+    /// offer is consumed either way; the server then completes an accepted rez with OP_RezzComplete.
+    fn drain_rez(&mut self, stream: &mut EqStream, gs: &mut GameState) {
+        let Some(accept) = self.command.take_rez() else { return };
+        let Some(offer) = gs.rez_offer.take() else {
+            self.command.refuse_drained(Action::InteractRez, "no_rez_offer");
+            return;
+        };
+        stream.send_app_packet(OP_REZZ_ANSWER, &build_rez_answer(&offer, accept));
+        let verb = if accept { "accepted" } else { "declined" };
+        gs.push_event("rez", verb, &offer.rezzer, true, &format!("You {verb} {}'s resurrection", offer.rezzer));
+        tracing::info!("EQ: rez {verb} from '{}' spell={}", offer.rezzer, offer.spell_id);
     }
 
     fn drain_read_book(&mut self, stream: &mut EqStream, gs: &mut GameState) {

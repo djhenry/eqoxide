@@ -318,6 +318,27 @@ pub struct ItemText {
     pub snapshot_age_ms: u64,
 }
 
+/// `observe.rez_offer`. `offer` is `None` when no resurrection is waiting on an answer. The
+/// experience the rez would restore is not on the wire, so it is not reported.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RezOffer {
+    pub offer: Option<RezOfferDetail>,
+    pub snapshot_age_ms: u64,
+}
+
+/// One pending resurrection offer: who cast it, on which corpse, and where the corpse lies.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RezOfferDetail {
+    pub rezzer: String,
+    pub corpse: String,
+    pub spell_id: u32,
+    pub zone_id: u16,
+    pub instance_id: u16,
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+}
+
 /// `observe.frame`. The rendered frame as a PNG, base64 encoded.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Frame {
@@ -605,6 +626,7 @@ pub enum Reply {
     TrainerList(TrainerList),
     Events(Events),
     ItemText(ItemText),
+    RezOffer(RezOffer),
     Who(Who),
     Frame(Frame),
     Inventory(Inventory),
@@ -629,7 +651,7 @@ macro_rules! reply_from {
 
 reply_from!(
     Receipt, GroupRoster, GuildRoster, MerchantList, QuestLog, QuestsCompleted, QuestOffers, Friends,
-    TrainerList, Events, ItemText, Who, Frame, Inventory, Messages, Dialogue, Spells, Skills, Doors,
+    TrainerList, Events, ItemText, RezOffer, Who, Frame, Inventory, Messages, Dialogue, Spells, Skills, Doors,
     ZoneEntrances, ZoneExits,
 );
 
@@ -689,6 +711,7 @@ impl Reply {
             Op::TrainerList => read(body, Reply::TrainerList),
             Op::EventsRead(_) => read(body, Reply::Events),
             Op::ObserveItemText => read(body, Reply::ItemText),
+            Op::ObserveRezOffer => read(body, Reply::RezOffer),
             Op::ObserveWho => read(body, Reply::Who),
             Op::ObserveFrame => read(body, Reply::Frame),
             Op::ObserveInventory => read(body, Reply::Inventory),
@@ -723,6 +746,13 @@ mod tests {
     fn round_trip(op: Op, body: Value) {
         let reply = Reply::decode(&op, body.clone()).expect("body decodes");
         assert_eq!(reply.to_body(), body);
+    }
+
+    #[test]
+    fn rez_offer_replies_keep_their_wire_shape_1236() {
+        round_trip(Op::ObserveRezOffer, json!({"offer":null,"snapshot_age_ms":5}));
+        round_trip(Op::ObserveRezOffer, json!({"offer":{"rezzer":"Cleric","corpse":"c","spell_id":1524,
+            "zone_id":202,"instance_id":0,"x":1.5,"y":-2.0,"z":3.0},"snapshot_age_ms":5}));
     }
 
     #[test]
