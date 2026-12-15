@@ -353,7 +353,7 @@ pub struct ChatEmote {
 pub struct CombatAssist {
     /// Spawn to assist; omit to assist the spawn you currently target.
     pub target: Option<u32>,
-    }
+}
 
 /// `social.presence`: set `/afk` and/or anonymity. At least one field is required.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -363,7 +363,7 @@ pub struct SocialPresence {
     pub afk: Option<bool>,
     /// `"off"`, `"anon"` or `"roleplay"`. Roleplay needs anonymity off first.
     pub anon: Option<String>,
-    }
+}
 
 /// `tradeskill.combine`: combine the items inside a carried container.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
