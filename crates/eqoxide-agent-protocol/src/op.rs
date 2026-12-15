@@ -67,6 +67,12 @@ pub enum Op {
     SocialFriends,
     #[serde(rename = "social.edit_friends")]
     SocialEditFriends(FriendsEdit),
+    #[serde(rename = "social.random")]
+    SocialRandom(SocialRandom),
+    #[serde(rename = "chat.emote")]
+    ChatEmote(ChatEmote),
+    #[serde(rename = "combat.assist")]
+    CombatAssist(CombatAssist),
 
     #[serde(rename = "trainer.open")]
     TrainerOpen(TrainerOpen),
@@ -320,6 +326,31 @@ pub struct InteractRez {
     pub accept: bool,
 }
 
+/// `social.random`: `/random` — roll a number that the server broadcasts to nearby players.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SocialRandom {
+    /// Lower bound; omit both bounds for the server's 0–100 default.
+    pub low: Option<u32>,
+    /// Upper bound.
+    pub high: Option<u32>,
+}
+
+/// `chat.emote`: `/emote` — a custom emote line shown to nearby players.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChatEmote {
+    pub text: String,
+}
+
+/// `combat.assist`: `/assist` — ask the server for the target of a mob or player.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CombatAssist {
+    /// Spawn to assist; omit to assist the spawn you currently target.
+    pub target: Option<u32>,
+}
+
 /// `observe.messages`: read the message log.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -411,6 +442,7 @@ impl Op {
                 | Op::CombatScribe(_) | Op::InteractHail(_) | Op::InteractSay(_) | Op::InteractLoot(_)
                 | Op::InteractGive(_) | Op::InteractClickDoor(_) | Op::InteractRun | Op::InteractWalk
                 | Op::InteractDialogue(_) | Op::InteractRead(_) | Op::InteractRez(_)
+                | Op::SocialRandom(_) | Op::ChatEmote(_) | Op::CombatAssist(_)
         )
     }
 

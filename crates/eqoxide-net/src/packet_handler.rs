@@ -75,6 +75,8 @@ pub fn apply_packet(gs: &mut GameState, packet: &AppPacket) {
         OP_GROUP_INVITE         => apply_group_invite(gs, p),
         OP_REZZ_REQUEST         => apply_rez_request(gs, p),
         OP_BIND_WOUND           => apply_bind_wound(gs, p),
+        OP_ASSIST               => apply_assist_reply(gs, p),
+        OP_RANDOM_REPLY         => apply_random_reply(gs, p),
         OP_GROUP_ACKNOWLEDGE    => apply_group_acknowledge(gs, p),
         OP_CHAR_INVENTORY       => apply_char_inventory(gs, p),
         OP_ITEM_PACKET          => apply_item_packet(gs, p),
@@ -2632,6 +2634,31 @@ fn apply_formatted_message(gs: &mut GameState, payload: &[u8]) {
 /// OP_Emote — world/NPC emote text (some quest flavor, often with [keywords]).
 /// Emote_Struct: type(u32) + message[1024]. type 0xffffffff = animation command (no
 /// useful text); only non-empty custom text is shown, in the NPC dialogue panel.
+/// OP_Assist reply: `EntityId_Struct` naming the assistee's target (0 = none / out of range).
+/// Parked on `gs.assist_reply` — adopting it means sending OP_TargetMouse, which only the action
+/// loop can do (#1233).
+pub(crate) fn apply_assist_reply(gs: &mut GameState, payload: &[u8]) {
+    if payload.len() < 4 {
+        tracing::warn!("EQ: OP_Assist reply runt ({} bytes) — ignored", payload.len());
+        return;
+    }
+    gs.assist_reply = Some(u32::from_le_bytes([payload[0], payload[1], payload[2], payload[3]]));
+}
+
+/// OP_RandomReply: the server's broadcast of a `/random` roll (ours or a nearby player's).
+pub(crate) fn apply_random_reply(gs: &mut GameState, payload: &[u8]) {
+    let Some(r) = parse_random_reply(payload) else {
+        tracing::warn!("EQ: OP_RandomReply runt ({} bytes) — ignored", payload.len());
+        return;
+    };
+    let text = format!(
+        "**A Magic Die is rolled by {}. It could have been any number from {} to {}, but this time it turned up a {}.",
+        r.name, r.low, r.high, r.result
+    );
+    gs.log_msg("random", &text);
+    gs.push_event("chat", "random", &r.name, false, &text);
+}
+
 fn apply_emote(gs: &mut GameState, payload: &[u8]) {
     if payload.len() < 5 { return; }
     let etype = u32::from_le_bytes([payload[0], payload[1], payload[2], payload[3]]);
@@ -5695,6 +5722,25 @@ mod tests {
         p.extend_from_slice(msg.as_bytes());
         p.push(0);
         p
+    }
+
+    #[test]
+    fn assist_and_random_replies_are_parked_and_announced_1233() {
+        let mut gs = GameState::new();
+        super::apply_assist_reply(&mut gs, &[7, 0, 0, 0]);
+        assert_eq!(gs.assist_reply, Some(7));
+        super::apply_assist_reply(&mut gs, &[7]);
+        assert_eq!(gs.assist_reply, Some(7), "a runt leaves the parked reply alone");
+
+        let mut p = vec![0u8; 76];
+        p[0] = 1;
+        p[4] = 6;
+        p[8] = 4;
+        p[12..17].copy_from_slice(b"Jimbo");
+        super::apply_random_reply(&mut gs, &p);
+        let e = gs.chat_events.back().unwrap();
+        assert_eq!((e.kind.as_str(), e.from.as_str()), ("random", "Jimbo"));
+        assert!(e.text.contains("from 1 to 6") && e.text.contains("turned up a 4"), "{}", e.text);
     }
 
     #[test]
