@@ -100,6 +100,7 @@ pub(crate) async fn run(s: OpState, op: Op) -> OpResult {
         Op::ObserveZoneExits => observe::get_zone_exits(s).await,
         Op::ObserveItemText => observe::get_item_text(s).await,
         Op::ObserveRezOffer => observe::get_rez_offer(s).await,
+        Op::ObserveCharacters => observe::get_characters(s).await,
         Op::ObserveWho => observe::get_who(s).await,
         Op::ObserveFrame => observe::get_frame(s).await,
 

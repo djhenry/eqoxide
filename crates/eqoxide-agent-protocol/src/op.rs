@@ -131,6 +131,8 @@ pub enum Op {
     ObserveZoneExits,
     #[serde(rename = "observe.item_text")]
     ObserveItemText,
+    #[serde(rename = "observe.characters")]
+    ObserveCharacters,
     #[serde(rename = "observe.rez_offer")]
     ObserveRezOffer,
     #[serde(rename = "observe.who")]
