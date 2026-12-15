@@ -29,6 +29,7 @@ mod inspect;
 mod rez;
 mod ability;
 mod social_cmds;
+mod tradeskill;
 
 pub use combat::*;
 pub use spells::*;
@@ -45,6 +46,7 @@ pub use inspect::*;
 pub use rez::*;
 pub use ability::*;
 pub use social_cmds::*;
+pub use tradeskill::*;
 
 // ── Transport-layer opcodes ────────────────────────────────────────────────
 

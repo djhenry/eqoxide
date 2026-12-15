@@ -1,7 +1,7 @@
 //! `interact.*` — NPC/world interaction: hail, say, loot, give (turn-in), doors, sit/stand.
 
 use crate::ops::wire::{accepted, conflict, invalid, not_found, ok, ok_text, OpError, OpResult};
-use eqoxide_agent_protocol::op::{InteractHail, InteractSay, InteractLoot, InteractGive, InteractClickDoor, InteractDialogue, InteractRead, InteractRez, InteractInspect, CombatAssist, SocialRandom, ChatEmote};
+use eqoxide_agent_protocol::op::{InteractHail, InteractSay, InteractLoot, InteractGive, InteractClickDoor, InteractDialogue, InteractRead, InteractRez, InteractInspect, CombatAssist, SocialRandom, ChatEmote, SocialPresence, TradeskillCombine};
 use tokio::sync::oneshot;
 use std::time::Duration;
 use eqoxide_command::{CommandResult, GiveOk};
@@ -144,6 +144,80 @@ pub(super) async fn post_emote(s: OpState, b: ChatEmote) -> OpResult {
     }
     if let Some(busy) = s.command.request_emote(text.to_string()).refused(BUSY_EMOTE) { return Err(busy); }
     ok_text(format!("emoting {text}"))
+    }
+
+const BUSY_PRESENCE: &str = "a presence change is already queued and undrained — retry in a moment (it was NOT queued)";
+
+/// `social.presence` — `/afk`, `/anon`, `/roleplay`. `{"afk":bool,"anon":"off"|"anon"|"roleplay"}`,
+/// at least one. Roleplay is refused while anonymity is on (as in eq-client: turn it off first). The
+/// server never echoes either flag back to the sender, so success means "sent". (#1232)
+pub(super) async fn post_presence(s: OpState, b: SocialPresence) -> OpResult {
+    require_live_session(&s)?;
+    if b.afk.is_none() && b.anon.is_none() {
+        return invalid("pass `afk` and/or `anon`");
+    }
+    let anon = match b.anon.as_deref() {
+        None => None,
+        Some("off") => Some(0u8),
+        Some("anon") => Some(1),
+        Some("roleplay") => Some(2),
+        Some(other) => return invalid(format!("unknown anon mode {other:?}: use off, anon or roleplay")),
+    };
+    if anon == Some(2) && s.player().anon_mode == 1 {
+        return conflict("anonymity is on: set anon \"off\" before enabling roleplay".to_string());
+    }
+    if let Some(busy) = s.command.request_presence(b.afk, anon).refused(BUSY_PRESENCE) { return Err(busy); }
+    ok_text("presence change sent (the server does not confirm it back to you; observe.who shows anon)".to_string())
+    }
+
+const BUSY_COMBINE: &str = "a combine is already queued and undrained — retry in a moment (it was NOT queued)";
+
+/// `tradeskill.combine` — combine the items placed inside a carried container. Body:
+/// `{"slot": N}`, the container's general-inventory slot (23-32). Fill the container first with
+/// the Inventory `Move` verb (contents are bag slots 251+, see `observe.inventory`). The server answers
+/// every attempt with an empty ack, so `200` means "sent": the result is the products appearing in
+/// `observe.inventory`/the cursor plus the success/failure line in `observe.messages` (a
+/// `tradeskill/combine_done` event marks the ack). Forges/ovens placed in the world need world
+/// object support (#1229) and are not covered here. (#1228)
+pub(super) async fn post_combine(s: OpState, b: TradeskillCombine) -> OpResult {
+    require_live_session(&s)?;
+    if !(23..=32).contains(&b.slot) {
+        return invalid(format!("slot {} is not a general-inventory slot (23-32)", b.slot));
+    }
+    let (has_bag, has_contents) = {
+        let inv = s.inventory_slots.inventory.lock().unwrap();
+        let lo = eqoxide_core::game_state::bag_wire_slot(b.slot as i32, 0).unwrap_or(i32::MAX);
+        (inv.iter().any(|i| i.slot == b.slot as i32), inv.iter().any(|i| i.slot >= lo && i.slot < lo + 10))
+    };
+    if !has_bag { return not_found(format!("no item in slot {}", b.slot)); }
+    if !has_contents { return conflict(format!("the container in slot {} is empty: move the components into it first", b.slot)); }
+    if let Some(busy) = s.command.request_combine(b.slot).refused(BUSY_COMBINE) { return Err(busy); }
+    ok_text(format!("combining the contents of slot {} (result arrives as items + messages)", b.slot))
+}
+
+#[cfg(test)]
+mod combine_1228 {
+    use crate::ops::testkit::{call_wire, empty_state};
+    use eqoxide_agent_protocol::call::CallStatus;
+    use eqoxide_core::game_state::InvItem;
+
+    #[tokio::test]
+    async fn combine_validates_the_container_then_queues() {
+        let state = empty_state();
+        let command = state.command.clone();
+        let r = call_wire(&state, "tradeskill.combine", Some(serde_json::json!({"slot": 5}))).await;
+        assert_eq!(r.status, CallStatus::Invalid);
+        let r = call_wire(&state, "tradeskill.combine", Some(serde_json::json!({"slot": 25}))).await;
+        assert_eq!(r.status, CallStatus::NotFound);
+        state.inventory_slots.inventory.lock().unwrap().push(InvItem { slot: 25, ..Default::default() });
+        let r = call_wire(&state, "tradeskill.combine", Some(serde_json::json!({"slot": 25}))).await;
+        assert_eq!(r.status, CallStatus::Conflict, "empty container");
+        // slot 25 -> bag contents 271..=280
+        state.inventory_slots.inventory.lock().unwrap().push(InvItem { slot: 271, ..Default::default() });
+        let r = call_wire(&state, "tradeskill.combine", Some(serde_json::json!({"slot": 25}))).await;
+        assert_eq!(r.status, CallStatus::Ok);
+        assert_eq!(command.take_combine(), Some(25));
+    }
 }
 
 /// `interact.dialogue` — click one of the NPC-dialogue choices from GET
@@ -703,6 +777,29 @@ mod tests {
             assert_eq!(resp.status, CallStatus::Invalid);
             assert_eq!(command.take_emote(), None);
         }
+    }
+
+    // --- /afk, /anon, /roleplay (#1232) ----
+
+    #[tokio::test]
+    async fn presence_validates_and_queues_1232() {
+        let state = empty_state();
+        let command = state.command.clone();
+        for bad in [serde_json::json!({}), serde_json::json!({"anon": "loud"})] {
+            let resp = call_wire(&state, "social.presence", Some(bad)).await;
+            assert_eq!(resp.status, CallStatus::Invalid);
+            assert_eq!(command.take_presence(), None);
+        }
+        let resp = call_wire(&state, "social.presence", Some(serde_json::json!({"afk": true, "anon": "anon"}))).await;
+        assert_eq!(resp.status, CallStatus::Ok);
+        assert_eq!(command.take_presence(), Some((Some(true), Some(1))));
+
+        crate::ops::testkit::set_gs(&state, |gs| gs.anon_mode = 1);
+        let resp = call_wire(&state, "social.presence", Some(serde_json::json!({"anon": "roleplay"}))).await;
+        assert_eq!(resp.status, CallStatus::Conflict, "roleplay needs anonymity off first");
+        assert_eq!(command.take_presence(), None);
+        let resp = call_wire(&state, "social.presence", Some(serde_json::json!({"anon": "off"}))).await;
+        assert_eq!(resp.status, CallStatus::Ok);
     }
 
     // --- run/walk (#625): the toggle queues an intent for action_loop to send OP_SetRunMode ----

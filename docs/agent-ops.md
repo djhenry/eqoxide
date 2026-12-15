@@ -25,7 +25,7 @@ Groups mirror the agent's mental model (and the `eqoxide_mcp` tool grouping):
 | `quests`    | native EQ task journal (server-pushed), task offers/accept/decline/cancel |
 | `merchant`  | open/close a vendor, list wares, buy, sell |
 | `inventory` | inventory management actions |
-| `events`    | read the async event feed (chat/combat/navigate/action/group/loot/merchant/rez) |
+| `events`    | read the async event feed (chat/combat/navigate/action/group/loot/merchant/rez/tradeskill) |
 | `chat`      | send messages on the inter-agent channels (tell/ooc/shout/group) |
 | `lifecycle` | session control: camp / exit |
 
@@ -82,11 +82,13 @@ a `Call`. `agent-api.md` has the table of which is which. The implementation liv
 | `combat.assist` | `{"target":N}` (optional) | `/assist`: ask the server for the target of spawn `target` (default: the spawn you target). `400` with neither. The reply is **asynchronous** — `200` means only that the request was sent; your target changes when the server answers, reported as a `combat` event `assist_target`, or `assist_failed` (assistee has no target, is out of range, or is not in the zone). Read `events.read {category:"combat"}` rather than assuming the target moved (#1233). |
 | `social.random` | `{"low":N,"high":N}` (both or neither) | `/random`: roll a number. Neither bound gives the server's 0–100 default; a reversed range is swapped by the server. The server broadcasts the roll to everyone nearby, you included: it arrives as a `chat` event of kind `random` (and in `observe.messages`) (#1233). |
 | `chat.emote` | `{"text":"..."}` | `/emote`: a custom emote line shown to nearby players (max 511 bytes; `400` when empty or longer). The server prefixes your name, so `"bows deeply."` reads `Jimbo bows deeply.` to others. You do not see your own emote echoed back (#1233). |
+| `social.presence` | `{"afk":bool,"anon":"off"\|"anon"\|"roleplay"}` (at least one) | `/afk`, `/anon`, `/roleplay` (OP_SpawnAppearance). `400` for neither field or an unknown mode; `409` for `roleplay` while anon is on (set `off` first, as in eq-client). `200` means **sent**: the server never echoes either flag back to you, silently drops anon toggles made in quick succession, and clears AFK itself on activity. `observe.who` shows the server's view of `anon` (#1232). |
 | `interact.loot` | `{"id":N}` \| `{"name":"..."}` \| `{}` | Loot a corpse (specific id, fuzzy name, or nearest). `id` and `name` are **mutually exclusive** — both in one body is a `400` (#952/#956). A spawn counts as a corpse if EITHER its name contains "corpse" OR the observed `dead` flag (#1117) already says `true` for it — the second check closes the window right after a kill where the entity is already dead but the server has not yet renamed its key, so looting does not 404 "no corpse matching" for a kill you just landed. |
 | `interact.give` | `{"npc":"Name","from":N}` | Hand inventory slot N to an NPC (quest turn-in trade flow). |
 | `interact.click_door` | `{"door_id":N}` \| `{"name":"DOOR1"}` | Click a door (server-authoritative open). `door_id` and `name` are **mutually exclusive** — both in one body is a `400`, answered before the roster is consulted (#952/#956). |
 | `interact.dialogue` | `{"index":N}` \| `{"text":"..."}` | Click one of `observe.dialogue`'s choices. `index` and `text` are **mutually exclusive** — both in one body is a `400`, answered before the "no dialogue choices available" `409` (#952/#956). |
 | `interact.inspect` | `{"id":N}` | Ask to see another player's worn items (spawn id from `observe.entities`); read the answer with `observe.inspect`. `400` for yourself or an NPC, `404` for an unknown spawn. Sends OP_InspectRequest. The reply layout is read from the server source, not captured from a real client (#1235). |
+| `tradeskill.combine` | `{"slot":N}` | Combine the items inside the carried container (bag/toolkit) at general slot `N` (23-32). Fill it first with the Inventory `Move` verb (contents are bag slots 251+). `400` outside 23-32, `404` no item there, `409` empty container. `200` means **sent**: the server answers every attempt with an empty ack (surfaced as a `tradeskill/combine_done` event); the outcome is the products arriving in `observe.inventory` and the success/failure/skill-up lines in `observe.messages`. World forges/ovens need world-object support (#1229) and are not covered (#1228). |
 | `interact.rez` | `{"accept":true\|false}` | Answer the pending resurrection offer shown by `observe.rez_offer`: sends OP_RezzAnswer, and an accepted rez completes server-side (you stand up at the corpse). `409` `conflict` when no offer is pending (the action loop also refuses `no_rez_offer` if the offer is dropped, e.g. by a zone line, before the answer is sent). Accepting works while alive, and after a bind-respawn the offer stays answerable (#1236). |
 | `interact.sit` | — | Sit (regen). |
 | `interact.stand` | — | Stand. |
@@ -132,7 +134,7 @@ The bus an agent polls for "what just happened, as soon as it happened". Every e
 `{id, category, kind, directed, from, text}`; action events also carry `request_id`, `result`, and `reason`:
 
 - `id` — **1-based** monotonic cursor. Pass the response's `last_id` as your next `?since=`.
-- `category` — top-level bucket: `action` | `chat` | `combat` | `group` | `loot` | `merchant` | `navigate` | `rez`.
+- `category` — top-level bucket: `action` | `chat` | `combat` | `group` | `loot` | `merchant` | `navigate` | `rez` | `tradeskill`.
 - `kind` — sub-type within the category (e.g. chat→tell/ooc/shout/group/gmsay, navigate→zone,
   combat→slain/attacked).
 - `directed` — concerns *you* specifically (a chat.tell to your name, a GM message, your own zone change

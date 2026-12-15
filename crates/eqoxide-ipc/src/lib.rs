@@ -1204,6 +1204,11 @@ pub type AssistReq = Arc<Mutex<Option<u32>>>;
 pub type RandomReq = Arc<Mutex<Option<(u32, u32)>>>;
 /// `chat.emote` request slot (#1233): the custom emote text.
 pub type EmoteReq = Arc<Mutex<Option<String>>>;
+/// `social.presence` request slot (#1232): `(afk, anon)` where `anon` is 0 off / 1 anon / 2 roleplay;
+/// `None` leaves that flag alone.
+pub type PresenceReq = Arc<Mutex<Option<(Option<bool>, Option<u8>)>>>;
+/// `tradeskill.combine` request slot (#1228): the carried container's general-inventory slot.
+pub type CombineReq = Arc<Mutex<Option<u32>>>;
 
 /// One group member's live view for GET /v1/group/roster (role badges are read-only display
 /// flags pushed by the server — not settable via this API in v1).
@@ -1728,6 +1733,8 @@ pub struct InteractSlots {
     pub assist:         AssistReq,
     pub random:         RandomReq,
     pub emote:          EmoteReq,
+    pub presence:       PresenceReq,
+    pub combine:        CombineReq,
 }
 
 /// `/v1/quests/*`: the native Task-system log/offers/history plus accept/cancel requests.

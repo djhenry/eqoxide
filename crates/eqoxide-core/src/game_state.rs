@@ -1555,6 +1555,12 @@ pub struct GameState {
     pub suppress_cast_end: bool,
     /// True when the player is sitting.
     pub sitting: bool,
+    /// Last `/afk` state this client sent (#1232). The server never echoes it to the sender, so this
+    /// is send-time intent; the server also clears AFK itself on activity.
+    pub afk: bool,
+    /// Last anonymity this client sent (#1232): 0 off, 1 `/anon`, 2 `/roleplay`. Send-time intent,
+    /// as `afk`; the server persists anonymity in the character profile across logins.
+    pub anon_mode: u8,
     /// Run/walk toggle (#625): `true` = run, `false` = walk. Mirrors the last `OP_SetRunMode` (0x009f) this client sent. The server never echoes
     /// this flag back (no ack packet exists for it), so this is the send-time intent, exactly
     /// like `sitting`/`auto_attack` above track the last posture/attack request sent, not a
@@ -4179,7 +4185,7 @@ pub(crate) mod tests {
             // Position/posture: `player_x/y/z` deliberately keep the last-known numbers (there is
             // nothing else to set them to) — `player_pos_known`, above, is what marks them untrusted.
             player_x: _, player_y: _, player_z: _, player_heading: _, player_action: _,
-            sitting: _, run_mode: _, auto_attack: _, levitate: _, buffs: _,
+            sitting: _, afk: _, anon_mode: _, run_mode: _, auto_attack: _, levitate: _, buffs: _,
             // Vitals + wallet: server truth about the player, not about a spawn.
             // (#1005: `hp_confirmed`/`unverified_hp_writes` are the HP counterparts of
             // `coin_confirmed`/`unverified_buys` on the next line, and are classified the same way.
