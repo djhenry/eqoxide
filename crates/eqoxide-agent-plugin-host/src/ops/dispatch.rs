@@ -87,6 +87,11 @@ pub(crate) async fn run(s: OpState, op: Op) -> OpResult {
         Op::InteractRez(a) => interact::post_rez(s, a).await,
         Op::InteractPickup(a) => interact::post_pickup(s, a).await,
         Op::InteractDrop => interact::post_drop(s).await,
+        Op::CombatAssist(a) => interact::post_assist(s, a).await,
+        Op::SocialRandom(a) => interact::post_random(s, a).await,
+        Op::ChatEmote(a) => interact::post_emote(s, a).await,
+        Op::SocialPresence(a) => interact::post_presence(s, a).await,
+        Op::TradeskillCombine(a) => interact::post_combine(s, a).await,
 
         Op::ObserveInventory => observe::get_inventory(s).await,
         Op::ObserveMessages(a) => observe::get_messages(s, a).await,
