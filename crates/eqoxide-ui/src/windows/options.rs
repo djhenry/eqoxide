@@ -49,6 +49,15 @@ pub fn draw(ui: &mut egui::Ui, cx: &mut UiCtx) {
         cx.cmds.push(UiCmd::SetFades(fades));
     }
 
+    let mut ct = cx.combat_text;
+    if ui
+        .checkbox(&mut ct, egui::RichText::new("Floating combat text").size(12.0))
+        .on_hover_text("Show damage, heal and miss numbers over entities")
+        .changed()
+    {
+        cx.cmds.push(UiCmd::SetCombatText(ct));
+    }
+
     ui.add_space(2.0);
     if ui
         .button(egui::RichText::new("Reset all windows").size(12.0))

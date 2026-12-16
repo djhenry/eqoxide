@@ -2184,6 +2184,25 @@ fn raise_combat_sound(gs: &mut GameState, source_id: u32, target_id: u32, skill:
     }
 }
 
+/// What to float over the target of an OP_Damage (#1241): the number for a hit or heal, a word for a
+/// melee miss or avoided attack, nothing for a spell that lands without a number.
+fn floating_for(is_spell: bool, beneficial: bool, damage: i32) -> Option<(String, eqoxide_core::game_state::FloatingKind)> {
+    use eqoxide_core::game_state::FloatingKind::*;
+    match damage {
+        d if d > 0 && beneficial => Some((format!("+{d}"), Heal)),
+        d if d > 0 => Some((d.to_string(), Damage)),
+        0 if is_spell => None,
+        0 => Some(("miss".into(), Miss)),
+        -1 => Some(("block".into(), Miss)),
+        -2 => Some(("parry".into(), Miss)),
+        -3 => Some(("riposte".into(), Miss)),
+        -4 => Some(("dodge".into(), Miss)),
+        -5 => Some(("immune".into(), Miss)),
+        -6 => Some(("rune".into(), Miss)),
+        _ => Some(("miss".into(), Miss)),
+    }
+}
+
 fn apply_combat_damage(gs: &mut GameState, payload: &[u8]) {
     if payload.len() < 13 { return; }
     let target_id = u16::from_le_bytes([payload[0], payload[1]]) as u32;
@@ -2231,6 +2250,11 @@ fn apply_combat_damage(gs: &mut GameState, payload: &[u8]) {
     };
     tracing::info!("EQ: combat: {msg}");
     gs.log_msg("combat", &msg);
+    let beneficial = spellid != 0 && spellid != SPELL_UNKNOWN
+        && eqoxide_core::spells::global().is_some_and(|d| d.is_beneficial(spellid));
+    if let Some((text, kind)) = floating_for(spellid != 0 && spellid != SPELL_UNKNOWN, beneficial, damage) {
+        gs.push_floating_text(target_id, text, kind);
+    }
     raise_combat_sound(gs, source_id, target_id, skill, spellid, damage);
 
     // #1005: NO local HP arithmetic here. The "optimistic local HP" block that used to sit at this
@@ -3739,6 +3763,40 @@ pub fn register_spawn(gs: &mut GameState, info: SpawnInfo) {
         // the spawn struct's appearance fields are read" the issue asks be a considered decision.
         npc_tint_index: info.npc_tint_index,
     });
+}
+
+#[cfg(test)]
+mod floating_text_tests_1241 {
+    use super::*;
+    use eqoxide_core::game_state::FloatingKind::*;
+
+    #[test]
+    fn hits_heals_misses_and_silent_spells() {
+        assert_eq!(floating_for(false, false, 12), Some(("12".into(), Damage)));
+        assert_eq!(floating_for(true, true, 30), Some(("+30".into(), Heal)));
+        assert_eq!(floating_for(false, false, 0), Some(("miss".into(), Miss)));
+        assert_eq!(floating_for(true, false, 0), None);
+        assert_eq!(floating_for(false, false, -4), Some(("dodge".into(), Miss)));
+    }
+
+    #[test]
+    fn a_melee_hit_queues_text_over_its_target() {
+        let mut gs = GameState::new();
+        let mut b = [0u8; 13];
+        b[0..2].copy_from_slice(&7u16.to_le_bytes());
+        b[9..13].copy_from_slice(&25i32.to_le_bytes());
+        apply_combat_damage(&mut gs, &b);
+        assert_eq!(gs.floating_text.len(), 1);
+        assert_eq!((gs.floating_text[0].target_id, gs.floating_text[0].text.as_str()), (7, "25"));
+    }
+
+    #[test]
+    fn the_list_is_capped() {
+        let mut gs = GameState::new();
+        for i in 0..200 { gs.push_floating_text(1, i.to_string(), Damage); }
+        assert!(gs.floating_text.len() <= 48);
+        assert_eq!(gs.floating_text.last().unwrap().text, "199");
+    }
 }
 
 #[cfg(test)]

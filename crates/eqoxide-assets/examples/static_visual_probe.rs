@@ -53,7 +53,7 @@ fn main() -> Result<()> {
                 StaticAlphaMode::Mask { cutoff } => ("MASK", Some(cutoff)),
                 StaticAlphaMode::Blend => ("BLEND", None),
             };
-            serde_json::json!({
+            let mut detail = serde_json::json!({
                 "index": index,
                 "name": material.name,
                 "surface": surface,
@@ -62,7 +62,14 @@ fn main() -> Result<()> {
                 "alpha_mode": alpha_mode,
                 "alpha_cutoff": alpha_cutoff,
                 "double_sided": material.double_sided
-            })
+            });
+            if material.emission != Default::default() {
+                detail["emission"] = serde_json::json!({
+                    "factor": material.emission.factor,
+                    "texture_index": material.emission.texture_index
+                });
+            }
+            detail
         })
         .collect();
     let colored_primitives = visual
