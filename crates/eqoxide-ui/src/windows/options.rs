@@ -68,6 +68,27 @@ pub fn draw(ui: &mut egui::Ui, cx: &mut UiCtx) {
     }
 
     ui.add_space(4.0);
+    section(ui, "Key bindings");
+    let rows = cx.key_rows;
+    let capture = cx.key_capture;
+    for (id, label, key) in rows {
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new(*label).size(12.0));
+            let text = if capture == Some(*id) { "press a key…".to_string() }
+                       else { crate::persist::key_display(key).to_string() };
+            if ui.button(text)
+                .on_hover_text("Click, then press the new key (Esc cancels)")
+                .clicked()
+            {
+                cx.cmds.push(UiCmd::BeginKeyCapture(id));
+            }
+        });
+    }
+    if ui.button(egui::RichText::new("Reset key bindings").size(12.0)).clicked() {
+        cx.cmds.push(UiCmd::ResetKeyBindings);
+    }
+
+    ui.add_space(4.0);
     section(ui, "Audio");
     ui.checkbox(&mut cx.audio.muted, "Mute all sound");
     for (label, v) in [
