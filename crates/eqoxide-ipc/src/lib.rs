@@ -1214,6 +1214,21 @@ pub type PresenceReq = Arc<Mutex<Option<(Option<bool>, Option<u8>)>>>;
 /// `tradeskill.combine` request slot (#1228): the carried container's general-inventory slot.
 pub type CombineReq = Arc<Mutex<Option<u32>>>;
 
+/// A raid command for the net thread to send on OP_RaidInvite (#1230).
+#[derive(Debug, Clone, PartialEq)]
+pub enum RaidCmd {
+    /// Invite the named player.
+    Invite(String),
+    /// Accept the open raid invite.
+    Accept,
+    /// Leave the raid.
+    Leave,
+    /// Hand raid leadership to the named member.
+    MakeLeader(String),
+}
+/// `raid.*` request slot (#1230): one raid command per tick.
+pub type RaidReq = Arc<Mutex<Option<RaidCmd>>>;
+
 /// One group member's live view for GET /v1/group/roster (role badges are read-only display
 /// flags pushed by the server — not settable via this API in v1).
 #[derive(Clone, serde::Serialize)]
@@ -1736,6 +1751,7 @@ pub struct InteractSlots {
     pub inspect:        InspectReq,
     pub pickup:         PickupReq,
     pub drop_item:      DropReq,
+    pub raid:           RaidReq,
     pub assist:         AssistReq,
     pub random:         RandomReq,
     pub emote:          EmoteReq,

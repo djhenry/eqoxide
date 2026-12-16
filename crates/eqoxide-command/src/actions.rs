@@ -55,6 +55,7 @@ action_labels! {
     InteractInspect       => interact.inspect,
     InteractPickup        => interact.pickup,
     InteractDrop          => interact.drop_item,
+    RaidCommand           => interact.raid,
     CombatAssist          => interact.assist,
     SocialRandom          => interact.random,
     ChatEmote             => interact.emote,

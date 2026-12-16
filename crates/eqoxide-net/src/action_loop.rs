@@ -1391,6 +1391,7 @@ impl ActionLoop {
         self.drain_inspect(stream, gs);
         self.drain_pickup(stream, gs);
         self.drain_drop(stream, gs);
+        self.drain_raid(stream, gs);
         self.drain_ability(stream, gs);
         self.drain_social_cmds(stream, gs);
         self.drain_presence(stream, gs);
@@ -2002,6 +2003,39 @@ impl ActionLoop {
         stream.send_app_packet(opcode, &payload);
         gs.push_event("combat", "ability_sent", ability.name(), true, &format!("You use {}", ability.name()));
         tracing::info!("EQ: ability {} target={target}", ability.name());
+    }
+
+    /// `raid.*` (#1230): one command per tick, all on OP_RaidInvite. Names follow the server's
+    /// handler: an accept names the inviter in `player_name` and ourselves in `leader_name`; a
+    /// leave names ourselves in both; a leader change names the new leader in `leader_name`.
+    fn drain_raid(&mut self, stream: &mut EqStream, gs: &mut GameState) {
+        use eqoxide_ipc::RaidCmd;
+        let Some(cmd) = self.command.take_raid() else { return };
+        let me = gs.player_name.clone();
+        let in_raid = !gs.raid_leader.is_empty();
+        let pkt = match &cmd {
+            RaidCmd::Invite(t) => {
+                let code = if in_raid { action::CMD_INVITE_EXISTING } else { action::CMD_INVITE };
+                build_raid_command(code, t, &me)
+            }
+            RaidCmd::Accept => {
+                let Some(inviter) = gs.raid_invite.take() else {
+                    self.command.refuse_drained(Action::RaidCommand, "no_raid_invite");
+                    return;
+                };
+                build_raid_command(action::CMD_ACCEPT, &inviter, &me)
+            }
+            RaidCmd::Leave => {
+                if !in_raid {
+                    self.command.refuse_drained(Action::RaidCommand, "not_in_raid");
+                    return;
+                }
+                build_raid_command(action::DISBAND, &me, &me)
+            }
+            RaidCmd::MakeLeader(t) => build_raid_command(action::MAKE_LEADER, &me, t),
+        };
+        stream.send_app_packet(OP_RAID_INVITE, &pkt);
+        tracing::info!("EQ: raid command {cmd:?}");
     }
 
     /// `/assist`, `/random`, `/emote` (#1233). Assist is two-phase: the request goes out here, and the
@@ -4804,6 +4838,39 @@ mod tests {
         nav.command.request_ability(Ability::Hide, 0);
         nav.drain_ability(&mut stream, &mut gs);
         assert_eq!(stream.sent_app_packets().len(), 2, "no skill, nothing on the wire");
+    }
+
+    /// `raid.*` drains build the RaidGeneral the server's handler reads (#1230).
+    #[tokio::test]
+    async fn drain_raid_sends_the_commands_the_server_expects_1230() {
+        use eqoxide_ipc::RaidCmd;
+        let mut nav = new_loop();
+        let mut gs = GameState::new();
+        gs.player_name = "Me".into();
+        let (mut stream, _rx) = crate::transport::test_stream(0, 0).await;
+
+        nav.command.request_raid(RaidCmd::Accept);
+        nav.drain_raid(&mut stream, &mut gs);
+        assert!(stream.sent_app_packets().is_empty(), "accept with no invite sends nothing");
+        nav.command.request_raid(RaidCmd::Leave);
+        nav.drain_raid(&mut stream, &mut gs);
+        assert!(stream.sent_app_packets().is_empty(), "leave outside a raid sends nothing");
+
+        nav.command.request_raid(RaidCmd::Invite("Ally".into()));
+        nav.drain_raid(&mut stream, &mut gs);
+        gs.raid_invite = Some("Boss".into());
+        nav.command.request_raid(RaidCmd::Accept);
+        nav.drain_raid(&mut stream, &mut gs);
+        assert!(gs.raid_invite.is_none());
+        gs.raid_leader = "Boss".into();
+        nav.command.request_raid(RaidCmd::Leave);
+        nav.drain_raid(&mut stream, &mut gs);
+        let sent = stream.sent_app_packets();
+        assert_eq!(sent.len(), 3);
+        assert!(sent.iter().all(|(op, _)| *op == OP_RAID_INVITE));
+        assert_eq!(sent[0].1, build_raid_command(action::CMD_INVITE, "Ally", "Me"));
+        assert_eq!(sent[1].1, build_raid_command(action::CMD_ACCEPT, "Boss", "Me"));
+        assert_eq!(sent[2].1, build_raid_command(action::DISBAND, "Me", "Me"));
     }
 
     /// The three #1233 commands each put exactly one packet on the wire, and an assist only changes
