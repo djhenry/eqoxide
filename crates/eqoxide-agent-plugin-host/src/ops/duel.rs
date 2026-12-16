@@ -64,8 +64,9 @@ pub(super) async fn get_status(s: OpState) -> OpResult {
 }
 
 /// `duel.request` {"id":N} — challenge another player (spawn id) to a duel. Only players can be
-/// challenged. The server tells the target; it sends the challenger nothing, and a decline arrives
-/// only as message text, so `outgoing` in `duel.status` stays set until the duel starts or you zone.
+/// challenged. The server tells the target and sends the challenger nothing until the answer:
+/// `outgoing` in `duel.status` stays set until the duel starts, you zone, or the target declines (a
+/// `duel` `declined` event).
 pub(super) async fn post_request(s: OpState, args: DuelRequest) -> OpResult {
     require_live_session(&s)?;
     let gs = s.game_state.load();

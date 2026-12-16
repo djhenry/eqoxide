@@ -2138,21 +2138,33 @@ fn entity_name(gs: &GameState, id: u32) -> String {
     gs.world.entities.get(&id).map(|e| e.name.clone()).unwrap_or_else(|| format!("spawn {id}"))
 }
 
-/// OP_RequestDuel (#1234) arriving at us: someone challenges us. The same opcode also reaches a
-/// challenger as the preface to the accept, with both fields naming the accepter. That echo is
-/// ignored only when it names the player we challenged; a challenge from that same player arrives
-/// with two different ids and is real, and it supersedes our own outgoing one (the server never
-/// tells a challenger that the challenge was declined, so `duel_outgoing` can be stale).
+/// OP_RequestDuel (#1234) arriving at us. The server forwards a challenge with both fields naming
+/// the challenger (`Handle_OP_RequestDuel` sets `duel_target = duel_initiator`), and it sends the
+/// same shape to a challenger as the preface to an accept, with both fields naming the accepter.
+/// The two are told apart by our own state: while we have an outgoing challenge to that player the
+/// packet is the accept echo, otherwise it is a challenge. A declined challenge clears
+/// `duel_outgoing` via `note_duel_declined`, so that player's own challenge then gets through.
 fn apply_duel_request(gs: &mut GameState, p: &[u8]) {
-    let Some((a, b)) = crate::protocol::parse_duel_pair(p) else { return };
-    if gs.duel_opponent.is_some() { return; }
-    if a == b && gs.duel_outgoing == Some(a) { return; }
-    let challenger = if a == gs.player_id { b } else { a };
-    if challenger == 0 || challenger == gs.player_id { return; }
-    if gs.duel_outgoing == Some(challenger) { gs.duel_outgoing = None; }
+    let Some((challenger, _)) = crate::protocol::parse_duel_pair(p) else { return };
+    if challenger == 0 || challenger == gs.player_id || gs.duel_opponent.is_some() { return; }
+    if gs.duel_outgoing == Some(challenger) { return; }
     gs.duel_challenger = Some(challenger);
     let name = entity_name(gs, challenger);
     gs.push_event("duel", "challenged", &name, true, &format!("{name} challenges you to a duel"));
+}
+
+/// String id 1383 (`DUEL_DECLINE`, "%1 has declined your challenge to duel to the death."): the
+/// server's only word to a challenger that the challenge was declined.
+const DUEL_DECLINE_STRING_ID: u32 = 1383;
+
+/// Our outgoing challenge was declined: forget it and say so.
+fn note_duel_declined(gs: &mut GameState, name_arg: Option<&str>) {
+    let Some(id) = gs.duel_outgoing.take() else { return };
+    let name = match name_arg {
+        Some(n) if !n.is_empty() => n.to_string(),
+        _ => entity_name(gs, id),
+    };
+    gs.push_event("duel", "declined", &name, false, &format!("{name} declined your duel challenge"));
 }
 
 /// OP_DuelAccept (#1234): the duel is on. The opponent is whichever id is not ours.
@@ -2785,6 +2797,7 @@ fn apply_formatted_message(gs: &mut GameState, payload: &[u8]) {
         .map(|s| String::from_utf8_lossy(s).to_string())
         .collect();
     let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    if string_id == DUEL_DECLINE_STRING_ID { note_duel_declined(gs, arg_refs.first().copied()); }
     let text = eqoxide_core::eqstr::format_id(string_id, &arg_refs)
         .unwrap_or_else(|| arg_refs.join(" "));
     // Formatted quest/server text can embed item saylinks in its arguments (e.g. "You need
@@ -2850,6 +2863,7 @@ fn apply_emote(gs: &mut GameState, payload: &[u8]) {
 fn apply_simple_message(gs: &mut GameState, payload: &[u8]) {
     if payload.len() < 8 { return; }
     let string_id = u32::from_le_bytes([payload[0], payload[1], payload[2], payload[3]]);
+    if string_id == DUEL_DECLINE_STRING_ID { note_duel_declined(gs, None); }
     if let Some(kind) = cast_outcome_for_string_id(string_id) {
         let text = eqoxide_core::eqstr::format_id(string_id, &[])
             .unwrap_or_else(|| "Your spell failed.".to_string());
@@ -9899,22 +9913,32 @@ mod consent_duel_tests_1234 {
     }
 
     #[test]
-    fn a_challenge_from_the_player_we_challenged_gets_through_after_they_declined() {
+    fn a_challenge_from_the_player_we_challenged_gets_through_once_they_declined() {
         let mut gs = GameState::new();
         gs.player_id = 5;
-        // we challenged 7; the server never tells us they declined
         gs.duel_outgoing = Some(7);
-        // 7 now challenges us: two different ids, so it is a challenge, not the accept echo
-        apply_duel_request(&mut gs, &pair(7, 5));
+        // 7 declined: the server's DUEL_DECLINE string clears our outgoing challenge
+        let mut msg = vec![0u8; 12];
+        msg[4..8].copy_from_slice(&DUEL_DECLINE_STRING_ID.to_le_bytes());
+        msg.extend_from_slice(b"Bob\0");
+        apply_formatted_message(&mut gs, &msg);
+        assert_eq!(gs.duel_outgoing, None);
+        let e = gs.chat_events.back().unwrap();
+        assert_eq!((e.category.as_str(), e.kind.as_str()), ("duel", "declined"));
+        // 7 now challenges us; the server sends (challenger, challenger)
+        apply_duel_request(&mut gs, &pair(7, 7));
         assert_eq!(gs.duel_challenger, Some(7));
-        assert_eq!(gs.duel_outgoing, None, "their challenge supersedes our stale outgoing one");
         assert_eq!(gs.chat_events.back().unwrap().kind, "challenged");
-        // and the accept preface for a live outgoing challenge still raises no event
-        let events = gs.chat_events.len();
-        gs.duel_challenger = None;
-        gs.duel_outgoing = Some(8);
-        apply_duel_request(&mut gs, &pair(8, 8));
-        assert_eq!((gs.duel_challenger, gs.chat_events.len()), (None, events));
+    }
+
+    #[test]
+    fn a_decline_with_no_outgoing_challenge_is_ignored() {
+        let mut gs = GameState::new();
+        let n = gs.chat_events.len();
+        let mut msg = vec![0u8; 12];
+        msg[4..8].copy_from_slice(&DUEL_DECLINE_STRING_ID.to_le_bytes());
+        apply_formatted_message(&mut gs, &msg);
+        assert_eq!(gs.chat_events.len(), n);
     }
 
     #[test]
