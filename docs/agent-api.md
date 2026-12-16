@@ -238,7 +238,7 @@ groups are calls.
 | merchant | none | `merchant.` `open`, `close`, `buy`, `sell`, `list` |
 | quests | none | `quests.` `log`, `completed`, `offers`, `accept`, `decline`, `cancel` |
 | trainer, group, guild, social | none | `trainer.`, `group.`, `guild.` and `social.` ops |
-| observe | none | `observe.` `inventory`, `messages`, `dialogue`, `spells`, `skills`, `doors`, `zone_entrances`, `zone_exits`, `item_text`, `who`, `rez_offer` |
+| observe | none | `observe.` `inventory`, `messages`, `dialogue`, `spells`, `skills`, `doors`, `zone_entrances`, `zone_exits`, `item_text`, `who`, `rez_offer`, `ground` |
 
 ### Malformed input
 

@@ -52,6 +52,8 @@ action_labels! {
     InteractDialogueClick => interact.dialogue_click,
     InteractReadBook      => interact.read_book,
     InteractRez           => interact.rez_answer,
+    InteractPickup        => interact.pickup,
+    InteractDrop          => interact.drop_item,
     CombatAssist          => interact.assist,
     SocialRandom          => interact.random,
     ChatEmote             => interact.emote,

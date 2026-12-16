@@ -121,6 +121,10 @@ pub enum Op {
     InteractRead(InteractRead),
     #[serde(rename = "interact.rez")]
     InteractRez(InteractRez),
+    #[serde(rename = "interact.pickup")]
+    InteractPickup(InteractPickup),
+    #[serde(rename = "interact.drop")]
+    InteractDrop,
     #[serde(rename = "tradeskill.combine")]
     TradeskillCombine(TradeskillCombine),
 
@@ -144,6 +148,8 @@ pub enum Op {
     ObserveItemText,
     #[serde(rename = "observe.rez_offer")]
     ObserveRezOffer,
+    #[serde(rename = "observe.ground")]
+    ObserveGround,
     #[serde(rename = "observe.who")]
     ObserveWho,
     #[serde(rename = "observe.frame")]
@@ -371,6 +377,14 @@ pub struct InteractRez {
     pub accept: bool,
 }
 
+/// `interact.pickup`: pick up a ground item listed by `observe.ground`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InteractPickup {
+    /// The object's `drop_id` from `observe.ground`.
+    pub id: u32,
+}
+
 /// `social.random`: `/random` — roll a number that the server broadcasts to nearby players.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -394,7 +408,7 @@ pub struct ChatEmote {
 pub struct CombatAssist {
     /// Spawn to assist; omit to assist the spawn you currently target.
     pub target: Option<u32>,
-    }
+}
 
 /// `social.presence`: set `/afk` and/or anonymity. At least one field is required.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -404,7 +418,7 @@ pub struct SocialPresence {
     pub afk: Option<bool>,
     /// `"off"`, `"anon"` or `"roleplay"`. Roleplay needs anonymity off first.
     pub anon: Option<String>,
-    }
+}
 
 /// `tradeskill.combine`: combine the items inside a carried container.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -430,6 +444,7 @@ pub enum EventCategory {
     Action,
     Chat,
     Combat,
+    Ground,
     Group,
     Loot,
     Merchant,
@@ -445,6 +460,7 @@ impl EventCategory {
             EventCategory::Action => "action",
             EventCategory::Chat => "chat",
             EventCategory::Combat => "combat",
+            EventCategory::Ground => "ground",
             EventCategory::Group => "group",
             EventCategory::Loot => "loot",
             EventCategory::Merchant => "merchant",
@@ -507,6 +523,7 @@ impl Op {
                 | Op::CombatScribe(_) | Op::InteractHail(_) | Op::InteractSay(_) | Op::InteractLoot(_)
                 | Op::InteractGive(_) | Op::InteractClickDoor(_) | Op::InteractRun | Op::InteractWalk
                 | Op::InteractDialogue(_) | Op::InteractRead(_) | Op::InteractRez(_)
+                | Op::InteractPickup(_) | Op::InteractDrop
                 | Op::SocialRandom(_) | Op::ChatEmote(_) | Op::CombatAssist(_)
                 | Op::SocialPresence(_)
                 | Op::TradeskillCombine(_)
@@ -619,7 +636,7 @@ mod tests {
 
     #[test]
     fn every_category_reads_and_names_itself() {
-        for name in ["action", "chat", "combat", "group", "loot", "merchant", "navigate", "rez", "tradeskill"] {
+        for name in ["action", "chat", "combat", "ground", "group", "loot", "merchant", "navigate", "rez", "tradeskill"] {
             let op = Op::from_wire("events.read", Some(json!({"category": name}))).unwrap();
             let Op::EventsRead(read) = op else { panic!("not events.read") };
             assert_eq!(read.category.unwrap().as_str(), name);
