@@ -98,6 +98,28 @@ pub struct Currency {
     pub copper: u32,
 }
 
+/// `raid.roster`. An empty `members` means you are not in a raid.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RaidRoster {
+    pub leader: String,
+    /// Who invited you to a raid, until you accept.
+    pub pending_invite: Option<String>,
+    pub you_are_leader: bool,
+    pub members: Vec<RaidMember>,
+    pub snapshot_age_ms: u64,
+}
+
+/// One raid member. `group` is the raid group number, absent when ungrouped.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RaidMember {
+    pub name: String,
+    pub class: u8,
+    pub level: u8,
+    pub group: Option<u32>,
+    pub group_leader: bool,
+    pub is_leader: bool,
+}
+
 /// `group.roster`. An empty `members` means the player is not grouped.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GroupRoster {
@@ -641,6 +663,7 @@ pub enum Reply {
     Text(String),
     Receipt(Receipt),
     GroupRoster(GroupRoster),
+    RaidRoster(RaidRoster),
     GuildRoster(GuildRoster),
     MerchantList(MerchantList),
     QuestLog(QuestLog),
@@ -675,7 +698,7 @@ macro_rules! reply_from {
 }
 
 reply_from!(
-    Receipt, GroupRoster, GuildRoster, MerchantList, QuestLog, QuestsCompleted, QuestOffers, Friends,
+    Receipt, GroupRoster, RaidRoster, GuildRoster, MerchantList, QuestLog, QuestsCompleted, QuestOffers, Friends,
     TrainerList, Events, ItemText, RezOffer, Who, Frame, Inventory, Messages, Dialogue, Spells, Skills, Doors, Ground,
     ZoneEntrances, ZoneExits,
 );
@@ -727,6 +750,7 @@ impl Reply {
         }
         match op {
             Op::GroupRoster => read(body, Reply::GroupRoster),
+            Op::RaidRoster => read(body, Reply::RaidRoster),
             Op::GuildRoster => read(body, Reply::GuildRoster),
             Op::MerchantList => read(body, Reply::MerchantList),
             Op::QuestsLog => read(body, Reply::QuestLog),
@@ -791,6 +815,8 @@ mod tests {
 
     #[test]
     fn receipts_keep_their_wire_shape() {
+        round_trip(Op::RaidRoster, json!({"leader":"L","pending_invite":null,"you_are_leader":false,
+            "members":[{"name":"L","class":5,"level":60,"group":1,"group_leader":true,"is_leader":true}],"snapshot_age_ms":3}));
         round_trip(Op::GroupAccept, json!({"status":"accepted","request_id":3,"message":"queued"}));
         round_trip(
             Op::MerchantOpen(crate::op::MerchantOpen { merchant: "Vendor".into() }),
