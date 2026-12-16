@@ -227,6 +227,7 @@ groups are calls.
 
 | Group | Verbs | Calls (full list and bodies in [agent-ops.md](agent-ops.md)) |
 |---|---|---|
+| hotbar | `Hotbar::*` | `hotbar.list`, `hotbar.set`, `hotbar.clear`, `hotbar.press` |
 | consent | `Consent::*` | `consent.grant`, `consent.deny` |
 | duel | `Duel::*` | `duel.status`, `duel.request`, `duel.accept`, `duel.decline` |
 | combat | `Combat::*` | `combat.ability`, `combat.memorize`, `combat.scribe` |
@@ -239,7 +240,7 @@ groups are calls.
 | merchant | none | `merchant.` `open`, `close`, `buy`, `sell`, `list` |
 | quests | none | `quests.` `log`, `completed`, `offers`, `accept`, `decline`, `cancel` |
 | trainer, group, guild, social | none | `trainer.`, `group.`, `guild.` and `social.` ops |
-| observe | none | `observe.` `inventory`, `messages`, `dialogue`, `spells`, `skills`, `doors`, `zone_entrances`, `zone_exits`, `item_text`, `who`, `rez_offer` |
+| observe | none | `observe.` `inventory`, `messages`, `dialogue`, `spells`, `skills`, `doors`, `zone_entrances`, `zone_exits`, `item_text`, `who`, `rez_offer`, `ground` |
 
 ### Malformed input
 

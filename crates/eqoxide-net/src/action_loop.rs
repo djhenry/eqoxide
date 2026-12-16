@@ -1389,6 +1389,8 @@ impl ActionLoop {
         self.drain_read_book(stream, gs);
         self.drain_rez(stream, gs);
         self.drain_consent_duel(stream, gs);
+        self.drain_pickup(stream, gs);
+        self.drain_drop(stream, gs);
         self.drain_ability(stream, gs);
         self.drain_social_cmds(stream, gs);
         self.drain_presence(stream, gs);
@@ -1934,6 +1936,34 @@ impl ActionLoop {
         let verb = if accept { "accepted" } else { "declined" };
         gs.push_event("rez", verb, &offer.rezzer, true, &format!("You {verb} {}'s resurrection", offer.rezzer));
         tracing::info!("EQ: rez {verb} from '{}' spell={}", offer.rezzer, offer.spell_id);
+    }
+
+    /// `interact.pickup {id}` (#1229): click the ground item. The server answers by putting it on the
+    /// cursor and broadcasting the click back, which `apply_click_object` turns into the removal.
+    fn drain_pickup(&mut self, stream: &mut EqStream, gs: &mut GameState) {
+        let Some(id) = self.command.take_pickup() else { return };
+        let Some(obj) = gs.ground_objects.get(&id) else {
+            self.command.refuse_drained(Action::InteractPickup, "no_such_object");
+            return;
+        };
+        if obj.object_type != eqoxide_core::game_state::OBJECT_TYPE_GROUND_ITEM {
+            self.command.refuse_drained(Action::InteractPickup, "not_an_item");
+            return;
+        }
+        stream.send_app_packet(OP_CLICK_OBJECT, &build_click_object(id, gs.player_id));
+        tracing::info!("EQ: pickup click on ground object {id} '{}'", obj.name);
+    }
+
+    /// `interact.drop` (#1229): drop the cursor item. The server ignores the payload and runs
+    /// `DropItem` on whatever is on the cursor, so nothing is sent when the cursor is empty.
+    fn drain_drop(&mut self, stream: &mut EqStream, gs: &mut GameState) {
+        let Some(_) = self.command.take_drop() else { return };
+        if !gs.inventory.iter().any(|i| i.slot == 33) {
+            self.command.refuse_drained(Action::InteractDrop, "cursor_empty");
+            return;
+        }
+        stream.send_app_packet(OP_GROUND_SPAWN, &[0u8; 4]);
+        tracing::info!("EQ: dropped the cursor item");
     }
 
     /// `combat.ability` (#1227): send the ability's opcode. Re-checks the skill (it can change, or
@@ -4730,6 +4760,38 @@ mod tests {
         nav.command.request_rez(true);
         nav.drain_rez(&mut stream, &mut gs);
         assert!(stream.sent_app_packets().is_empty(), "no offer, nothing on the wire");
+    }
+
+    /// `interact.pickup` clicks a known ground item with our player id; unknown ids and non-items
+    /// send nothing. `interact.drop` sends only when the cursor holds something (#1229).
+    #[tokio::test]
+    async fn drain_pickup_and_drop_send_only_valid_requests_1229() {
+        let mut nav = new_loop();
+        let mut gs = GameState::new();
+        gs.player_id = 77;
+        gs.ground_objects.insert(5, eqoxide_core::game_state::GroundObject { drop_id: 5, object_type: 1, ..Default::default() });
+        gs.ground_objects.insert(6, eqoxide_core::game_state::GroundObject { drop_id: 6, object_type: 20, ..Default::default() });
+        let (mut stream, _rx) = crate::transport::test_stream(0, 0).await;
+        for id in [99, 6] {
+            nav.command.request_pickup(id);
+            nav.drain_pickup(&mut stream, &mut gs);
+        }
+        assert!(stream.sent_app_packets().is_empty(), "unknown and non-item objects send nothing");
+        nav.command.request_pickup(5);
+        nav.drain_pickup(&mut stream, &mut gs);
+        let sent = stream.sent_app_packets();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].0, OP_CLICK_OBJECT);
+        assert_eq!(sent[0].1, build_click_object(5, 77).to_vec());
+
+        nav.command.request_drop();
+        nav.drain_drop(&mut stream, &mut gs);
+        assert_eq!(stream.sent_app_packets().len(), 1, "empty cursor: nothing new sent");
+        gs.inventory.push(eqoxide_core::game_state::InvItem { slot: 33, item_id: 1, ..Default::default() });
+        nav.command.request_drop();
+        nav.drain_drop(&mut stream, &mut gs);
+        let sent = stream.sent_app_packets();
+        assert_eq!(sent.last().unwrap().0, OP_GROUND_SPAWN);
     }
 
     /// `combat.ability` sends the ability's opcode and payload, defaults Bind Wound to the player,

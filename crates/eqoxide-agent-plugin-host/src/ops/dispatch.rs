@@ -6,7 +6,7 @@
 
 use crate::ops::wire::{invalid, OpResult};
 use crate::ops::OpState;
-use crate::ops::{combat, duel, events, group, guild, interact, merchant, observe, quests, social, trainer};
+use crate::ops::{combat, duel, events, group, guild, hotbar, interact, merchant, observe, quests, social, trainer};
 use eqoxide_agent_protocol::call::{Call, CallStatus};
 use eqoxide_agent_protocol::op::Op;
 use serde_json::Value;
@@ -71,6 +71,11 @@ pub(crate) async fn run(s: OpState, op: Op) -> OpResult {
         Op::TrainerTrain(a) => trainer::post_train(s, a).await,
         Op::TrainerClose => trainer::post_close(s).await,
 
+        Op::HotbarList => hotbar::get_list(s).await,
+        Op::HotbarSet(a) => hotbar::post_set(s, a).await,
+        Op::HotbarClear(a) => hotbar::post_clear(s, a).await,
+        Op::HotbarPress(a) => hotbar::post_press(s, a).await,
+
         Op::CombatAbility(a) => combat::post_ability(s, a).await,
         Op::ConsentGrant(a) => duel::post_grant(s, a).await,
         Op::ConsentDeny(a) => duel::post_deny(s, a).await,
@@ -92,6 +97,8 @@ pub(crate) async fn run(s: OpState, op: Op) -> OpResult {
         Op::InteractDialogue(a) => interact::post_dialogue(s, a).await,
         Op::InteractRead(a) => interact::post_read(s, a).await,
         Op::InteractRez(a) => interact::post_rez(s, a).await,
+        Op::InteractPickup(a) => interact::post_pickup(s, a).await,
+        Op::InteractDrop => interact::post_drop(s).await,
         Op::CombatAssist(a) => interact::post_assist(s, a).await,
         Op::SocialRandom(a) => interact::post_random(s, a).await,
         Op::ChatEmote(a) => interact::post_emote(s, a).await,
@@ -108,6 +115,7 @@ pub(crate) async fn run(s: OpState, op: Op) -> OpResult {
         Op::ObserveZoneExits => observe::get_zone_exits(s).await,
         Op::ObserveItemText => observe::get_item_text(s).await,
         Op::ObserveRezOffer => observe::get_rez_offer(s).await,
+        Op::ObserveGround => observe::get_ground(s).await,
         Op::ObserveWho => observe::get_who(s).await,
         Op::ObserveFrame => observe::get_frame(s).await,
 

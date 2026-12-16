@@ -118,6 +118,20 @@ pub struct DuelPeer {
     pub name: Option<String>,
 }
 
+/// `hotbar.list`: the 10 hotbuttons, empty ones omitted.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Hotbar {
+    pub buttons: Vec<HotButton>,
+}
+
+/// One bound hotbutton.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HotButton {
+    pub index: u8,
+    pub label: String,
+    pub action: crate::op::HotAction,
+}
+
 /// `group.roster`. An empty `members` means the player is not grouped.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GroupRoster {
@@ -482,6 +496,30 @@ pub struct Skill {
     pub value: u32,
 }
 
+/// `observe.ground`: objects the server placed in the zone. Empty does not mean the zone has none,
+/// only that none are held right now (#1229).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Ground {
+    pub objects: Vec<GroundObject>,
+    pub snapshot_age_ms: u64,
+}
+
+/// One ground object. `kind` is `item` for something you can pick up, `container` for a tradeskill
+/// forge, oven or similar, and `scenery` otherwise; `object_type` is the raw EQEmu type.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GroundObject {
+    pub id: u32,
+    pub name: String,
+    pub kind: String,
+    pub object_type: u32,
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    pub heading: f32,
+    /// Straight-line distance from the player when the snapshot was taken.
+    pub distance: f32,
+}
+
 /// `observe.doors`. An empty `doors` does not mean the zone has none.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Doors {
@@ -638,6 +676,7 @@ pub enum Reply {
     Receipt(Receipt),
     GroupRoster(GroupRoster),
     DuelStatus(DuelStatus),
+    Hotbar(Hotbar),
     GuildRoster(GuildRoster),
     MerchantList(MerchantList),
     QuestLog(QuestLog),
@@ -656,6 +695,7 @@ pub enum Reply {
     Spells(Spells),
     Skills(Skills),
     Doors(Doors),
+    Ground(Ground),
     ZoneEntrances(ZoneEntrances),
     ZoneExits(ZoneExits),
 }
@@ -671,9 +711,9 @@ macro_rules! reply_from {
 }
 
 reply_from!(
-    Receipt, GroupRoster, DuelStatus, GuildRoster, MerchantList, QuestLog, QuestsCompleted, QuestOffers, Friends,
-    TrainerList, Events, ItemText, RezOffer, Who, Frame, Inventory, Messages, Dialogue, Spells, Skills, Doors,
-    ZoneEntrances, ZoneExits,
+    Receipt, GroupRoster, DuelStatus, GuildRoster, MerchantList, QuestLog, QuestsCompleted, QuestOffers,
+    Friends, TrainerList, Events, ItemText, RezOffer, Who, Frame, Inventory, Messages, Dialogue, Spells,
+    Skills, Doors, Hotbar, Ground, ZoneEntrances, ZoneExits,
 );
 
 impl From<String> for Reply {
@@ -724,6 +764,7 @@ impl Reply {
         match op {
             Op::GroupRoster => read(body, Reply::GroupRoster),
             Op::DuelStatus => read(body, Reply::DuelStatus),
+            Op::HotbarList => read(body, Reply::Hotbar),
             Op::GuildRoster => read(body, Reply::GuildRoster),
             Op::MerchantList => read(body, Reply::MerchantList),
             Op::QuestsLog => read(body, Reply::QuestLog),
@@ -742,6 +783,7 @@ impl Reply {
             Op::ObserveSpells => read(body, Reply::Spells),
             Op::ObserveSkills => read(body, Reply::Skills),
             Op::ObserveDoors => read(body, Reply::Doors),
+            Op::ObserveGround => read(body, Reply::Ground),
             Op::ObserveZoneEntrances => read(body, Reply::ZoneEntrances),
             Op::ObserveZoneExits => read(body, Reply::ZoneExits),
             Op::SocialEditFriends(_) => read(body, Reply::Text),
@@ -772,6 +814,8 @@ mod tests {
 
     #[test]
     fn rez_offer_replies_keep_their_wire_shape_1236() {
+        round_trip(Op::ObserveGround, json!({"objects":[{"id":7,"name":"IT63_ACTORDEF","kind":"item",
+            "object_type":1,"x":1.0,"y":2.0,"z":3.0,"heading":0.0,"distance":3.5}],"snapshot_age_ms":5}));
         round_trip(Op::ObserveRezOffer, json!({"offer":null,"snapshot_age_ms":5}));
         round_trip(Op::ObserveRezOffer, json!({"offer":{"rezzer":"Cleric","corpse":"c","spell_id":1524,
             "zone_id":202,"instance_id":0,"x":1.5,"y":-2.0,"z":3.0},"snapshot_age_ms":5}));
@@ -786,6 +830,7 @@ mod tests {
     #[test]
     fn receipts_keep_their_wire_shape() {
         round_trip(Op::DuelStatus, json!({"challenger":{"id":9,"name":"Ann"},"outgoing":null,"opponent":null,"snapshot_age_ms":2}));
+        round_trip(Op::HotbarList, json!({"buttons":[{"index":0,"label":"Heal","action":{"kind":"cast","gem":2}}]}));
         round_trip(Op::GroupAccept, json!({"status":"accepted","request_id":3,"message":"queued"}));
         round_trip(
             Op::MerchantOpen(crate::op::MerchantOpen { merchant: "Vendor".into() }),
