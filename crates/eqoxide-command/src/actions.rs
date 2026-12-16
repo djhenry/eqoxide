@@ -56,6 +56,7 @@ action_labels! {
     InteractDrop          => interact.drop_item,
     RaidCommand           => interact.raid,
     ConsentDuel           => interact.consent_duel,
+    InteractInspect       => interact.inspect,
     CombatAssist          => interact.assist,
     SocialRandom          => interact.random,
     ChatEmote             => interact.emote,

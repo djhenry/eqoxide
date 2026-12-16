@@ -127,6 +127,11 @@ impl CommandState {
         self.enqueue(&self.interact.consent_duel, cmd, false, Action::ConsentDuel)
     }
 
+    /// Inspect player spawn `id` (POST interact.inspect). The drain sends OP_InspectRequest. (#1235)
+    pub fn request_inspect(&self, id: u32) -> bool {
+        self.enqueue(&self.interact.inspect, id, false, Action::InteractInspect)
+    }
+
     /// Take the target of spawn `id` (POST combat.assist). The drain sends OP_Assist. (#1233)
     pub fn request_assist(&self, id: u32) -> bool {
         self.enqueue(&self.interact.assist, id, false, Action::CombatAssist)
@@ -232,6 +237,11 @@ impl CommandState {
     /// Drain a pending consent or duel command.
     pub fn take_consent_duel(&self) -> Option<eqoxide_ipc::ConsentDuelCmd> {
         self.dequeue(&self.interact.consent_duel)
+    }
+
+    /// Drain a pending inspection request.
+    pub fn take_inspect(&self) -> Option<u32> {
+        self.dequeue(&self.interact.inspect)
     }
 
     /// Drain a pending combine request (the container's general slot).

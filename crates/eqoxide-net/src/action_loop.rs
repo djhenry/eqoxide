@@ -1392,6 +1392,7 @@ impl ActionLoop {
         self.drain_drop(stream, gs);
         self.drain_raid(stream, gs);
         self.drain_consent_duel(stream, gs);
+        self.drain_inspect(stream, gs);
         self.drain_ability(stream, gs);
         self.drain_social_cmds(stream, gs);
         self.drain_presence(stream, gs);
@@ -1965,6 +1966,21 @@ impl ActionLoop {
         }
         stream.send_app_packet(OP_GROUND_SPAWN, &[0u8; 4]);
         tracing::info!("EQ: dropped the cursor item");
+    }
+
+    /// `interact.inspect {id}` (#1235): ask the server for another player's equipment. Only known
+    /// players are asked (the server ignores anything else without a reply, which would leave the
+    /// request pending forever). The answer arrives later as OP_InspectAnswer.
+    fn drain_inspect(&mut self, stream: &mut EqStream, gs: &mut GameState) {
+        let Some(id) = self.command.take_inspect() else { return };
+        if id == gs.player_id || !gs.world.entities.get(&id).is_some_and(|e| !e.is_npc) {
+            self.command.refuse_drained(Action::InteractInspect, "not_a_player");
+            return;
+        }
+        stream.send_app_packet(OP_INSPECT_REQUEST, &build_inspect_request(id, gs.player_id));
+        gs.inspect_pending = Some(id);
+        gs.inspect_result = None;
+        tracing::info!("EQ: inspect spawn_id={id}");
     }
 
     /// `combat.ability` (#1227): send the ability's opcode. Re-checks the skill (it can change, or
@@ -4974,6 +4990,25 @@ mod tests {
         assert_eq!(gs.chat_events.back().unwrap().kind, "assist_target");
         let ops: Vec<u16> = stream.sent_app_packets().iter().map(|p| p.0).collect();
         assert!(ops.contains(&OP_TARGET_MOUSE));
+    }
+
+    #[tokio::test]
+    async fn drain_inspect_asks_known_players_only_1235() {
+        let mut nav = new_loop();
+        let mut gs = GameState::new();
+        gs.player_id = 5;
+        gs.world.entities.insert(9, eqoxide_core::game_state::make_entity(9, "Ann", 0.0, 0.0, 0.0, false));
+        gs.world.entities.insert(10, eqoxide_core::game_state::make_entity(10, "Orc", 0.0, 0.0, 0.0, true));
+        let (mut stream, _rx) = crate::transport::test_stream(0, 0).await;
+        for id in [5, 10, 77] {
+            nav.command.request_inspect(id);
+            nav.drain_inspect(&mut stream, &mut gs);
+        }
+        assert!(stream.sent_app_packets().is_empty() && gs.inspect_pending.is_none());
+        nav.command.request_inspect(9);
+        nav.drain_inspect(&mut stream, &mut gs);
+        assert_eq!(stream.sent_app_packets(), vec![(OP_INSPECT_REQUEST, build_inspect_request(9, 5))]);
+        assert_eq!(gs.inspect_pending, Some(9));
     }
 
     /// `/afk` and anonymity each send one OP_SpawnAppearance with the right type/parameter, and
