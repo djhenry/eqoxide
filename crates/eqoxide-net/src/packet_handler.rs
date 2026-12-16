@@ -2107,17 +2107,6 @@ fn cast_outcome_for_string_id(string_id: u32) -> Option<&'static str> {
     }
 }
 
-/// RoF2 Death_Struct wire layout (eq_packet_structs.h — no ENCODE in rof2.cpp so server sends raw):
-///   /*000*/ uint32 spawn_id     — dying entity's spawn id
-///   /*004*/ uint32 killer_id
-///   /*008*/ uint32 corpseid
-///   /*012*/ uint32 bindzoneid
-///   /*016*/ uint32 spell_id
-///   /*020*/ uint32 attack_skill
-///   /*024*/ uint32 damage
-///   /*028*/ uint32 unknown028
-/// (Note: rof2_structs.h swaps attack_skill/bindzoneid at offsets 12/20 vs eq_packet_structs.h,
-/// but since OP_Death has no encode, the wire always uses the eq_packet_structs.h ordering.)
 /// OP_ConsentResponse (#1234): a corpse-consent grant or revoke, for the owner and the grantee both.
 /// The server sends no text, so the message is built here.
 fn apply_consent_response(gs: &mut GameState, p: &[u8]) {
@@ -2139,13 +2128,18 @@ fn entity_name(gs: &GameState, id: u32) -> String {
     gs.world.entities.get(&id).map(|e| e.name.clone()).unwrap_or_else(|| format!("spawn {id}"))
 }
 
-/// OP_RequestDuel (#1234) arriving at us: someone challenges us. The challenger's id is in the
-/// first field. The same opcode also reaches a challenger as the preface to the accept, with both
-/// fields naming the accepter; that one matches our outgoing challenge and is not a new request.
+/// OP_RequestDuel (#1234) arriving at us: someone challenges us. The same opcode also reaches a
+/// challenger as the preface to the accept, with both fields naming the accepter. That echo is
+/// ignored only when it names the player we challenged; a challenge from that same player arrives
+/// with two different ids and is real, and it supersedes our own outgoing one (the server never
+/// tells a challenger that the challenge was declined, so `duel_outgoing` can be stale).
 fn apply_duel_request(gs: &mut GameState, p: &[u8]) {
-    let Some((challenger, _)) = crate::protocol::parse_duel_pair(p) else { return };
-    if challenger == 0 || challenger == gs.player_id || gs.duel_opponent.is_some() { return; }
-    if gs.duel_outgoing == Some(challenger) { return; }
+    let Some((a, b)) = crate::protocol::parse_duel_pair(p) else { return };
+    if gs.duel_opponent.is_some() { return; }
+    if a == b && gs.duel_outgoing == Some(a) { return; }
+    let challenger = if a == gs.player_id { b } else { a };
+    if challenger == 0 || challenger == gs.player_id { return; }
+    if gs.duel_outgoing == Some(challenger) { gs.duel_outgoing = None; }
     gs.duel_challenger = Some(challenger);
     let name = entity_name(gs, challenger);
     gs.push_event("duel", "challenged", &name, true, &format!("{name} challenges you to a duel"));
@@ -2172,6 +2166,17 @@ fn end_duel_on_death(gs: &mut GameState, dead: u32) {
     gs.push_event("duel", "ended", &name, false, &format!("Your duel with {name} is over"));
 }
 
+/// RoF2 Death_Struct wire layout (eq_packet_structs.h — no ENCODE in rof2.cpp so server sends raw):
+///   /*000*/ uint32 spawn_id     — dying entity's spawn id
+///   /*004*/ uint32 killer_id
+///   /*008*/ uint32 corpseid
+///   /*012*/ uint32 bindzoneid
+///   /*016*/ uint32 spell_id
+///   /*020*/ uint32 attack_skill
+///   /*024*/ uint32 damage
+///   /*028*/ uint32 unknown028
+/// (Note: rof2_structs.h swaps attack_skill/bindzoneid at offsets 12/20 vs eq_packet_structs.h,
+/// but since OP_Death has no encode, the wire always uses the eq_packet_structs.h ordering.)
 pub fn apply_death(gs: &mut GameState, payload: &[u8]) {
     if payload.len() >= SIZE_DEATH {
         let dead = unsafe { safe_read::<Death_S>(payload) }.spawn_id;
@@ -9881,6 +9886,25 @@ mod consent_duel_tests_1234 {
         assert_eq!((gs.duel_opponent, gs.duel_outgoing), (Some(7), None));
         apply_duel_request(&mut gs, &pair(11, 11));
         assert_eq!(gs.duel_challenger, None, "no second challenge mid-duel");
+    }
+
+    #[test]
+    fn a_challenge_from_the_player_we_challenged_gets_through_after_they_declined() {
+        let mut gs = GameState::new();
+        gs.player_id = 5;
+        // we challenged 7; the server never tells us they declined
+        gs.duel_outgoing = Some(7);
+        // 7 now challenges us: two different ids, so it is a challenge, not the accept echo
+        apply_duel_request(&mut gs, &pair(7, 5));
+        assert_eq!(gs.duel_challenger, Some(7));
+        assert_eq!(gs.duel_outgoing, None, "their challenge supersedes our stale outgoing one");
+        assert_eq!(gs.chat_events.back().unwrap().kind, "challenged");
+        // and the accept preface for a live outgoing challenge still raises no event
+        let events = gs.chat_events.len();
+        gs.duel_challenger = None;
+        gs.duel_outgoing = Some(8);
+        apply_duel_request(&mut gs, &pair(8, 8));
+        assert_eq!((gs.duel_challenger, gs.chat_events.len()), (None, events));
     }
 
     #[test]
