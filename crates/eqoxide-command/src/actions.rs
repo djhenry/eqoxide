@@ -53,6 +53,7 @@ action_labels! {
     InteractReadBook      => interact.read_book,
     InteractRez           => interact.rez_answer,
     ConsentDuel           => interact.consent_duel,
+    CombatSpellbook       => interact.spellbook,
     InteractInspect       => interact.inspect,
     InteractPickup        => interact.pickup,
     InteractDrop          => interact.drop_item,

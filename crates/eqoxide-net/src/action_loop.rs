@@ -1389,6 +1389,7 @@ impl ActionLoop {
         self.drain_read_book(stream, gs);
         self.drain_rez(stream, gs);
         self.drain_consent_duel(stream, gs);
+        self.drain_spellbook(stream, gs);
         self.drain_inspect(stream, gs);
         self.drain_pickup(stream, gs);
         self.drain_drop(stream, gs);
@@ -1938,6 +1939,25 @@ impl ActionLoop {
         let verb = if accept { "accepted" } else { "declined" };
         gs.push_event("rez", verb, &offer.rezzer, true, &format!("You {verb} {}'s resurrection", offer.rezzer));
         tracing::info!("EQ: rez {verb} from '{}' spell={}", offer.rezzer, offer.spell_id);
+    }
+
+    /// `combat.delete_spell` / `combat.swap_spell` (#1237). Slots are re-checked against the book
+    /// size; the server silently drops anything out of range. The outcome is the server's reply,
+    /// reported as a `spellbook` event by the packet handler, so "sent" is not logged as success.
+    fn drain_spellbook(&mut self, stream: &mut EqStream, _gs: &mut GameState) {
+        use eqoxide_ipc::SpellbookCmd;
+        let Some(cmd) = self.command.take_spellbook() else { return };
+        match cmd {
+            SpellbookCmd::Delete(slot) if u32::from(slot) < SPELLBOOK_SLOTS => {
+                stream.send_app_packet(OP_DELETE_SPELL, &build_delete_spell(slot));
+                tracing::info!("EQ: delete spell book slot {slot}");
+            }
+            SpellbookCmd::Swap(from, to) if from != to && from < SPELLBOOK_SLOTS && to < SPELLBOOK_SLOTS => {
+                stream.send_app_packet(OP_SWAP_SPELL, &build_swap_spell(from, to));
+                tracing::info!("EQ: swap spell book slots {from} <-> {to}");
+            }
+            _ => self.command.refuse_drained(Action::CombatSpellbook, "bad_slot"),
+        }
     }
 
     /// `interact.inspect {id}` (#1235): ask the server for another player's equipment. Only known
@@ -4990,6 +5010,27 @@ mod tests {
         assert_eq!(gs.chat_events.back().unwrap().kind, "assist_target");
         let ops: Vec<u16> = stream.sent_app_packets().iter().map(|p| p.0).collect();
         assert!(ops.contains(&OP_TARGET_MOUSE));
+    }
+
+    #[tokio::test]
+    async fn drain_spellbook_sends_in_range_edits_only_1237() {
+        use eqoxide_ipc::SpellbookCmd as S;
+        let mut nav = new_loop();
+        let mut gs = GameState::new();
+        let (mut stream, _rx) = crate::transport::test_stream(0, 0).await;
+        for cmd in [S::Delete(720), S::Swap(1, 1), S::Swap(1, 720)] {
+            nav.command.request_spellbook(cmd);
+            nav.drain_spellbook(&mut stream, &mut gs);
+        }
+        assert!(stream.sent_app_packets().is_empty());
+        nav.command.request_spellbook(S::Delete(4));
+        nav.drain_spellbook(&mut stream, &mut gs);
+        nav.command.request_spellbook(S::Swap(2, 9));
+        nav.drain_spellbook(&mut stream, &mut gs);
+        assert_eq!(stream.sent_app_packets(), vec![
+            (OP_DELETE_SPELL, build_delete_spell(4)),
+            (OP_SWAP_SPELL, build_swap_spell(2, 9)),
+        ]);
     }
 
     #[tokio::test]

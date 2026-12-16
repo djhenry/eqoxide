@@ -260,6 +260,7 @@ fn main() {
         // POST /v1/interact/rez request slot (#1236): accept (true) / decline (false) a rez offer.
         rez_answer:     Arc::new(Mutex::new(None)),
         consent_duel:   Arc::new(Mutex::new(None)),
+        spellbook:      Arc::new(Mutex::new(None)),
         inspect:        Arc::new(Mutex::new(None)),
         pickup:         Arc::new(Mutex::new(None)),
         drop_item:      Arc::new(Mutex::new(None)),

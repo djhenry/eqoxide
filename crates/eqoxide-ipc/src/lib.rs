@@ -1196,6 +1196,14 @@ pub type ReadBookReq = Arc<Mutex<Option<i32>>>;
 /// `POST /v1/interact/rez {"accept":bool}` request slot (#1236): `true` accepts the held
 /// resurrection offer, `false` declines it. The drain answers with OP_RezzAnswer.
 pub type RezAnswerReq = Arc<Mutex<Option<bool>>>;
+/// A spellbook edit (#1237): delete the spell in a book slot, or swap two book slots.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpellbookCmd {
+    Delete(u16),
+    Swap(u32, u32),
+}
+/// `combat.delete_spell` / `combat.swap_spell` request slot (#1237).
+pub type SpellbookReq = Arc<Mutex<Option<SpellbookCmd>>>;
 /// `interact.inspect` request slot (#1235): the player spawn to inspect.
 pub type InspectReq = Arc<Mutex<Option<u32>>>;
 /// Pending pickup of a ground object, by its `drop_id` (#1229).
@@ -1765,6 +1773,7 @@ pub struct InteractSlots {
     pub read_book:      ReadBookReq,
     pub rez_answer:     RezAnswerReq,
     pub consent_duel:   ConsentDuelReq,
+    pub spellbook:      SpellbookReq,
     pub inspect:        InspectReq,
     pub pickup:         PickupReq,
     pub drop_item:      DropReq,

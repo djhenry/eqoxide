@@ -111,6 +111,11 @@ impl CommandState {
         self.enqueue(&self.interact.consent_duel, cmd, false, Action::ConsentDuel)
     }
 
+    /// Edit the spellbook (combat.delete_spell / combat.swap_spell). The drain sends the packet. (#1237)
+    pub fn request_spellbook(&self, cmd: eqoxide_ipc::SpellbookCmd) -> bool {
+        self.enqueue(&self.interact.spellbook, cmd, false, Action::CombatSpellbook)
+    }
+
     /// Inspect player spawn `id` (POST interact.inspect). The drain sends OP_InspectRequest. (#1235)
     pub fn request_inspect(&self, id: u32) -> bool {
         self.enqueue(&self.interact.inspect, id, false, Action::InteractInspect)
@@ -232,6 +237,11 @@ impl CommandState {
     /// Drain a pending consent or duel command.
     pub fn take_consent_duel(&self) -> Option<eqoxide_ipc::ConsentDuelCmd> {
         self.dequeue(&self.interact.consent_duel)
+    }
+
+    /// Drain a pending spellbook edit.
+    pub fn take_spellbook(&self) -> Option<eqoxide_ipc::SpellbookCmd> {
+        self.dequeue(&self.interact.spellbook)
     }
 
     /// Drain a pending inspection request.
