@@ -49,6 +49,15 @@ pub fn draw(ui: &mut egui::Ui, cx: &mut UiCtx) {
         cx.cmds.push(UiCmd::SetFades(fades));
     }
 
+    let mut ct = cx.combat_text;
+    if ui
+        .checkbox(&mut ct, egui::RichText::new("Floating combat text").size(12.0))
+        .on_hover_text("Show damage, heal and miss numbers over entities")
+        .changed()
+    {
+        cx.cmds.push(UiCmd::SetCombatText(ct));
+    }
+
     ui.add_space(2.0);
     if ui
         .button(egui::RichText::new("Reset all windows").size(12.0))
@@ -56,6 +65,27 @@ pub fn draw(ui: &mut egui::Ui, cx: &mut UiCtx) {
         .clicked()
     {
         cx.cmds.push(UiCmd::ResetAllWindows);
+    }
+
+    ui.add_space(4.0);
+    section(ui, "Key bindings");
+    let rows = cx.key_rows;
+    let capture = cx.key_capture;
+    for (id, label, key) in rows {
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new(*label).size(12.0));
+            let text = if capture == Some(*id) { "press a key…".to_string() }
+                       else { crate::persist::key_display(key).to_string() };
+            if ui.button(text)
+                .on_hover_text("Click, then press the new key (Esc cancels)")
+                .clicked()
+            {
+                cx.cmds.push(UiCmd::BeginKeyCapture(id));
+            }
+        });
+    }
+    if ui.button(egui::RichText::new("Reset key bindings").size(12.0)).clicked() {
+        cx.cmds.push(UiCmd::ResetKeyBindings);
     }
 
     ui.add_space(4.0);
