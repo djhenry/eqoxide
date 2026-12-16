@@ -52,6 +52,7 @@ a `Call`. `agent-api.md` has the table of which is which. The implementation liv
 | `observe.item_text` | Text of the most recently read book/note `{text, snapshot_age_ms}` (`text: null` if none read this session). |
 | `observe.rez_offer` | The resurrection offer waiting on `interact.rez` `{offer:{rezzer, corpse, spell_id, zone_id, instance_id, x, y, z}\|null, snapshot_age_ms}`. `offer` is `null` when none is pending. The experience the rez would restore is **not** on the wire, so it is not reported. A zone line drops the offer. Also surfaces as a `rez` event in `events.read` (`offered` when it arrives; `accepted`/`declined` mean the answer was sent, not that the server honored it) (#1236). |
 | `observe.ground` | Objects the server placed in the zone: `{objects:[{id, name, kind, object_type, x, y, z, heading, distance}], snapshot_age_ms}`. `kind` is `item` (takeable with `interact.pickup`), `container` (forge, oven and other tradeskill stations) or `scenery`. `[]` means none are held right now, not that the zone has none. An item leaving the list is also announced as a `ground` `removed` event in `events.read`. Cleared on zone change (#1229). |
+| `raid.roster` | Your raid `{leader, pending_invite, you_are_leader, members:[{name, class, level, group, group_leader, is_leader}], snapshot_age_ms}`. `members` is empty when you are not in a raid; `group` is the raid group number, absent when ungrouped; `pending_invite` names who invited you until you accept. Built from the server's raid packets, so it holds only members announced since you joined. Raid changes also arrive as `raid` events in `events.read` (`invited`, `joined`, `member_joined`, `member_left`, `left`, `disbanded`) (#1230). |
 | `observe.who` | Server-wide `/who all` roster `{online:[{name, level, class, race, zone_id, guild, anon}], snapshot_age_ms}`. 503 if no response arrives in time. |
 | `observe.frame` | The next rendered frame, at most 1024 pixels on the longest edge, as `{png_base64}`. 503 if the window presents no frame within 10 seconds. A minimized window still rendered on KDE Wayland, and other compositors are untested. The newest request supersedes an earlier one that the render thread has not yet taken. |
 
@@ -97,6 +98,10 @@ a `Call`. `agent-api.md` has the table of which is which. The implementation liv
 | `interact.rez` | `{"accept":true\|false}` | Answer the pending resurrection offer shown by `observe.rez_offer`: sends OP_RezzAnswer, and an accepted rez completes server-side (you stand up at the corpse). `409` `conflict` when no offer is pending (the action loop also refuses `no_rez_offer` if the offer is dropped, e.g. by a zone line, before the answer is sent). Accepting works while alive, and after a bind-respawn the offer stays answerable (#1236). |
 | `interact.pickup` | `{"id":N}` | Take the ground item `id` from `observe.ground`: clicks it, and the server puts it on the cursor. `404` for an unknown id, `409` when it is not an item or is more than 25 units away (the server checks no range, so this is a client-side guard). Accepted means the click was sent; confirm with `observe.inventory` (cursor slot 33) or the `ground` `removed` event (#1229). |
 | `interact.drop` | none | Drop the item on your cursor at your feet. `404` when the cursor is empty. The new object appears in `observe.ground` once the server announces it (#1229). |
+| `raid.invite` | `{"name":"X"}` | Invite X into a raid (starts one when you are not in one). `409` when you are in a raid but not its leader (#1230). |
+| `raid.accept` | none | Accept the open raid invite from `raid.roster`. `400` when there is none (#1230). |
+| `raid.leave` | none | Leave your raid. `409` when you are not in one (#1230). |
+| `raid.makeleader` | `{"name":"X"}` | Hand raid leadership to member X. `409` unless you are the leader or when X is not a member (#1230). |
 | `interact.sit` | — | Sit (regen). |
 | `interact.stand` | — | Stand. |
 
@@ -141,6 +146,7 @@ The bus an agent polls for "what just happened, as soon as it happened". Every e
 `{id, category, kind, directed, from, text}`; action events also carry `request_id`, `result`, and `reason`:
 
 - `id` — **1-based** monotonic cursor. Pass the response's `last_id` as your next `?since=`.
+- `category` — top-level bucket: `action` | `chat` | `combat` | `group` | `loot` | `merchant` | `navigate` | `raid` | `rez`.
 - `category` — top-level bucket: `action` | `chat` | `combat` | `group` | `loot` | `merchant` | `navigate` | `rez` | `tradeskill`.
 - `kind` — sub-type within the category (e.g. chat→tell/ooc/shout/group/gmsay, navigate→zone,
   combat→slain/attacked).
