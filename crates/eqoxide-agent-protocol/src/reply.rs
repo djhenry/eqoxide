@@ -98,6 +98,20 @@ pub struct Currency {
     pub copper: u32,
 }
 
+/// `hotbar.list`: the 10 hotbuttons, empty ones omitted.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Hotbar {
+    pub buttons: Vec<HotButton>,
+}
+
+/// One bound hotbutton.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HotButton {
+    pub index: u8,
+    pub label: String,
+    pub action: crate::op::HotAction,
+}
+
 /// `group.roster`. An empty `members` means the player is not grouped.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GroupRoster {
@@ -641,6 +655,7 @@ pub enum Reply {
     Text(String),
     Receipt(Receipt),
     GroupRoster(GroupRoster),
+    Hotbar(Hotbar),
     GuildRoster(GuildRoster),
     MerchantList(MerchantList),
     QuestLog(QuestLog),
@@ -675,7 +690,7 @@ macro_rules! reply_from {
 }
 
 reply_from!(
-    Receipt, GroupRoster, GuildRoster, MerchantList, QuestLog, QuestsCompleted, QuestOffers, Friends,
+    Receipt, GroupRoster, Hotbar, GuildRoster, MerchantList, QuestLog, QuestsCompleted, QuestOffers, Friends,
     TrainerList, Events, ItemText, RezOffer, Who, Frame, Inventory, Messages, Dialogue, Spells, Skills, Doors, Ground,
     ZoneEntrances, ZoneExits,
 );
@@ -727,6 +742,7 @@ impl Reply {
         }
         match op {
             Op::GroupRoster => read(body, Reply::GroupRoster),
+            Op::HotbarList => read(body, Reply::Hotbar),
             Op::GuildRoster => read(body, Reply::GuildRoster),
             Op::MerchantList => read(body, Reply::MerchantList),
             Op::QuestsLog => read(body, Reply::QuestLog),
@@ -791,6 +807,7 @@ mod tests {
 
     #[test]
     fn receipts_keep_their_wire_shape() {
+        round_trip(Op::HotbarList, json!({"buttons":[{"index":0,"label":"Heal","action":{"kind":"cast","gem":2}}]}));
         round_trip(Op::GroupAccept, json!({"status":"accepted","request_id":3,"message":"queued"}));
         round_trip(
             Op::MerchantOpen(crate::op::MerchantOpen { merchant: "Vendor".into() }),

@@ -85,6 +85,15 @@ pub enum Op {
     #[serde(rename = "trainer.close")]
     TrainerClose,
 
+    #[serde(rename = "hotbar.list")]
+    HotbarList,
+    #[serde(rename = "hotbar.set")]
+    HotbarSet(HotbarSet),
+    #[serde(rename = "hotbar.clear")]
+    HotbarClear(HotbarSlot),
+    #[serde(rename = "hotbar.press")]
+    HotbarPress(HotbarSlot),
+
     #[serde(rename = "combat.ability")]
     CombatAbility(CombatAbility),
     #[serde(rename = "combat.memorize")]
@@ -269,6 +278,38 @@ pub struct InteractHail {
     /// NPC name, fuzzy-matched. Omit to hail the nearest NPC.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+}
+
+/// What a hotbutton does when pressed (#1231).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum HotAction {
+    /// Cast the spell in memorized gem `gem` (0-based).
+    Cast { gem: u8 },
+    /// Cast the clicky effect of the item in inventory wire slot `slot`.
+    CastItem { slot: u32 },
+    /// Use an ability by the name `combat.ability` takes.
+    Ability { ability: String },
+    /// Say `text` on the Say channel.
+    Say { text: String },
+}
+
+/// `hotbar.set`: bind a hotbutton. `index` is 0-9.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HotbarSet {
+    pub index: u8,
+    /// Shown in `hotbar.list`; defaults to a description of the action.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    pub action: HotAction,
+}
+
+/// `hotbar.clear` and `hotbar.press`: name one hotbutton, 0-9.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HotbarSlot {
+    pub index: u8,
 }
 
 /// `interact.say`: say text on the Say channel.
@@ -475,7 +516,7 @@ impl Op {
         matches!(
             self,
             Op::GroupInvite(_) | Op::GroupAccept | Op::GroupDecline | Op::GroupLeave | Op::GroupKick(_)
-                | Op::GroupMakeLeader(_) | Op::GuildInvite(_) | Op::GuildAccept | Op::GuildLeave
+                | Op::GroupMakeLeader(_) | Op::HotbarPress(_) | Op::GuildInvite(_) | Op::GuildAccept | Op::GuildLeave
                 | Op::GuildRemove(_) | Op::MerchantOpen(_) | Op::MerchantClose | Op::MerchantBuy(_)
                 | Op::MerchantSell(_) | Op::QuestsAccept(_) | Op::QuestsDecline | Op::QuestsCancel(_)
                 | Op::TrainerOpen(_) | Op::TrainerTrain(_) | Op::TrainerClose | Op::CombatMemorize(_) | Op::CombatAbility(_)
