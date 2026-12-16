@@ -143,6 +143,19 @@ pub(super) async fn get_ground(s: OpState) -> OpResult {
     ok(reply::Ground { objects, snapshot_age_ms })
 }
 
+/// `observe.inspect` — the latest inspection answer, and the spawn still awaited. (#1235)
+pub(super) async fn get_inspect(s: OpState) -> OpResult {
+    let gs = s.game_state.load();
+    let result = gs.inspect_result.as_ref().map(|r| reply::InspectDetail {
+        id: r.target_id,
+        items: r.items.iter().map(|i| reply::InspectSlot { slot: i.slot, name: i.name.clone(), icon: i.icon }).collect(),
+        text: r.text.clone(),
+    });
+    let pending = gs.inspect_pending;
+    let snapshot_age_ms = s.health().snapshot_age_ms;
+    ok(reply::PlayerInspect { pending, result, snapshot_age_ms })
+}
+
 /// `observe.rez_offer` — the resurrection offer waiting on `interact.rez`, or `{"offer": null}`.
 /// The experience it would restore is not in the packet, so it is not reported. (#1236)
 pub(super) async fn get_rez_offer(s: OpState) -> OpResult {

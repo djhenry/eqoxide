@@ -99,6 +99,8 @@ pub(crate) async fn run(s: OpState, op: Op) -> OpResult {
         Op::InteractRez(a) => interact::post_rez(s, a).await,
         Op::InteractPickup(a) => interact::post_pickup(s, a).await,
         Op::InteractDrop => interact::post_drop(s).await,
+        Op::InteractInspect(a) => interact::post_inspect(s, a).await,
+        Op::ObserveInspect => observe::get_inspect(s).await,
         Op::CombatAssist(a) => interact::post_assist(s, a).await,
         Op::SocialRandom(a) => interact::post_random(s, a).await,
         Op::ChatEmote(a) => interact::post_emote(s, a).await,

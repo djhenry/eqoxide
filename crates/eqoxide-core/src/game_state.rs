@@ -553,6 +553,23 @@ pub struct GroupMember {
     pub offline: bool,
 }
 
+/// One worn item in an inspection answer (#1235).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct InspectItem {
+    /// RoF2 equipment slot, 0 (charm) to 22 (ammo).
+    pub slot: u8,
+    pub name: String,
+    pub icon: u32,
+}
+
+/// What another player's inspection returned (OP_InspectAnswer, #1235). `target_id` is the
+/// inspected player's spawn id.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct InspectResult {
+    pub target_id: u32,
+    pub items: Vec<InspectItem>,
+    pub text: String,
+}
 /// An object the server placed in the zone: a ground item (`object_type` 1), a tradeskill
 /// container such as a forge (10 and up) or static scenery (0). From OP_GroundSpawn (#1229).
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -1495,6 +1512,11 @@ pub struct GameState {
     /// A resurrection offer awaiting `interact.rez` (OP_RezzRequest). Zone-scoped: the server holds
     /// the pending rez on the zone's client object, so it dies with the zone and so must this (#1236).
     pub rez_offer: Option<RezOffer>,
+    /// The spawn we asked to inspect and have not heard back from (#1235). The server stays silent
+    /// for a target it cannot inspect, so this can stay set; a new request replaces it.
+    pub inspect_pending: Option<u32>,
+    /// The latest inspection answer. Zone-scoped: it names a spawn of the zone we left.
+    pub inspect_result: Option<InspectResult>,
     /// Objects the server placed in this zone, keyed by `drop_id` (OP_GroundSpawn, #1229). Zone-
     /// scoped: the next zone sends its own, and a stale id would address an object that is gone.
     pub ground_objects: std::collections::BTreeMap<u32, GroundObject>,
@@ -1767,6 +1789,8 @@ impl GameState {
         // A pending resurrection offer lives on the zone server's client object, which does not
         // survive the zone line, so an answer sent after it would be rejected as unexpected (#1236).
         self.rez_offer = None;
+        self.inspect_pending = None;
+        self.inspect_result = None;
         // The previous zone's objects: the new zone re-sends its own (#1229).
         self.ground_objects.clear();
         // An undrained assist reply names a spawn of the zone we just left (#1233).
@@ -4228,7 +4252,8 @@ pub(crate) mod tests {
             loot_last_activity: _, loot_end_requested_at: _, loot_queued_at: _,
             loot_defensive_close_at: _,
             combat_anims: _, recent_attackers: _, floating_text: _,
-            task_offers: _, rez_offer: _, ground_objects: _, assist_reply: _,
+            task_offers: _, rez_offer: _, inspect_pending: _, inspect_result: _, assist_reply: _,
+            ground_objects: _,
 
             // ── NOT ZONE-SCOPED: survives a zone line by design. ──
             // Drained by `ActionLoop::tick` every tick; a stale ack matches no held request.
