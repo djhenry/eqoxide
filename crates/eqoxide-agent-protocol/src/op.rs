@@ -106,6 +106,19 @@ pub enum Op {
 
     #[serde(rename = "combat.ability")]
     CombatAbility(CombatAbility),
+    #[serde(rename = "consent.grant")]
+    ConsentGrant(Named),
+    #[serde(rename = "consent.deny")]
+    ConsentDeny(Named),
+    #[serde(rename = "duel.status")]
+    DuelStatus,
+    #[serde(rename = "duel.request")]
+    DuelRequest(DuelRequest),
+    #[serde(rename = "duel.accept")]
+    DuelAccept,
+    #[serde(rename = "duel.decline")]
+    DuelDecline,
+
     #[serde(rename = "combat.memorize")]
     CombatMemorize(CombatMemorize),
     #[serde(rename = "combat.delete_spell")]
@@ -189,6 +202,14 @@ pub enum Op {
 #[serde(deny_unknown_fields)]
 pub struct Named {
     pub name: String,
+}
+
+/// `duel.request`: challenge another player to a duel (#1234).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DuelRequest {
+    /// The player's spawn id.
+    pub id: u32,
 }
 
 /// `merchant.open`: open the window of a nearby merchant.
@@ -491,6 +512,8 @@ pub enum EventCategory {
     Action,
     Chat,
     Combat,
+    Consent,
+    Duel,
     Ground,
     Group,
     Loot,
@@ -509,6 +532,8 @@ impl EventCategory {
             EventCategory::Action => "action",
             EventCategory::Chat => "chat",
             EventCategory::Combat => "combat",
+            EventCategory::Consent => "consent",
+            EventCategory::Duel => "duel",
             EventCategory::Ground => "ground",
             EventCategory::Group => "group",
             EventCategory::Loot => "loot",
@@ -574,7 +599,8 @@ impl Op {
                 | Op::TrainerOpen(_) | Op::TrainerTrain(_) | Op::TrainerClose | Op::CombatMemorize(_) | Op::CombatAbility(_)
                 | Op::CombatScribe(_) | Op::CombatDeleteSpell(_) | Op::CombatSwapSpell(_) | Op::InteractHail(_) | Op::InteractSay(_) | Op::InteractLoot(_)
                 | Op::InteractGive(_) | Op::InteractClickDoor(_) | Op::InteractRun | Op::InteractWalk
-                | Op::InteractDialogue(_) | Op::InteractRead(_) | Op::InteractRez(_) | Op::InteractInspect(_)
+                | Op::InteractDialogue(_) | Op::InteractRead(_) | Op::InteractRez(_)
+                | Op::ConsentGrant(_) | Op::ConsentDeny(_) | Op::DuelRequest(_) | Op::DuelAccept | Op::DuelDecline | Op::InteractInspect(_)
                 | Op::InteractPickup(_) | Op::InteractDrop
                 | Op::SocialRandom(_) | Op::ChatEmote(_) | Op::CombatAssist(_)
                 | Op::SocialPresence(_)
@@ -688,7 +714,7 @@ mod tests {
 
     #[test]
     fn every_category_reads_and_names_itself() {
-        for name in ["action", "chat", "combat", "ground", "group", "loot", "merchant", "navigate", "raid", "rez", "spellbook", "tradeskill"] {
+        for name in ["action", "chat", "combat", "consent", "duel", "ground", "group", "loot", "merchant", "navigate", "raid", "rez", "spellbook", "tradeskill"] {
             let op = Op::from_wire("events.read", Some(json!({"category": name}))).unwrap();
             let Op::EventsRead(read) = op else { panic!("not events.read") };
             assert_eq!(read.category.unwrap().as_str(), name);

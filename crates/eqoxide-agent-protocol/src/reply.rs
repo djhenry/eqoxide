@@ -98,6 +98,26 @@ pub struct Currency {
     pub copper: u32,
 }
 
+/// `duel.status`: who is involved in a duel with you. Each is a spawn id and, while the spawn is
+/// still in the zone, its name.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DuelStatus {
+    /// The player whose challenge to you is open.
+    pub challenger: Option<DuelPeer>,
+    /// The player you challenged who has not accepted.
+    pub outgoing: Option<DuelPeer>,
+    /// Your current duel opponent.
+    pub opponent: Option<DuelPeer>,
+    pub snapshot_age_ms: u64,
+}
+
+/// One duel participant.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DuelPeer {
+    pub id: u32,
+    pub name: Option<String>,
+}
+
 /// `raid.roster`. An empty `members` means you are not in a raid.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RaidRoster {
@@ -728,6 +748,7 @@ pub enum Reply {
     Text(String),
     Receipt(Receipt),
     GroupRoster(GroupRoster),
+    DuelStatus(DuelStatus),
     RaidRoster(RaidRoster),
     Hotbar(Hotbar),
     GuildRoster(GuildRoster),
@@ -768,7 +789,7 @@ macro_rules! reply_from {
 reply_from!(
     Receipt, GroupRoster, GuildRoster, MerchantList, QuestLog, QuestsCompleted, QuestOffers, Friends,
     TrainerList, Events, ItemText, RezOffer, CharacterList, Who, Frame, Inventory, Messages, Dialogue, Spells,
-    Skills, Doors, ZoneEntrances, ZoneExits, RaidRoster, Hotbar, Ground, PlayerInspect,
+    Skills, Doors, ZoneEntrances, ZoneExits, RaidRoster, Hotbar, Ground, PlayerInspect, DuelStatus,
 );
 
 impl From<String> for Reply {
@@ -818,6 +839,7 @@ impl Reply {
         }
         match op {
             Op::GroupRoster => read(body, Reply::GroupRoster),
+            Op::DuelStatus => read(body, Reply::DuelStatus),
             Op::RaidRoster => read(body, Reply::RaidRoster),
             Op::HotbarList => read(body, Reply::Hotbar),
             Op::GuildRoster => read(body, Reply::GuildRoster),
@@ -888,6 +910,7 @@ mod tests {
 
     #[test]
     fn receipts_keep_their_wire_shape() {
+        round_trip(Op::DuelStatus, json!({"challenger":{"id":9,"name":"Ann"},"outgoing":null,"opponent":null,"snapshot_age_ms":2}));
         round_trip(Op::RaidRoster, json!({"leader":"L","pending_invite":null,"you_are_leader":false,
             "members":[{"name":"L","class":5,"level":60,"group":1,"group_leader":true,"is_leader":true}],"snapshot_age_ms":3}));
         round_trip(Op::HotbarList, json!({"buttons":[{"index":0,"label":"Heal","action":{"kind":"cast","gem":2}}]}));

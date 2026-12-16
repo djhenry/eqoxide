@@ -79,6 +79,9 @@ pub fn apply_packet(gs: &mut GameState, packet: &AppPacket) {
         OP_INSPECT_ANSWER       => apply_inspect_answer(gs, p),
         OP_GROUND_SPAWN         => apply_ground_spawn(gs, p),
         OP_CLICK_OBJECT         => apply_click_object(gs, p),
+        OP_CONSENT_RESPONSE     => apply_consent_response(gs, p),
+        OP_REQUEST_DUEL         => apply_duel_request(gs, p),
+        OP_DUEL_ACCEPT          => apply_duel_accept(gs, p),
         OP_BIND_WOUND           => apply_bind_wound(gs, p),
         OP_ASSIST               => apply_assist_reply(gs, p),
         OP_RANDOM_REPLY         => apply_random_reply(gs, p),
@@ -2135,6 +2138,77 @@ fn cast_outcome_for_string_id(string_id: u32) -> Option<&'static str> {
     }
 }
 
+/// OP_ConsentResponse (#1234): a corpse-consent grant or revoke, for the owner and the grantee both.
+/// The server sends no text, so the message is built here.
+fn apply_consent_response(gs: &mut GameState, p: &[u8]) {
+    let Some(r) = crate::protocol::parse_consent_response(p) else { return };
+    let me = gs.player_name.clone();
+    let kind = if r.granted { "granted" } else { "revoked" };
+    let zone = if r.zone.is_empty() { String::new() } else { format!(" in {}", r.zone) };
+    let text = match (r.granted, r.owner.eq_ignore_ascii_case(&me)) {
+        (true, true) => format!("{} may now drag and loot your corpse{zone}", r.grantee),
+        (false, true) => format!("{} may no longer drag or loot your corpse{zone}", r.grantee),
+        (true, false) => format!("{} gave you permission to drag and loot their corpse{zone}", r.owner),
+        (false, false) => format!("{} withdrew your permission over their corpse{zone}", r.owner),
+    };
+    let who = if r.owner.eq_ignore_ascii_case(&me) { r.grantee } else { r.owner };
+    gs.push_event("consent", kind, &who, r.granted, &text);
+}
+
+fn entity_name(gs: &GameState, id: u32) -> String {
+    gs.world.entities.get(&id).map(|e| e.name.clone()).unwrap_or_else(|| format!("spawn {id}"))
+}
+
+/// OP_RequestDuel (#1234) arriving at us. The server forwards a challenge with both fields naming
+/// the challenger (`Handle_OP_RequestDuel` sets `duel_target = duel_initiator`), and it sends the
+/// same shape to a challenger as the preface to an accept, with both fields naming the accepter.
+/// The two are told apart by our own state: while we have an outgoing challenge to that player the
+/// packet is the accept echo, otherwise it is a challenge. A declined challenge clears
+/// `duel_outgoing` via `note_duel_declined`, so that player's own challenge then gets through.
+fn apply_duel_request(gs: &mut GameState, p: &[u8]) {
+    let Some((challenger, _)) = crate::protocol::parse_duel_pair(p) else { return };
+    if challenger == 0 || challenger == gs.player_id || gs.duel_opponent.is_some() { return; }
+    if gs.duel_outgoing == Some(challenger) { return; }
+    gs.duel_challenger = Some(challenger);
+    let name = entity_name(gs, challenger);
+    gs.push_event("duel", "challenged", &name, true, &format!("{name} challenges you to a duel"));
+}
+
+/// String id 1383 (`DUEL_DECLINE`, "%1 has declined your challenge to duel to the death."): the
+/// server's only word to a challenger that the challenge was declined.
+const DUEL_DECLINE_STRING_ID: u32 = 1383;
+
+/// Our outgoing challenge was declined: forget it and say so.
+fn note_duel_declined(gs: &mut GameState, name_arg: Option<&str>) {
+    let Some(id) = gs.duel_outgoing.take() else { return };
+    let name = match name_arg {
+        Some(n) if !n.is_empty() => n.to_string(),
+        _ => entity_name(gs, id),
+    };
+    gs.push_event("duel", "declined", &name, false, &format!("{name} declined your duel challenge"));
+}
+
+/// OP_DuelAccept (#1234): the duel is on. The opponent is whichever id is not ours.
+fn apply_duel_accept(gs: &mut GameState, p: &[u8]) {
+    let Some((a, b)) = crate::protocol::parse_duel_pair(p) else { return };
+    let opponent = if a == gs.player_id { b } else { a };
+    if opponent == 0 { return; }
+    gs.duel_challenger = None;
+    gs.duel_outgoing = None;
+    gs.duel_opponent = Some(opponent);
+    let name = entity_name(gs, opponent);
+    gs.push_event("duel", "started", &name, true, &format!("Your duel with {name} has begun"));
+}
+
+/// The server sends no duel-end packet; a duel ends when either duelist dies.
+fn end_duel_on_death(gs: &mut GameState, dead: u32) {
+    let Some(opp) = gs.duel_opponent else { return };
+    if dead != opp && dead != gs.player_id { return; }
+    let name = entity_name(gs, opp);
+    gs.duel_opponent = None;
+    gs.push_event("duel", "ended", &name, false, &format!("Your duel with {name} is over"));
+}
+
 /// RoF2 Death_Struct wire layout (eq_packet_structs.h — no ENCODE in rof2.cpp so server sends raw):
 ///   /*000*/ uint32 spawn_id     — dying entity's spawn id
 ///   /*004*/ uint32 killer_id
@@ -2147,6 +2221,10 @@ fn cast_outcome_for_string_id(string_id: u32) -> Option<&'static str> {
 /// (Note: rof2_structs.h swaps attack_skill/bindzoneid at offsets 12/20 vs eq_packet_structs.h,
 /// but since OP_Death has no encode, the wire always uses the eq_packet_structs.h ordering.)
 pub fn apply_death(gs: &mut GameState, payload: &[u8]) {
+    if payload.len() >= SIZE_DEATH {
+        let dead = unsafe { safe_read::<Death_S>(payload) }.spawn_id;
+        end_duel_on_death(gs, dead);
+    }
     if payload.len() < SIZE_DEATH { return; }
     let d = unsafe { safe_read::<Death_S>(payload) };
     let d_id = d.spawn_id;
@@ -2740,6 +2818,7 @@ fn apply_formatted_message(gs: &mut GameState, payload: &[u8]) {
         .map(|s| String::from_utf8_lossy(s).to_string())
         .collect();
     let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    if string_id == DUEL_DECLINE_STRING_ID { note_duel_declined(gs, arg_refs.first().copied()); }
     let text = eqoxide_core::eqstr::format_id(string_id, &arg_refs)
         .unwrap_or_else(|| arg_refs.join(" "));
     // Formatted quest/server text can embed item saylinks in its arguments (e.g. "You need
@@ -2805,6 +2884,7 @@ fn apply_emote(gs: &mut GameState, payload: &[u8]) {
 fn apply_simple_message(gs: &mut GameState, payload: &[u8]) {
     if payload.len() < 8 { return; }
     let string_id = u32::from_le_bytes([payload[0], payload[1], payload[2], payload[3]]);
+    if string_id == DUEL_DECLINE_STRING_ID { note_duel_declined(gs, None); }
     if let Some(kind) = cast_outcome_for_string_id(string_id) {
         let text = eqoxide_core::eqstr::format_id(string_id, &[])
             .unwrap_or_else(|| "Your spell failed.".to_string());
@@ -9826,6 +9906,90 @@ mod tests {
         crate::packet_handler::apply_guild_list(&mut gs, &guilds);
         assert!(gs.guild_names.is_empty());
     }
+}
+
+#[cfg(test)]
+mod consent_duel_tests_1234 {
+    use super::*;
+
+    fn pair(a: u32, b: u32) -> Vec<u8> { crate::protocol::build_duel_pair(a, b) }
+
+    #[test]
+    fn a_challenge_is_held_until_answered_and_the_accept_preface_is_not_a_challenge() {
+        let mut gs = GameState::new();
+        gs.player_id = 5;
+        apply_duel_request(&mut gs, &pair(9, 9));
+        assert_eq!(gs.duel_challenger, Some(9));
+        assert_eq!(gs.chat_events.back().unwrap().kind, "challenged");
+
+        gs.duel_challenger = None;
+        gs.duel_outgoing = Some(7);
+        apply_duel_request(&mut gs, &pair(7, 7));
+        assert_eq!(gs.duel_challenger, None, "the accepter's echo is not a challenge to us");
+
+        apply_duel_accept(&mut gs, &pair(5, 7));
+        assert_eq!((gs.duel_opponent, gs.duel_outgoing), (Some(7), None));
+        apply_duel_request(&mut gs, &pair(11, 11));
+        assert_eq!(gs.duel_challenger, None, "no second challenge mid-duel");
+    }
+
+    #[test]
+    fn a_challenge_from_the_player_we_challenged_gets_through_once_they_declined() {
+        let mut gs = GameState::new();
+        gs.player_id = 5;
+        gs.duel_outgoing = Some(7);
+        // 7 declined: the server's DUEL_DECLINE string clears our outgoing challenge
+        let mut msg = vec![0u8; 12];
+        msg[4..8].copy_from_slice(&DUEL_DECLINE_STRING_ID.to_le_bytes());
+        msg.extend_from_slice(b"Bob\0");
+        apply_formatted_message(&mut gs, &msg);
+        assert_eq!(gs.duel_outgoing, None);
+        let e = gs.chat_events.back().unwrap();
+        assert_eq!((e.category.as_str(), e.kind.as_str()), ("duel", "declined"));
+        // 7 now challenges us; the server sends (challenger, challenger)
+        apply_duel_request(&mut gs, &pair(7, 7));
+        assert_eq!(gs.duel_challenger, Some(7));
+        assert_eq!(gs.chat_events.back().unwrap().kind, "challenged");
+    }
+
+    #[test]
+    fn a_decline_with_no_outgoing_challenge_is_ignored() {
+        let mut gs = GameState::new();
+        let n = gs.chat_events.len();
+        let mut msg = vec![0u8; 12];
+        msg[4..8].copy_from_slice(&DUEL_DECLINE_STRING_ID.to_le_bytes());
+        apply_formatted_message(&mut gs, &msg);
+        assert_eq!(gs.chat_events.len(), n);
+    }
+
+    #[test]
+    fn a_duel_ends_when_the_opponent_or_we_die() {
+        let mut gs = GameState::new();
+        gs.player_id = 5;
+        gs.duel_opponent = Some(7);
+        end_duel_on_death(&mut gs, 99);
+        assert_eq!(gs.duel_opponent, Some(7));
+        end_duel_on_death(&mut gs, 7);
+        assert_eq!(gs.duel_opponent, None);
+        assert_eq!(gs.chat_events.back().unwrap().kind, "ended");
+    }
+
+    #[test]
+    fn consent_responses_become_consent_events() {
+        let mut gs = GameState::new();
+        gs.player_name = "Bob".into();
+        let mut p = vec![0u8; 129];
+        p[..3].copy_from_slice(b"Ann");
+        p[64..67].copy_from_slice(b"Bob");
+        p[128] = 1;
+        apply_consent_response(&mut gs, &p);
+        let e = gs.chat_events.back().unwrap();
+        assert_eq!((e.category.as_str(), e.kind.as_str()), ("consent", "granted"));
+        p[128] = 0;
+        apply_consent_response(&mut gs, &p);
+        assert_eq!(gs.chat_events.back().unwrap().kind, "revoked");
+    }
+
 }
 
 #[cfg(test)]

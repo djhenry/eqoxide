@@ -1222,6 +1222,22 @@ pub type PresenceReq = Arc<Mutex<Option<(Option<bool>, Option<u8>)>>>;
 /// `tradeskill.combine` request slot (#1228): the carried container's general-inventory slot.
 pub type CombineReq = Arc<Mutex<Option<u32>>>;
 
+/// A corpse-consent or duel command for the net thread (#1234).
+#[derive(Debug, Clone, PartialEq)]
+pub enum ConsentDuelCmd {
+    /// Let the named player (or "group", "raid", "guild") drag and loot our corpses.
+    Consent(String),
+    /// Withdraw that permission.
+    ConsentDeny(String),
+    /// Challenge the player with this spawn id to a duel.
+    DuelRequest(u32),
+    /// Accept the open duel challenge.
+    DuelAccept,
+    /// Decline the open duel challenge.
+    DuelDecline,
+}
+/// `consent.*` / `duel.*` request slot (#1234): one command per tick.
+pub type ConsentDuelReq = Arc<Mutex<Option<ConsentDuelCmd>>>;
 /// A raid command for the net thread to send on OP_RaidInvite (#1230).
 #[derive(Debug, Clone, PartialEq)]
 pub enum RaidCmd {
@@ -1756,6 +1772,7 @@ pub struct InteractSlots {
     pub dialogue_click: DialogueClickReq,
     pub read_book:      ReadBookReq,
     pub rez_answer:     RezAnswerReq,
+    pub consent_duel:   ConsentDuelReq,
     pub spellbook:      SpellbookReq,
     pub inspect:        InspectReq,
     pub pickup:         PickupReq,

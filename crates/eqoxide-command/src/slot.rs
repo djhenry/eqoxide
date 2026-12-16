@@ -241,6 +241,9 @@ mod tests {
         case!("request_read_book", |c| c.request_read_book(23), |c| c.request_read_book(24), |c| c.take_read_book(), Some(23));
         case!("request_raid", |c| c.request_raid(eqoxide_ipc::RaidCmd::Accept), |c| c.request_raid(eqoxide_ipc::RaidCmd::Leave),
             |c| c.take_raid(), Some(eqoxide_ipc::RaidCmd::Accept));
+        case!("request_consent_duel", |c| c.request_consent_duel(eqoxide_ipc::ConsentDuelCmd::DuelAccept),
+            |c| c.request_consent_duel(eqoxide_ipc::ConsentDuelCmd::DuelDecline),
+            |c| c.take_consent_duel(), Some(eqoxide_ipc::ConsentDuelCmd::DuelAccept));
         case!("request_combine", |c| c.request_combine(23), |c| c.request_combine(24), |c| c.take_combine(), Some(23));
         case!("request_rez", |c| c.request_rez(true), |c| c.request_rez(false), |c| c.take_rez(), Some(true));
         case!("request_spellbook", |c| c.request_spellbook(eqoxide_ipc::SpellbookCmd::Delete(1)),
