@@ -1,11 +1,20 @@
 // Common material response: explicit/legacy unlit or bounded reference-lit PBR factors.
 struct Camera { view_projection: mat4x4<f32>, eye_projection:vec4<f32>, toward_eye:vec4<f32> }
-struct Material { factor: vec4<f32>, parameters:vec4<f32>, flags:vec4<u32> }
+struct Material {
+    factor: vec4<f32>,
+    cutoff: f32,
+    metallic: f32,
+    roughness: f32,
+    alpha_mode: u32,
+    emissive_factor: vec3<f32>,
+    lit: u32,
+}
 struct Lighting { direction:vec4<f32>, direct:vec4<f32>, ambient:vec4<f32>, exposure:vec4<f32> }
 @group(0) @binding(0) var<uniform> camera: Camera;
 @group(0) @binding(1) var<uniform> lighting: Lighting;
 @group(1) @binding(0) var<uniform> material: Material;
 @group(1) @binding(1) var color_texture: texture_2d<f32>;
+@group(1) @binding(2) var emissive_texture: texture_2d<f32>;
 struct VertexInput {
     @location(0) position: vec3<f32>,
     @location(1) uv: vec2<f32>,
@@ -74,28 +83,35 @@ fn pbr_response(base:vec3<f32>,n:vec3<f32>,v:vec3<f32>,metal:f32,rough:f32) -> v
     return out;
 }
 fn repeat_coord(p: vec2<i32>, size: vec2<i32>) -> vec2<i32> { return ((p % size) + size) % size; }
-fn repeat_bilinear(uv: vec2<f32>) -> vec4<f32> {
-    let size = vec2<i32>(textureDimensions(color_texture));
+fn repeat_bilinear(tex: texture_2d<f32>, uv: vec2<f32>) -> vec4<f32> {
+    let size = vec2<i32>(textureDimensions(tex));
     // Fraction before integer conversion keeps all finite out-of-range UVs bounded.
     let p = fract(uv) * vec2<f32>(size) - vec2<f32>(0.5);
     let base = vec2<i32>(floor(p));
     let f = fract(p);
-    let a = textureLoad(color_texture, repeat_coord(base, size), 0);
-    let b = textureLoad(color_texture, repeat_coord(base + vec2<i32>(1, 0), size), 0);
-    let c = textureLoad(color_texture, repeat_coord(base + vec2<i32>(0, 1), size), 0);
-    let d = textureLoad(color_texture, repeat_coord(base + vec2<i32>(1, 1), size), 0);
+    let a = textureLoad(tex, repeat_coord(base, size), 0);
+    let b = textureLoad(tex, repeat_coord(base + vec2<i32>(1, 0), size), 0);
+    let c = textureLoad(tex, repeat_coord(base + vec2<i32>(0, 1), size), 0);
+    let d = textureLoad(tex, repeat_coord(base + vec2<i32>(1, 1), size), 0);
     return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
 }
+fn material_emission(uv: vec2<f32>) -> vec3<f32> {
+    if all(material.emissive_factor == vec3<f32>(0.0)) {
+        return vec3<f32>(0.0);
+    }
+    return repeat_bilinear(emissive_texture, uv).rgb * material.emissive_factor;
+}
 @fragment fn fs_main(v: VertexOutput, @builtin(front_facing) front:bool) -> @location(0) vec4<f32> {
-    var color = repeat_bilinear(v.uv) * material.factor * v.color;
-    if material.flags.x == 1u && color.a < material.parameters.x { discard; }
-    if material.flags.x != 2u { color.a = 1.0; }
-    if material.flags.y == 1u {
+    var color = repeat_bilinear(color_texture, v.uv) * material.factor * v.color;
+    if material.alpha_mode == 1u && color.a < material.cutoff { discard; }
+    if material.alpha_mode != 2u { color.a = 1.0; }
+    if material.lit == 1u {
         var n=safe_direction(v.normal,vec3<f32>(0.0,0.0,1.0));
         if !front { n = -n; }
         var to_eye=camera.toward_eye.xyz;
         if camera.eye_projection.w == 1.0 { to_eye=safe_direction(camera.eye_projection.xyz-v.relative_position,to_eye); }
-        let radiance=pbr_response(color.rgb,n,to_eye,material.parameters.y,material.parameters.z);
+        let radiance=pbr_response(color.rgb,n,to_eye,material.metallic,material.roughness)
+            + material_emission(v.uv);
         let exposed=radiance*lighting.exposure.x;
         color=vec4<f32>(exposed/(vec3<f32>(1.0)+exposed),color.a);
     }
@@ -105,17 +121,18 @@ fn repeat_bilinear(uv: vec2<f32>) -> vec4<f32> {
 // The opt-in HDR profile stores finite straight radiance before coverage
 // premultiplication. Exposure and display mapping occur after all alpha-over draws.
 @fragment fn fs_hdr_main(v: VertexOutput, @builtin(front_facing) front:bool) -> @location(0) vec4<f32> {
-    var color = repeat_bilinear(v.uv) * material.factor * v.color;
-    if material.flags.x == 1u && color.a < material.parameters.x { discard; }
+    var color = repeat_bilinear(color_texture, v.uv) * material.factor * v.color;
+    if material.alpha_mode == 1u && color.a < material.cutoff { discard; }
     // OPAQUE and surviving MASK fragments cover fully, even when their raw alpha is zero.
-    if material.flags.x != 2u { color.a = 1.0; }
+    if material.alpha_mode != 2u { color.a = 1.0; }
     var radiance = color.rgb;
-    if material.flags.y == 1u {
+    if material.lit == 1u {
         var n=safe_direction(v.normal,vec3<f32>(0.0,0.0,1.0));
         if !front { n = -n; }
         var to_eye=camera.toward_eye.xyz;
         if camera.eye_projection.w == 1.0 { to_eye=safe_direction(camera.eye_projection.xyz-v.relative_position,to_eye); }
-        radiance=pbr_response(color.rgb,n,to_eye,material.parameters.y,material.parameters.z);
+        radiance=pbr_response(color.rgb,n,to_eye,material.metallic,material.roughness)
+            + material_emission(v.uv);
     }
     let stored = clamp(radiance,vec3<f32>(0.0),vec3<f32>(65504.0));
     return vec4<f32>(stored * color.a,color.a);
