@@ -77,6 +77,9 @@ pub fn apply_packet(gs: &mut GameState, packet: &AppPacket) {
         OP_REZZ_REQUEST         => apply_rez_request(gs, p),
         OP_GROUND_SPAWN         => apply_ground_spawn(gs, p),
         OP_CLICK_OBJECT         => apply_click_object(gs, p),
+        OP_CONSENT_RESPONSE     => apply_consent_response(gs, p),
+        OP_REQUEST_DUEL         => apply_duel_request(gs, p),
+        OP_DUEL_ACCEPT          => apply_duel_accept(gs, p),
         OP_BIND_WOUND           => apply_bind_wound(gs, p),
         OP_ASSIST               => apply_assist_reply(gs, p),
         OP_RANDOM_REPLY         => apply_random_reply(gs, p),
@@ -2115,7 +2118,65 @@ fn cast_outcome_for_string_id(string_id: u32) -> Option<&'static str> {
 ///   /*028*/ uint32 unknown028
 /// (Note: rof2_structs.h swaps attack_skill/bindzoneid at offsets 12/20 vs eq_packet_structs.h,
 /// but since OP_Death has no encode, the wire always uses the eq_packet_structs.h ordering.)
+/// OP_ConsentResponse (#1234): a corpse-consent grant or revoke, for the owner and the grantee both.
+/// The server sends no text, so the message is built here.
+fn apply_consent_response(gs: &mut GameState, p: &[u8]) {
+    let Some(r) = crate::protocol::parse_consent_response(p) else { return };
+    let me = gs.player_name.clone();
+    let kind = if r.granted { "granted" } else { "revoked" };
+    let zone = if r.zone.is_empty() { String::new() } else { format!(" in {}", r.zone) };
+    let text = match (r.granted, r.owner.eq_ignore_ascii_case(&me)) {
+        (true, true) => format!("{} may now drag and loot your corpse{zone}", r.grantee),
+        (false, true) => format!("{} may no longer drag or loot your corpse{zone}", r.grantee),
+        (true, false) => format!("{} gave you permission to drag and loot their corpse{zone}", r.owner),
+        (false, false) => format!("{} withdrew your permission over their corpse{zone}", r.owner),
+    };
+    let who = if r.owner.eq_ignore_ascii_case(&me) { r.grantee } else { r.owner };
+    gs.push_event("consent", kind, &who, r.granted, &text);
+}
+
+fn entity_name(gs: &GameState, id: u32) -> String {
+    gs.world.entities.get(&id).map(|e| e.name.clone()).unwrap_or_else(|| format!("spawn {id}"))
+}
+
+/// OP_RequestDuel (#1234) arriving at us: someone challenges us. The challenger's id is in the
+/// first field. The same opcode also reaches a challenger as the preface to the accept, with both
+/// fields naming the accepter; that one matches our outgoing challenge and is not a new request.
+fn apply_duel_request(gs: &mut GameState, p: &[u8]) {
+    let Some((challenger, _)) = crate::protocol::parse_duel_pair(p) else { return };
+    if challenger == 0 || challenger == gs.player_id || gs.duel_opponent.is_some() { return; }
+    if gs.duel_outgoing == Some(challenger) { return; }
+    gs.duel_challenger = Some(challenger);
+    let name = entity_name(gs, challenger);
+    gs.push_event("duel", "challenged", &name, true, &format!("{name} challenges you to a duel"));
+}
+
+/// OP_DuelAccept (#1234): the duel is on. The opponent is whichever id is not ours.
+fn apply_duel_accept(gs: &mut GameState, p: &[u8]) {
+    let Some((a, b)) = crate::protocol::parse_duel_pair(p) else { return };
+    let opponent = if a == gs.player_id { b } else { a };
+    if opponent == 0 { return; }
+    gs.duel_challenger = None;
+    gs.duel_outgoing = None;
+    gs.duel_opponent = Some(opponent);
+    let name = entity_name(gs, opponent);
+    gs.push_event("duel", "started", &name, true, &format!("Your duel with {name} has begun"));
+}
+
+/// The server sends no duel-end packet; a duel ends when either duelist dies.
+fn end_duel_on_death(gs: &mut GameState, dead: u32) {
+    let Some(opp) = gs.duel_opponent else { return };
+    if dead != opp && dead != gs.player_id { return; }
+    let name = entity_name(gs, opp);
+    gs.duel_opponent = None;
+    gs.push_event("duel", "ended", &name, false, &format!("Your duel with {name} is over"));
+}
+
 pub fn apply_death(gs: &mut GameState, payload: &[u8]) {
+    if payload.len() >= SIZE_DEATH {
+        let dead = unsafe { safe_read::<Death_S>(payload) }.spawn_id;
+        end_duel_on_death(gs, dead);
+    }
     if payload.len() < SIZE_DEATH { return; }
     let d = unsafe { safe_read::<Death_S>(payload) };
     let d_id = d.spawn_id;
@@ -9794,5 +9855,59 @@ mod tests {
         guilds.extend_from_slice(&u32::MAX.to_le_bytes());
         crate::packet_handler::apply_guild_list(&mut gs, &guilds);
         assert!(gs.guild_names.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod consent_duel_tests_1234 {
+    use super::*;
+
+    fn pair(a: u32, b: u32) -> Vec<u8> { crate::protocol::build_duel_pair(a, b) }
+
+    #[test]
+    fn a_challenge_is_held_until_answered_and_the_accept_preface_is_not_a_challenge() {
+        let mut gs = GameState::new();
+        gs.player_id = 5;
+        apply_duel_request(&mut gs, &pair(9, 9));
+        assert_eq!(gs.duel_challenger, Some(9));
+        assert_eq!(gs.chat_events.back().unwrap().kind, "challenged");
+
+        gs.duel_challenger = None;
+        gs.duel_outgoing = Some(7);
+        apply_duel_request(&mut gs, &pair(7, 7));
+        assert_eq!(gs.duel_challenger, None, "the accepter's echo is not a challenge to us");
+
+        apply_duel_accept(&mut gs, &pair(5, 7));
+        assert_eq!((gs.duel_opponent, gs.duel_outgoing), (Some(7), None));
+        apply_duel_request(&mut gs, &pair(11, 11));
+        assert_eq!(gs.duel_challenger, None, "no second challenge mid-duel");
+    }
+
+    #[test]
+    fn a_duel_ends_when_the_opponent_or_we_die() {
+        let mut gs = GameState::new();
+        gs.player_id = 5;
+        gs.duel_opponent = Some(7);
+        end_duel_on_death(&mut gs, 99);
+        assert_eq!(gs.duel_opponent, Some(7));
+        end_duel_on_death(&mut gs, 7);
+        assert_eq!(gs.duel_opponent, None);
+        assert_eq!(gs.chat_events.back().unwrap().kind, "ended");
+    }
+
+    #[test]
+    fn consent_responses_become_consent_events() {
+        let mut gs = GameState::new();
+        gs.player_name = "Bob".into();
+        let mut p = vec![0u8; 129];
+        p[..3].copy_from_slice(b"Ann");
+        p[64..67].copy_from_slice(b"Bob");
+        p[128] = 1;
+        apply_consent_response(&mut gs, &p);
+        let e = gs.chat_events.back().unwrap();
+        assert_eq!((e.category.as_str(), e.kind.as_str()), ("consent", "granted"));
+        p[128] = 0;
+        apply_consent_response(&mut gs, &p);
+        assert_eq!(gs.chat_events.back().unwrap().kind, "revoked");
     }
 }

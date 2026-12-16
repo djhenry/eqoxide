@@ -262,6 +262,7 @@ fn main() {
         pickup:         Arc::new(Mutex::new(None)),
         drop_item:      Arc::new(Mutex::new(None)),
         raid:           Arc::new(Mutex::new(None)),
+        consent_duel:   Arc::new(Mutex::new(None)),
         // #1233: /assist, /random, /emote request slots.
         assist:         Arc::new(Mutex::new(None)),
         random:         Arc::new(Mutex::new(None)),

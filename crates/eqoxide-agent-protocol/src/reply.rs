@@ -134,6 +134,26 @@ pub struct HotButton {
     pub action: crate::op::HotAction,
 }
 
+/// `duel.status`: who is involved in a duel with you. Each is a spawn id and, while the spawn is
+/// still in the zone, its name.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DuelStatus {
+    /// The player whose challenge to you is open.
+    pub challenger: Option<DuelPeer>,
+    /// The player you challenged who has not accepted.
+    pub outgoing: Option<DuelPeer>,
+    /// Your current duel opponent.
+    pub opponent: Option<DuelPeer>,
+    pub snapshot_age_ms: u64,
+}
+
+/// One duel participant.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DuelPeer {
+    pub id: u32,
+    pub name: Option<String>,
+}
+
 /// `group.roster`. An empty `members` means the player is not grouped.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GroupRoster {
@@ -679,6 +699,7 @@ pub enum Reply {
     GroupRoster(GroupRoster),
     RaidRoster(RaidRoster),
     Hotbar(Hotbar),
+    DuelStatus(DuelStatus),
     GuildRoster(GuildRoster),
     MerchantList(MerchantList),
     QuestLog(QuestLog),
@@ -715,7 +736,7 @@ macro_rules! reply_from {
 reply_from!(
     Receipt, GroupRoster, RaidRoster, GuildRoster, MerchantList, QuestLog, QuestsCompleted, QuestOffers,
     Friends, TrainerList, Events, ItemText, RezOffer, Who, Frame, Inventory, Messages, Dialogue, Spells,
-    Skills, Doors, Ground, Hotbar, ZoneEntrances, ZoneExits,
+    Skills, Doors, Ground, Hotbar, ZoneEntrances, ZoneExits, DuelStatus,
 );
 
 impl From<String> for Reply {
@@ -767,6 +788,7 @@ impl Reply {
             Op::GroupRoster => read(body, Reply::GroupRoster),
             Op::RaidRoster => read(body, Reply::RaidRoster),
             Op::HotbarList => read(body, Reply::Hotbar),
+            Op::DuelStatus => read(body, Reply::DuelStatus),
             Op::GuildRoster => read(body, Reply::GuildRoster),
             Op::MerchantList => read(body, Reply::MerchantList),
             Op::QuestsLog => read(body, Reply::QuestLog),
@@ -834,6 +856,7 @@ mod tests {
         round_trip(Op::RaidRoster, json!({"leader":"L","pending_invite":null,"you_are_leader":false,
             "members":[{"name":"L","class":5,"level":60,"group":1,"group_leader":true,"is_leader":true}],"snapshot_age_ms":3}));
         round_trip(Op::HotbarList, json!({"buttons":[{"index":0,"label":"Heal","action":{"kind":"cast","gem":2}}]}));
+        round_trip(Op::DuelStatus, json!({"challenger":{"id":9,"name":"Ann"},"outgoing":null,"opponent":null,"snapshot_age_ms":2}));
         round_trip(Op::GroupAccept, json!({"status":"accepted","request_id":3,"message":"queued"}));
         round_trip(
             Op::MerchantOpen(crate::op::MerchantOpen { merchant: "Vendor".into() }),

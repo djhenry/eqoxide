@@ -28,6 +28,7 @@ mod guild;
 mod trainer;
 mod combat;
 mod hotbar;
+mod duel;
 pub mod interact;
 mod merchant;
 mod events;

@@ -121,6 +121,12 @@ impl CommandState {
         self.enqueue(&self.interact.raid, cmd, false, Action::RaidCommand)
     }
 
+    /// Queue one consent or duel command. One slot serves all of them, so a second before the
+    /// drain is refused rather than replacing the first. (#1234)
+    pub fn request_consent_duel(&self, cmd: eqoxide_ipc::ConsentDuelCmd) -> bool {
+        self.enqueue(&self.interact.consent_duel, cmd, false, Action::ConsentDuel)
+    }
+
     /// Take the target of spawn `id` (POST combat.assist). The drain sends OP_Assist. (#1233)
     pub fn request_assist(&self, id: u32) -> bool {
         self.enqueue(&self.interact.assist, id, false, Action::CombatAssist)
@@ -221,6 +227,11 @@ impl CommandState {
     /// Drain a pending raid command.
     pub fn take_raid(&self) -> Option<eqoxide_ipc::RaidCmd> {
         self.dequeue(&self.interact.raid)
+    }
+
+    /// Drain a pending consent or duel command.
+    pub fn take_consent_duel(&self) -> Option<eqoxide_ipc::ConsentDuelCmd> {
+        self.dequeue(&self.interact.consent_duel)
     }
 
     /// Drain a pending combine request (the container's general slot).

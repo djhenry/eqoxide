@@ -1498,6 +1498,13 @@ pub struct GameState {
     /// Objects the server placed in this zone, keyed by `drop_id` (OP_GroundSpawn, #1229). Zone-
     /// scoped: the next zone sends its own, and a stale id would address an object that is gone.
     pub ground_objects: std::collections::BTreeMap<u32, GroundObject>,
+    /// Spawn id of the player who challenged us to a duel, until we answer (#1234).
+    pub duel_challenger: Option<u32>,
+    /// Spawn id of the player we challenged, until they accept (a decline only arrives as text).
+    pub duel_outgoing: Option<u32>,
+    /// Spawn id of the player we are dueling. The server sends no end packet; this clears when
+    /// either duelist dies or we change zones.
+    pub duel_opponent: Option<u32>,
     /// The spawn id the server's OP_Assist reply named (0 = the assistee has no target), parked here
     /// for the action loop to adopt as our target and announce (#1233). Zone-scoped.
     pub assist_reply: Option<u32>,
@@ -1769,6 +1776,9 @@ impl GameState {
         self.rez_offer = None;
         // The previous zone's objects: the new zone re-sends its own (#1229).
         self.ground_objects.clear();
+        self.duel_challenger = None;
+        self.duel_outgoing = None;
+        self.duel_opponent = None;
         // An undrained assist reply names a spawn of the zone we just left (#1233).
         self.assist_reply = None;
         // An open guildmaster-training window: the trainer's spawn id plus the caps IT offers.
@@ -4229,6 +4239,7 @@ pub(crate) mod tests {
             loot_defensive_close_at: _,
             combat_anims: _, recent_attackers: _, floating_text: _,
             task_offers: _, rez_offer: _, ground_objects: _, assist_reply: _,
+            duel_challenger: _, duel_outgoing: _, duel_opponent: _,
 
             // ── NOT ZONE-SCOPED: survives a zone line by design. ──
             // Drained by `ActionLoop::tick` every tick; a stale ack matches no held request.

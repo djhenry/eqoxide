@@ -1226,6 +1226,22 @@ pub enum RaidCmd {
 }
 /// `raid.*` request slot (#1230): one raid command per tick.
 pub type RaidReq = Arc<Mutex<Option<RaidCmd>>>;
+/// A corpse-consent or duel command for the net thread (#1234).
+#[derive(Debug, Clone, PartialEq)]
+pub enum ConsentDuelCmd {
+    /// Let the named player (or "group", "raid", "guild") drag and loot our corpses.
+    Consent(String),
+    /// Withdraw that permission.
+    ConsentDeny(String),
+    /// Challenge the player with this spawn id to a duel.
+    DuelRequest(u32),
+    /// Accept the open duel challenge.
+    DuelAccept,
+    /// Decline the open duel challenge.
+    DuelDecline,
+}
+/// `consent.*` / `duel.*` request slot (#1234): one command per tick.
+pub type ConsentDuelReq = Arc<Mutex<Option<ConsentDuelCmd>>>;
 
 /// One group member's live view for GET /v1/group/roster (role badges are read-only display
 /// flags pushed by the server — not settable via this API in v1).
@@ -1749,6 +1765,7 @@ pub struct InteractSlots {
     pub pickup:         PickupReq,
     pub drop_item:      DropReq,
     pub raid:           RaidReq,
+    pub consent_duel:   ConsentDuelReq,
     pub assist:         AssistReq,
     pub random:         RandomReq,
     pub emote:          EmoteReq,

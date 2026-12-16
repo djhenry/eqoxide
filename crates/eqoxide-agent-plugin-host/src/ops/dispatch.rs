@@ -6,7 +6,7 @@
 
 use crate::ops::wire::{invalid, OpResult};
 use crate::ops::OpState;
-use crate::ops::{combat, events, group, guild, hotbar, interact, merchant, observe, quests, raid, social, trainer};
+use crate::ops::{combat, duel, events, group, guild, hotbar, interact, merchant, observe, quests, raid, social, trainer};
 use eqoxide_agent_protocol::call::{Call, CallStatus};
 use eqoxide_agent_protocol::op::Op;
 use serde_json::Value;
@@ -82,6 +82,13 @@ pub(crate) async fn run(s: OpState, op: Op) -> OpResult {
         Op::HotbarPress(a) => hotbar::post_press(s, a).await,
 
         Op::CombatAbility(a) => combat::post_ability(s, a).await,
+        Op::ConsentGrant(a) => duel::post_grant(s, a).await,
+        Op::ConsentDeny(a) => duel::post_deny(s, a).await,
+        Op::DuelStatus => duel::get_status(s).await,
+        Op::DuelRequest(a) => duel::post_request(s, a).await,
+        Op::DuelAccept => duel::post_accept(s).await,
+        Op::DuelDecline => duel::post_decline(s).await,
+
         Op::CombatMemorize(a) => combat::post_memorize(s, a).await,
         Op::CombatScribe(a) => combat::post_scribe(s, a).await,
 
