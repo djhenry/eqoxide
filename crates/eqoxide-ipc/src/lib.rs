@@ -1204,6 +1204,10 @@ pub enum SpellbookCmd {
 }
 /// `combat.delete_spell` / `combat.swap_spell` request slot (#1237).
 pub type SpellbookReq = Arc<Mutex<Option<SpellbookCmd>>>;
+/// Pending pickup of a ground object, by its `drop_id` (#1229).
+pub type PickupReq = Arc<Mutex<Option<u32>>>;
+/// Pending drop of the cursor item onto the ground (#1229); the `bool` carries no meaning.
+pub type DropReq = Arc<Mutex<Option<bool>>>;
 /// `combat.assist` request slot (#1233): the spawn whose target to take.
 pub type AssistReq = Arc<Mutex<Option<u32>>>;
 /// `social.random` request slot (#1233): `(low, high)`; `(0, 0)` asks for the server's 0–100 default.
@@ -1736,6 +1740,8 @@ pub struct InteractSlots {
     pub read_book:      ReadBookReq,
     pub rez_answer:     RezAnswerReq,
     pub spellbook:      SpellbookReq,
+    pub pickup:         PickupReq,
+    pub drop_item:      DropReq,
     pub assist:         AssistReq,
     pub random:         RandomReq,
     pub emote:          EmoteReq,

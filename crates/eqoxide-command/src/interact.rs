@@ -110,6 +110,16 @@ impl CommandState {
         self.enqueue(&self.interact.spellbook, cmd, false, Action::CombatSpellbook)
     }
 
+    /// Pick up the ground object with this `drop_id` (POST /v1/interact/pickup). (#1229)
+    pub fn request_pickup(&self, drop_id: u32) -> bool {
+        self.enqueue(&self.interact.pickup, drop_id, false, Action::InteractPickup)
+    }
+
+    /// Drop the item on the cursor onto the ground (POST /v1/interact/drop). (#1229)
+    pub fn request_drop(&self) -> bool {
+        self.enqueue(&self.interact.drop_item, true, false, Action::InteractDrop)
+    }
+
     /// Take the target of spawn `id` (POST combat.assist). The drain sends OP_Assist. (#1233)
     pub fn request_assist(&self, id: u32) -> bool {
         self.enqueue(&self.interact.assist, id, false, Action::CombatAssist)
@@ -220,6 +230,14 @@ impl CommandState {
     /// Drain a pending resurrection answer (`true` = accept).
     pub fn take_rez(&self) -> Option<bool> {
         self.dequeue(&self.interact.rez_answer)
+    }
+
+    pub fn take_pickup(&self) -> Option<u32> {
+        self.dequeue(&self.interact.pickup)
+    }
+
+    pub fn take_drop(&self) -> Option<bool> {
+        self.dequeue(&self.interact.drop_item)
     }
 }
 
