@@ -1512,6 +1512,13 @@ pub struct GameState {
     /// A resurrection offer awaiting `interact.rez` (OP_RezzRequest). Zone-scoped: the server holds
     /// the pending rez on the zone's client object, so it dies with the zone and so must this (#1236).
     pub rez_offer: Option<RezOffer>,
+    /// Spawn id of the player who challenged us to a duel, until we answer (#1234).
+    pub duel_challenger: Option<u32>,
+    /// Spawn id of the player we challenged, until they accept (a decline only arrives as text).
+    pub duel_outgoing: Option<u32>,
+    /// Spawn id of the player we are dueling. The server sends no end packet; this clears when
+    /// either duelist dies or we change zones.
+    pub duel_opponent: Option<u32>,
     /// The spawn we asked to inspect and have not heard back from (#1235). The server stays silent
     /// for a target it cannot inspect, so this can stay set; a new request replaces it.
     pub inspect_pending: Option<u32>,
@@ -1789,6 +1796,9 @@ impl GameState {
         // A pending resurrection offer lives on the zone server's client object, which does not
         // survive the zone line, so an answer sent after it would be rejected as unexpected (#1236).
         self.rez_offer = None;
+        self.duel_challenger = None;
+        self.duel_outgoing = None;
+        self.duel_opponent = None;
         self.inspect_pending = None;
         self.inspect_result = None;
         // The previous zone's objects: the new zone re-sends its own (#1229).
@@ -4252,8 +4262,9 @@ pub(crate) mod tests {
             loot_last_activity: _, loot_end_requested_at: _, loot_queued_at: _,
             loot_defensive_close_at: _,
             combat_anims: _, recent_attackers: _, floating_text: _,
-            task_offers: _, rez_offer: _, inspect_pending: _, inspect_result: _, assist_reply: _,
-            ground_objects: _,
+            duel_challenger: _, duel_outgoing: _, duel_opponent: _,
+            task_offers: _, rez_offer: _, ground_objects: _, assist_reply: _,
+            inspect_pending: _, inspect_result: _,
 
             // ── NOT ZONE-SCOPED: survives a zone line by design. ──
             // Drained by `ActionLoop::tick` every tick; a stale ack matches no held request.
