@@ -25,6 +25,16 @@ pub enum Op {
     GroupLeave,
     #[serde(rename = "group.kick")]
     GroupKick(Named),
+    #[serde(rename = "raid.roster")]
+    RaidRoster,
+    #[serde(rename = "raid.invite")]
+    RaidInvite(Named),
+    #[serde(rename = "raid.accept")]
+    RaidAccept,
+    #[serde(rename = "raid.leave")]
+    RaidLeave,
+    #[serde(rename = "raid.makeleader")]
+    RaidMakeLeader(Named),
     #[serde(rename = "group.makeleader")]
     GroupMakeLeader(Named),
 
@@ -472,6 +482,7 @@ pub enum EventCategory {
     Loot,
     Merchant,
     Navigate,
+    Raid,
     Rez,
     Tradeskill,
 }
@@ -490,6 +501,7 @@ impl EventCategory {
             EventCategory::Loot => "loot",
             EventCategory::Merchant => "merchant",
             EventCategory::Navigate => "navigate",
+            EventCategory::Raid => "raid",
             EventCategory::Rez => "rez",
             EventCategory::Tradeskill => "tradeskill",
         }
@@ -541,7 +553,8 @@ impl Op {
         matches!(
             self,
             Op::GroupInvite(_) | Op::GroupAccept | Op::GroupDecline | Op::GroupLeave | Op::GroupKick(_)
-                | Op::GroupMakeLeader(_) | Op::HotbarPress(_) | Op::GuildInvite(_) | Op::GuildAccept | Op::GuildLeave
+                | Op::GroupMakeLeader(_) | Op::RaidInvite(_) | Op::RaidAccept | Op::RaidLeave | Op::RaidMakeLeader(_)
+                | Op::HotbarPress(_) | Op::GuildInvite(_) | Op::GuildAccept | Op::GuildLeave
                 | Op::GuildRemove(_) | Op::MerchantOpen(_) | Op::MerchantClose | Op::MerchantBuy(_)
                 | Op::MerchantSell(_) | Op::QuestsAccept(_) | Op::QuestsDecline | Op::QuestsCancel(_)
                 | Op::TrainerOpen(_) | Op::TrainerTrain(_) | Op::TrainerClose | Op::CombatMemorize(_) | Op::CombatAbility(_)
@@ -662,7 +675,7 @@ mod tests {
 
     #[test]
     fn every_category_reads_and_names_itself() {
-        for name in ["action", "chat", "combat", "consent", "duel", "ground", "group", "loot", "merchant", "navigate", "rez", "tradeskill"] {
+        for name in ["action", "chat", "combat", "consent", "duel", "ground", "group", "loot", "merchant", "navigate", "raid", "rez", "tradeskill"] {
             let op = Op::from_wire("events.read", Some(json!({"category": name}))).unwrap();
             let Op::EventsRead(read) = op else { panic!("not events.read") };
             assert_eq!(read.category.unwrap().as_str(), name);

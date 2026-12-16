@@ -1228,6 +1228,20 @@ pub enum ConsentDuelCmd {
 }
 /// `consent.*` / `duel.*` request slot (#1234): one command per tick.
 pub type ConsentDuelReq = Arc<Mutex<Option<ConsentDuelCmd>>>;
+/// A raid command for the net thread to send on OP_RaidInvite (#1230).
+#[derive(Debug, Clone, PartialEq)]
+pub enum RaidCmd {
+    /// Invite the named player.
+    Invite(String),
+    /// Accept the open raid invite.
+    Accept,
+    /// Leave the raid.
+    Leave,
+    /// Hand raid leadership to the named member.
+    MakeLeader(String),
+}
+/// `raid.*` request slot (#1230): one raid command per tick.
+pub type RaidReq = Arc<Mutex<Option<RaidCmd>>>;
 
 /// One group member's live view for GET /v1/group/roster (role badges are read-only display
 /// flags pushed by the server — not settable via this API in v1).
@@ -1751,6 +1765,7 @@ pub struct InteractSlots {
     pub consent_duel:   ConsentDuelReq,
     pub pickup:         PickupReq,
     pub drop_item:      DropReq,
+    pub raid:           RaidReq,
     pub assist:         AssistReq,
     pub random:         RandomReq,
     pub emote:          EmoteReq,

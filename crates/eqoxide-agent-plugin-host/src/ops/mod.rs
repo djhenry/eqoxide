@@ -23,6 +23,7 @@ use eqoxide_agent_protocol::reply;
 mod observe;
 mod quests;
 mod group;
+mod raid;
 mod guild;
 mod trainer;
 mod combat;
@@ -103,6 +104,11 @@ pub(crate) struct PlayerState {
     pub rez_offer:          Option<eqoxide_core::game_state::RezOffer>,
     /// Objects the server placed in this zone, nearest-id first (#1229).
     pub ground_objects:     Vec<eqoxide_core::game_state::GroundObject>,
+    /// Raid roster, leader and any open raid invite (#1230).
+    pub raid_members:       Vec<eqoxide_core::game_state::RaidMember>,
+    pub raid_leader:        String,
+    pub raid_invite:        Option<String>,
+    pub player_name:        String,
     /// The currently targeted spawn id, for `combat.ability`'s default target (#1227).
     /// The spawn we currently target, if any (`combat.assist` defaults to it, #1233).
     pub target_id:          Option<u32>,
@@ -139,6 +145,10 @@ impl PlayerState {
             book_text:       gs.last_book_text.clone(),
             rez_offer:       gs.rez_offer.clone(),
             ground_objects:  gs.ground_objects.values().cloned().collect(),
+            raid_members:    gs.raid_members.values().cloned().collect(),
+            raid_leader:     gs.raid_leader.clone(),
+            raid_invite:     gs.raid_invite.clone(),
+            player_name:     gs.player_name.clone(),
             target_id:       gs.target_id,
             anon_mode:       gs.anon_mode,
         }

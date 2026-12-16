@@ -118,6 +118,28 @@ pub struct DuelPeer {
     pub name: Option<String>,
 }
 
+/// `raid.roster`. An empty `members` means you are not in a raid.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RaidRoster {
+    pub leader: String,
+    /// Who invited you to a raid, until you accept.
+    pub pending_invite: Option<String>,
+    pub you_are_leader: bool,
+    pub members: Vec<RaidMember>,
+    pub snapshot_age_ms: u64,
+}
+
+/// One raid member. `group` is the raid group number, absent when ungrouped.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RaidMember {
+    pub name: String,
+    pub class: u8,
+    pub level: u8,
+    pub group: Option<u32>,
+    pub group_leader: bool,
+    pub is_leader: bool,
+}
+
 /// `hotbar.list`: the 10 hotbuttons, empty ones omitted.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Hotbar {
@@ -676,6 +698,7 @@ pub enum Reply {
     Receipt(Receipt),
     GroupRoster(GroupRoster),
     DuelStatus(DuelStatus),
+    RaidRoster(RaidRoster),
     Hotbar(Hotbar),
     GuildRoster(GuildRoster),
     MerchantList(MerchantList),
@@ -712,8 +735,8 @@ macro_rules! reply_from {
 
 reply_from!(
     Receipt, GroupRoster, DuelStatus, GuildRoster, MerchantList, QuestLog, QuestsCompleted, QuestOffers,
-    Friends, TrainerList, Events, ItemText, RezOffer, Who, Frame, Inventory, Messages, Dialogue, Spells,
-    Skills, Doors, Hotbar, Ground, ZoneEntrances, ZoneExits,
+    RaidRoster, Friends, TrainerList, Events, ItemText, RezOffer, Who, Frame, Inventory, Messages, Dialogue,
+    Spells, Skills, Doors, Hotbar, Ground, ZoneEntrances, ZoneExits,
 );
 
 impl From<String> for Reply {
@@ -764,6 +787,7 @@ impl Reply {
         match op {
             Op::GroupRoster => read(body, Reply::GroupRoster),
             Op::DuelStatus => read(body, Reply::DuelStatus),
+            Op::RaidRoster => read(body, Reply::RaidRoster),
             Op::HotbarList => read(body, Reply::Hotbar),
             Op::GuildRoster => read(body, Reply::GuildRoster),
             Op::MerchantList => read(body, Reply::MerchantList),
@@ -830,6 +854,8 @@ mod tests {
     #[test]
     fn receipts_keep_their_wire_shape() {
         round_trip(Op::DuelStatus, json!({"challenger":{"id":9,"name":"Ann"},"outgoing":null,"opponent":null,"snapshot_age_ms":2}));
+        round_trip(Op::RaidRoster, json!({"leader":"L","pending_invite":null,"you_are_leader":false,
+            "members":[{"name":"L","class":5,"level":60,"group":1,"group_leader":true,"is_leader":true}],"snapshot_age_ms":3}));
         round_trip(Op::HotbarList, json!({"buttons":[{"index":0,"label":"Heal","action":{"kind":"cast","gem":2}}]}));
         round_trip(Op::GroupAccept, json!({"status":"accepted","request_id":3,"message":"queued"}));
         round_trip(

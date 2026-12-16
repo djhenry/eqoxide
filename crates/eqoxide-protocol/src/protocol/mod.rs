@@ -29,6 +29,7 @@ mod rez;
 mod ground;
 mod duel;
 mod ability;
+mod raid;
 mod social_cmds;
 mod tradeskill;
 
@@ -47,6 +48,7 @@ pub use rez::*;
 pub use ground::*;
 pub use duel::*;
 pub use ability::*;
+pub use raid::*;
 pub use social_cmds::*;
 pub use tradeskill::*;
 
