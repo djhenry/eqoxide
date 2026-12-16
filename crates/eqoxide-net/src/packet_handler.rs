@@ -75,6 +75,7 @@ pub fn apply_packet(gs: &mut GameState, packet: &AppPacket) {
         OP_GROUP_LEADER_CHANGE  => apply_group_leader_change(gs, p),
         OP_GROUP_INVITE         => apply_group_invite(gs, p),
         OP_REZZ_REQUEST         => apply_rez_request(gs, p),
+        OP_SEND_CHAR_INFO       => gs.characters = parse_char_list(p),
         OP_INSPECT_ANSWER       => apply_inspect_answer(gs, p),
         OP_GROUND_SPAWN         => apply_ground_spawn(gs, p),
         OP_CLICK_OBJECT         => apply_click_object(gs, p),

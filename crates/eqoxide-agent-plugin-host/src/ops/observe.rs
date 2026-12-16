@@ -125,6 +125,20 @@ pub(super) async fn get_item_text(s: OpState) -> OpResult {
 }
 
 
+/// `observe.characters` — the account's character-select list, as received at login. Listing only:
+/// switching or deleting a character needs a world-server session that a running client no longer
+/// holds, so those are not offered. (#1238)
+pub(super) async fn get_characters(s: OpState) -> OpResult {
+    let gs = s.game_state.load();
+    let characters = gs.characters.iter().map(|c| reply::CharacterSummary {
+        name: c.name.clone(), class: c.class, race: c.race, level: c.level, zone: c.zone,
+        gender: c.gender, deity: c.deity, last_login: c.last_login,
+    }).collect();
+    let current = gs.player_name.clone();
+    let snapshot_age_ms = s.health().snapshot_age_ms;
+    ok(reply::CharacterList { current, characters, snapshot_age_ms })
+}
+
 /// `observe.ground` — objects the server placed in this zone: items lying on the ground (`kind`
 /// `item`, takeable with `interact.pickup`), tradeskill forges and ovens (`container`) and
 /// scenery. Each carries its distance from you. `[]` means none are held right now, not that the
@@ -1354,3 +1368,23 @@ mod server_pushed_roster_completeness_939_1073 {
 /// the end. **Keep it last.**
 #[cfg(test)]
 pub(crate) const GUARD_REACH_SENTINEL_OBSERVE: u8 = 0;
+
+#[cfg(test)]
+mod characters_tests_1238 {
+    use crate::ops::testkit::{call_wire, empty_state, set_gs};
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn lists_the_characters_received_at_login() {
+        let state = empty_state();
+        let r = call_wire(&state, "observe.characters", None).await;
+        assert_eq!(r.body["characters"], json!([]));
+        set_gs(&state, |gs| {
+            gs.player_name = "Ann".into();
+            gs.characters = vec![eqoxide_core::game_state::CharacterEntry { name: "Ann".into(), level: 30, ..Default::default() }];
+        });
+        let r = call_wire(&state, "observe.characters", None).await;
+        assert_eq!(r.body["current"], "Ann");
+        assert_eq!(r.body["characters"][0]["level"], 30);
+    }
+}

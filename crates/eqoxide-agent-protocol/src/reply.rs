@@ -374,6 +374,28 @@ pub struct ItemText {
     pub snapshot_age_ms: u64,
 }
 
+/// `observe.characters`: the account's character-select list from login (#1238).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CharacterList {
+    /// The character this session is playing.
+    pub current: String,
+    pub characters: Vec<CharacterSummary>,
+    pub snapshot_age_ms: u64,
+}
+
+/// One character of the list. `class`, `race` and `deity` are the raw EQ ids.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CharacterSummary {
+    pub name: String,
+    pub class: u8,
+    pub race: u32,
+    pub level: u8,
+    pub zone: u16,
+    pub gender: u8,
+    pub deity: u32,
+    pub last_login: u32,
+}
+
 /// `observe.inspect`: the latest inspection answer, and whom we are still waiting on.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PlayerInspect {
@@ -739,6 +761,7 @@ pub enum Reply {
     Events(Events),
     ItemText(ItemText),
     RezOffer(RezOffer),
+    CharacterList(CharacterList),
     PlayerInspect(PlayerInspect),
     Who(Who),
     Frame(Frame),
@@ -764,9 +787,9 @@ macro_rules! reply_from {
 }
 
 reply_from!(
-    Receipt, GroupRoster, DuelStatus, GuildRoster, MerchantList, QuestLog, QuestsCompleted, QuestOffers,
-    RaidRoster, Friends, TrainerList, Events, ItemText, RezOffer, Who, Frame, Inventory, Messages, Dialogue,
-    Spells, Skills, Doors, Hotbar, Ground, ZoneEntrances, ZoneExits, PlayerInspect,
+    Receipt, GroupRoster, GuildRoster, MerchantList, QuestLog, QuestsCompleted, QuestOffers, Friends,
+    TrainerList, Events, ItemText, RezOffer, CharacterList, Who, Frame, Inventory, Messages, Dialogue, Spells,
+    Skills, Doors, ZoneEntrances, ZoneExits, RaidRoster, Hotbar, Ground, PlayerInspect, DuelStatus,
 );
 
 impl From<String> for Reply {
@@ -829,6 +852,7 @@ impl Reply {
             Op::EventsRead(_) => read(body, Reply::Events),
             Op::ObserveItemText => read(body, Reply::ItemText),
             Op::ObserveRezOffer => read(body, Reply::RezOffer),
+            Op::ObserveCharacters => read(body, Reply::CharacterList),
             Op::ObserveInspect => read(body, Reply::PlayerInspect),
             Op::ObserveWho => read(body, Reply::Who),
             Op::ObserveFrame => read(body, Reply::Frame),
@@ -869,6 +893,7 @@ mod tests {
 
     #[test]
     fn rez_offer_replies_keep_their_wire_shape_1236() {
+        round_trip(Op::ObserveCharacters, json!({"current":"Me","characters":[{"name":"Me","class":1,"race":2,"level":3,"zone":4,"gender":0,"deity":396,"last_login":9}],"snapshot_age_ms":1}));
         round_trip(Op::ObserveInspect, json!({"pending":9,"result":{"id":9,"items":[{"slot":2,"name":"Sword","icon":5}],"text":"hi"},"snapshot_age_ms":1}));
         round_trip(Op::ObserveGround, json!({"objects":[{"id":7,"name":"IT63_ACTORDEF","kind":"item",
             "object_type":1,"x":1.0,"y":2.0,"z":3.0,"heading":0.0,"distance":3.5}],"snapshot_age_ms":5}));
