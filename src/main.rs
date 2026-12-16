@@ -264,6 +264,7 @@ fn main() {
         raid:           Arc::new(Mutex::new(None)),
         consent_duel:   Arc::new(Mutex::new(None)),
         inspect:        Arc::new(Mutex::new(None)),
+        spellbook:      Arc::new(Mutex::new(None)),
         // #1233: /assist, /random, /emote request slots.
         assist:         Arc::new(Mutex::new(None)),
         random:         Arc::new(Mutex::new(None)),

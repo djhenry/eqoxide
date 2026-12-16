@@ -132,6 +132,11 @@ impl CommandState {
         self.enqueue(&self.interact.inspect, id, false, Action::InteractInspect)
     }
 
+    /// Edit the spellbook (combat.delete_spell / combat.swap_spell). The drain sends the packet. (#1237)
+    pub fn request_spellbook(&self, cmd: eqoxide_ipc::SpellbookCmd) -> bool {
+        self.enqueue(&self.interact.spellbook, cmd, false, Action::CombatSpellbook)
+    }
+
     /// Take the target of spawn `id` (POST combat.assist). The drain sends OP_Assist. (#1233)
     pub fn request_assist(&self, id: u32) -> bool {
         self.enqueue(&self.interact.assist, id, false, Action::CombatAssist)
@@ -242,6 +247,11 @@ impl CommandState {
     /// Drain a pending inspection request.
     pub fn take_inspect(&self) -> Option<u32> {
         self.dequeue(&self.interact.inspect)
+    }
+
+    /// Drain a pending spellbook edit.
+    pub fn take_spellbook(&self) -> Option<eqoxide_ipc::SpellbookCmd> {
+        self.dequeue(&self.interact.spellbook)
     }
 
     /// Drain a pending combine request (the container's general slot).

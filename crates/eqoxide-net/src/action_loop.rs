@@ -1393,6 +1393,7 @@ impl ActionLoop {
         self.drain_raid(stream, gs);
         self.drain_consent_duel(stream, gs);
         self.drain_inspect(stream, gs);
+        self.drain_spellbook(stream, gs);
         self.drain_ability(stream, gs);
         self.drain_social_cmds(stream, gs);
         self.drain_presence(stream, gs);
@@ -1981,6 +1982,25 @@ impl ActionLoop {
         gs.inspect_pending = Some(id);
         gs.inspect_result = None;
         tracing::info!("EQ: inspect spawn_id={id}");
+    }
+
+    /// `combat.delete_spell` / `combat.swap_spell` (#1237). Slots are re-checked against the book
+    /// size; the server silently drops anything out of range. The outcome is the server's reply,
+    /// reported as a `spellbook` event by the packet handler, so "sent" is not logged as success.
+    fn drain_spellbook(&mut self, stream: &mut EqStream, _gs: &mut GameState) {
+        use eqoxide_ipc::SpellbookCmd;
+        let Some(cmd) = self.command.take_spellbook() else { return };
+        match cmd {
+            SpellbookCmd::Delete(slot) if u32::from(slot) < SPELLBOOK_SLOTS => {
+                stream.send_app_packet(OP_DELETE_SPELL, &build_delete_spell(slot));
+                tracing::info!("EQ: delete spell book slot {slot}");
+            }
+            SpellbookCmd::Swap(from, to) if from != to && from < SPELLBOOK_SLOTS && to < SPELLBOOK_SLOTS => {
+                stream.send_app_packet(OP_SWAP_SPELL, &build_swap_spell(from, to));
+                tracing::info!("EQ: swap spell book slots {from} <-> {to}");
+            }
+            _ => self.command.refuse_drained(Action::CombatSpellbook, "bad_slot"),
+        }
     }
 
     /// `combat.ability` (#1227): send the ability's opcode. Re-checks the skill (it can change, or
@@ -5009,6 +5029,27 @@ mod tests {
         nav.drain_inspect(&mut stream, &mut gs);
         assert_eq!(stream.sent_app_packets(), vec![(OP_INSPECT_REQUEST, build_inspect_request(9, 5))]);
         assert_eq!(gs.inspect_pending, Some(9));
+    }
+
+    #[tokio::test]
+    async fn drain_spellbook_sends_in_range_edits_only_1237() {
+        use eqoxide_ipc::SpellbookCmd as S;
+        let mut nav = new_loop();
+        let mut gs = GameState::new();
+        let (mut stream, _rx) = crate::transport::test_stream(0, 0).await;
+        for cmd in [S::Delete(720), S::Swap(1, 1), S::Swap(1, 720)] {
+            nav.command.request_spellbook(cmd);
+            nav.drain_spellbook(&mut stream, &mut gs);
+        }
+        assert!(stream.sent_app_packets().is_empty());
+        nav.command.request_spellbook(S::Delete(4));
+        nav.drain_spellbook(&mut stream, &mut gs);
+        nav.command.request_spellbook(S::Swap(2, 9));
+        nav.drain_spellbook(&mut stream, &mut gs);
+        assert_eq!(stream.sent_app_packets(), vec![
+            (OP_DELETE_SPELL, build_delete_spell(4)),
+            (OP_SWAP_SPELL, build_swap_spell(2, 9)),
+        ]);
     }
 
     /// `/afk` and anonymity each send one OP_SpawnAppearance with the right type/parameter, and

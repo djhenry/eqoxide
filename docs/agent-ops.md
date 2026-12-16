@@ -81,6 +81,8 @@ a `Call`. `agent-api.md` has the table of which is which. The implementation liv
 | `duel.accept` | — | Accept the open challenge. `400` when there is none. |
 | `duel.decline` | — | Decline it. `400` when there is none. |
 | `combat.memorize` | `{"spell_id":N,"gem":0-8}` | Memorize a known spell into a gem. |
+| `combat.delete_spell` | `{"slot":N,"confirm":true}` | Permanently remove the spell in book slot N (0-719). `400` without `"confirm": true` or for a slot out of range. Queued `200` is **unconfirmed**: the server's reply arrives as a `spellbook` event — `deleted`, or `delete_failed` when the slot was already empty. The server does not unmemorize a gem that holds the spell, and nothing returns the scroll (#1237). |
+| `combat.swap_spell` | `{"from":A,"to":B}` | Exchange two book slots (`to` may be empty). `400` for equal or out-of-range slots. The server ignores an empty `from`, and its echo (`spellbook` event `swapped`) has no success flag, so it shows the server answered, not that the books changed. Layouts are from the server source, not a captured client (#1237). |
 | `combat.scribe` | `{"spell_id":N,"slot":B?}` | Scribe a spell scroll into the spellbook. |
 
 ---

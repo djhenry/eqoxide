@@ -1202,6 +1202,14 @@ pub type PickupReq = Arc<Mutex<Option<u32>>>;
 pub type DropReq = Arc<Mutex<Option<bool>>>;
 /// `interact.inspect` request slot (#1235): the player spawn to inspect.
 pub type InspectReq = Arc<Mutex<Option<u32>>>;
+/// A spellbook edit (#1237): delete the spell in a book slot, or swap two book slots.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpellbookCmd {
+    Delete(u16),
+    Swap(u32, u32),
+}
+/// `combat.delete_spell` / `combat.swap_spell` request slot (#1237).
+pub type SpellbookReq = Arc<Mutex<Option<SpellbookCmd>>>;
 /// `combat.assist` request slot (#1233): the spawn whose target to take.
 pub type AssistReq = Arc<Mutex<Option<u32>>>;
 /// `social.random` request slot (#1233): `(low, high)`; `(0, 0)` asks for the server's 0–100 default.
@@ -1769,6 +1777,7 @@ pub struct InteractSlots {
     pub raid:           RaidReq,
     pub consent_duel:   ConsentDuelReq,
     pub inspect:        InspectReq,
+    pub spellbook:      SpellbookReq,
     pub assist:         AssistReq,
     pub random:         RandomReq,
     pub emote:          EmoteReq,

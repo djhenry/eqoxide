@@ -57,6 +57,7 @@ action_labels! {
     RaidCommand           => interact.raid,
     ConsentDuel           => interact.consent_duel,
     InteractInspect       => interact.inspect,
+    CombatSpellbook       => interact.spellbook,
     CombatAssist          => interact.assist,
     SocialRandom          => interact.random,
     ChatEmote             => interact.emote,
