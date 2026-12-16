@@ -568,6 +568,33 @@ pub struct CharacterEntry {
     pub last_login: u32,
 }
 
+/// How long a floating combat number stays on screen (#1241).
+pub const FLOATING_TEXT_LIFETIME: std::time::Duration = std::time::Duration::from_millis(1600);
+/// Most floating numbers kept at once; the oldest are dropped first.
+const FLOATING_TEXT_CAP: usize = 48;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FloatingKind { Damage, Heal, Miss }
+
+/// A short-lived label drawn above an entity when a hit, heal or miss lands on it (#1241).
+#[derive(Debug, Clone, PartialEq)]
+pub struct FloatingText {
+    pub target_id: u32,
+    pub text: String,
+    pub kind: FloatingKind,
+    pub born: std::time::Instant,
+}
+
+impl GameState {
+    /// Queue a floating number over `target_id`. Expired entries are dropped here, so the list
+    /// stays bounded without a separate sweep.
+    pub fn push_floating_text(&mut self, target_id: u32, text: String, kind: FloatingKind) {
+        self.floating_text.retain(|f| f.born.elapsed() < FLOATING_TEXT_LIFETIME);
+        if self.floating_text.len() >= FLOATING_TEXT_CAP { self.floating_text.remove(0); }
+        self.floating_text.push(FloatingText { target_id, text, kind, born: std::time::Instant::now() });
+    }
+}
+
 /// A resurrection offer the server is waiting on us to answer (OP_RezzRequest, #1236).
 ///
 /// `raw` is the whole Resurrect_Struct the server sent: the answer is that same struct echoed back
@@ -1350,6 +1377,8 @@ pub struct GameState {
     /// animation action code (1=kick … 5=1H weapon … 8=hand-to-hand) + when it started. Set from
     /// OP_Animation; the renderer plays clip C0{action} for a short window, then reverts to idle/walk.
     pub combat_anims: std::collections::HashMap<u32, (u8, std::time::Instant)>,
+    /// Floating combat numbers (#1241), newest last. Zone-scoped: spawn ids are reused.
+    pub floating_text: Vec<FloatingText>,
 
     /// Server-authoritative, Model-written-only world state — the zone the server placed us in,
     /// its environment, and its live contents (spawns/doors/exits). See [`WorldState`]. Views read
@@ -1774,6 +1803,7 @@ impl GameState {
         // (Before #1109 it also fed the auto-retarget, whose live-and-reachable check bounded this
         // further. That consumer is gone; this clear and the TTL are the only bounds left.)
         self.combat_anims.clear();
+        self.floating_text.clear();
         self.recent_attackers.clear();
     }
 
@@ -4165,7 +4195,7 @@ pub(crate) mod tests {
             pending_loot: _, loot_session_active: _, loot_confirmed: _, loot_current_corpse: _,
             loot_last_activity: _, loot_end_requested_at: _, loot_queued_at: _,
             loot_defensive_close_at: _,
-            combat_anims: _, recent_attackers: _,
+            combat_anims: _, recent_attackers: _, floating_text: _,
             task_offers: _, rez_offer: _, assist_reply: _,
 
             // ── NOT ZONE-SCOPED: survives a zone line by design. ──
