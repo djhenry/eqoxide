@@ -54,6 +54,7 @@ action_labels! {
     InteractRez           => interact.rez_answer,
     InteractPickup        => interact.pickup,
     InteractDrop          => interact.drop_item,
+    RaidCommand           => interact.raid,
     CombatAssist          => interact.assist,
     SocialRandom          => interact.random,
     ChatEmote             => interact.emote,
