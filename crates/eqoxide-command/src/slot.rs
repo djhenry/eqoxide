@@ -248,6 +248,7 @@ mod tests {
         case!("request_rez", |c| c.request_rez(true), |c| c.request_rez(false), |c| c.take_rez(), Some(true));
         case!("request_pickup", |c| c.request_pickup(41), |c| c.request_pickup(42), |c| c.take_pickup(), Some(41));
         case!("request_drop", |c| c.request_drop(), |c| c.request_drop(), |c| c.take_drop(), Some(true));
+        case!("request_inspect", |c| c.request_inspect(5), |c| c.request_inspect(6), |c| c.take_inspect(), Some(5));
         case!("request_assist", |c| c.request_assist(5), |c| c.request_assist(6), |c| c.take_assist(), Some(5));
         case!("request_random", |c| c.request_random(1, 6), |c| c.request_random(2, 7), |c| c.take_random(), Some((1, 6)));
         case!("request_emote", |c| c.request_emote("a".into()), |c| c.request_emote("b".into()),
