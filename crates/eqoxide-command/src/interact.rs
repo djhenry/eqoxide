@@ -105,6 +105,22 @@ impl CommandState {
         self.enqueue(&self.interact.rez_answer, accept, false, Action::InteractRez)
     }
 
+    /// Pick up the ground object with this `drop_id` (POST /v1/interact/pickup). (#1229)
+    pub fn request_pickup(&self, drop_id: u32) -> bool {
+        self.enqueue(&self.interact.pickup, drop_id, false, Action::InteractPickup)
+    }
+
+    /// Drop the item on the cursor onto the ground (POST /v1/interact/drop). (#1229)
+    pub fn request_drop(&self) -> bool {
+        self.enqueue(&self.interact.drop_item, true, false, Action::InteractDrop)
+    }
+
+    /// Queue one raid command (`raid.invite|accept|leave|makeleader`). One slot serves all four,
+    /// so a second raid command before the drain is refused rather than replacing the first. (#1230)
+    pub fn request_raid(&self, cmd: eqoxide_ipc::RaidCmd) -> bool {
+        self.enqueue(&self.interact.raid, cmd, false, Action::RaidCommand)
+    }
+
     /// Take the target of spawn `id` (POST combat.assist). The drain sends OP_Assist. (#1233)
     pub fn request_assist(&self, id: u32) -> bool {
         self.enqueue(&self.interact.assist, id, false, Action::CombatAssist)
@@ -202,6 +218,11 @@ impl CommandState {
         self.dequeue(&self.interact.read_book)
     }
 
+    /// Drain a pending raid command.
+    pub fn take_raid(&self) -> Option<eqoxide_ipc::RaidCmd> {
+        self.dequeue(&self.interact.raid)
+    }
+
     /// Drain a pending combine request (the container's general slot).
     pub fn take_combine(&self) -> Option<u32> {
         self.dequeue(&self.interact.combine)
@@ -210,6 +231,14 @@ impl CommandState {
     /// Drain a pending resurrection answer (`true` = accept).
     pub fn take_rez(&self) -> Option<bool> {
         self.dequeue(&self.interact.rez_answer)
+    }
+
+    pub fn take_pickup(&self) -> Option<u32> {
+        self.dequeue(&self.interact.pickup)
+    }
+
+    pub fn take_drop(&self) -> Option<bool> {
+        self.dequeue(&self.interact.drop_item)
     }
 }
 

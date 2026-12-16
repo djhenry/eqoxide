@@ -1388,6 +1388,9 @@ impl ActionLoop {
         self.drain_pet(stream, gs);
         self.drain_read_book(stream, gs);
         self.drain_rez(stream, gs);
+        self.drain_pickup(stream, gs);
+        self.drain_drop(stream, gs);
+        self.drain_raid(stream, gs);
         self.drain_ability(stream, gs);
         self.drain_social_cmds(stream, gs);
         self.drain_presence(stream, gs);
@@ -1935,6 +1938,34 @@ impl ActionLoop {
         tracing::info!("EQ: rez {verb} from '{}' spell={}", offer.rezzer, offer.spell_id);
     }
 
+    /// `interact.pickup {id}` (#1229): click the ground item. The server answers by putting it on the
+    /// cursor and broadcasting the click back, which `apply_click_object` turns into the removal.
+    fn drain_pickup(&mut self, stream: &mut EqStream, gs: &mut GameState) {
+        let Some(id) = self.command.take_pickup() else { return };
+        let Some(obj) = gs.ground_objects.get(&id) else {
+            self.command.refuse_drained(Action::InteractPickup, "no_such_object");
+            return;
+        };
+        if obj.object_type != eqoxide_core::game_state::OBJECT_TYPE_GROUND_ITEM {
+            self.command.refuse_drained(Action::InteractPickup, "not_an_item");
+            return;
+        }
+        stream.send_app_packet(OP_CLICK_OBJECT, &build_click_object(id, gs.player_id));
+        tracing::info!("EQ: pickup click on ground object {id} '{}'", obj.name);
+    }
+
+    /// `interact.drop` (#1229): drop the cursor item. The server ignores the payload and runs
+    /// `DropItem` on whatever is on the cursor, so nothing is sent when the cursor is empty.
+    fn drain_drop(&mut self, stream: &mut EqStream, gs: &mut GameState) {
+        let Some(_) = self.command.take_drop() else { return };
+        if !gs.inventory.iter().any(|i| i.slot == 33) {
+            self.command.refuse_drained(Action::InteractDrop, "cursor_empty");
+            return;
+        }
+        stream.send_app_packet(OP_GROUND_SPAWN, &[0u8; 4]);
+        tracing::info!("EQ: dropped the cursor item");
+    }
+
     /// `combat.ability` (#1227): send the ability's opcode. Re-checks the skill (it can change, or
     /// the op's snapshot can be stale) and refuses locally rather than sending a request the server
     /// would silently ignore. The `ability_sent` event means "sent", not "worked": the outcome is the
@@ -1956,6 +1987,39 @@ impl ActionLoop {
         stream.send_app_packet(opcode, &payload);
         gs.push_event("combat", "ability_sent", ability.name(), true, &format!("You use {}", ability.name()));
         tracing::info!("EQ: ability {} target={target}", ability.name());
+    }
+
+    /// `raid.*` (#1230): one command per tick, all on OP_RaidInvite. Names follow the server's
+    /// handler: an accept names the inviter in `player_name` and ourselves in `leader_name`; a
+    /// leave names ourselves in both; a leader change names the new leader in `leader_name`.
+    fn drain_raid(&mut self, stream: &mut EqStream, gs: &mut GameState) {
+        use eqoxide_ipc::RaidCmd;
+        let Some(cmd) = self.command.take_raid() else { return };
+        let me = gs.player_name.clone();
+        let in_raid = !gs.raid_leader.is_empty();
+        let pkt = match &cmd {
+            RaidCmd::Invite(t) => {
+                let code = if in_raid { action::CMD_INVITE_EXISTING } else { action::CMD_INVITE };
+                build_raid_command(code, t, &me)
+            }
+            RaidCmd::Accept => {
+                let Some(inviter) = gs.raid_invite.take() else {
+                    self.command.refuse_drained(Action::RaidCommand, "no_raid_invite");
+                    return;
+                };
+                build_raid_command(action::CMD_ACCEPT, &inviter, &me)
+            }
+            RaidCmd::Leave => {
+                if !in_raid {
+                    self.command.refuse_drained(Action::RaidCommand, "not_in_raid");
+                    return;
+                }
+                build_raid_command(action::DISBAND, &me, &me)
+            }
+            RaidCmd::MakeLeader(t) => build_raid_command(action::MAKE_LEADER, &me, t),
+        };
+        stream.send_app_packet(OP_RAID_INVITE, &pkt);
+        tracing::info!("EQ: raid command {cmd:?}");
     }
 
     /// `/assist`, `/random`, `/emote` (#1233). Assist is two-phase: the request goes out here, and the
@@ -4698,6 +4762,38 @@ mod tests {
         assert!(stream.sent_app_packets().is_empty(), "no offer, nothing on the wire");
     }
 
+    /// `interact.pickup` clicks a known ground item with our player id; unknown ids and non-items
+    /// send nothing. `interact.drop` sends only when the cursor holds something (#1229).
+    #[tokio::test]
+    async fn drain_pickup_and_drop_send_only_valid_requests_1229() {
+        let mut nav = new_loop();
+        let mut gs = GameState::new();
+        gs.player_id = 77;
+        gs.ground_objects.insert(5, eqoxide_core::game_state::GroundObject { drop_id: 5, object_type: 1, ..Default::default() });
+        gs.ground_objects.insert(6, eqoxide_core::game_state::GroundObject { drop_id: 6, object_type: 20, ..Default::default() });
+        let (mut stream, _rx) = crate::transport::test_stream(0, 0).await;
+        for id in [99, 6] {
+            nav.command.request_pickup(id);
+            nav.drain_pickup(&mut stream, &mut gs);
+        }
+        assert!(stream.sent_app_packets().is_empty(), "unknown and non-item objects send nothing");
+        nav.command.request_pickup(5);
+        nav.drain_pickup(&mut stream, &mut gs);
+        let sent = stream.sent_app_packets();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].0, OP_CLICK_OBJECT);
+        assert_eq!(sent[0].1, build_click_object(5, 77).to_vec());
+
+        nav.command.request_drop();
+        nav.drain_drop(&mut stream, &mut gs);
+        assert_eq!(stream.sent_app_packets().len(), 1, "empty cursor: nothing new sent");
+        gs.inventory.push(eqoxide_core::game_state::InvItem { slot: 33, item_id: 1, ..Default::default() });
+        nav.command.request_drop();
+        nav.drain_drop(&mut stream, &mut gs);
+        let sent = stream.sent_app_packets();
+        assert_eq!(sent.last().unwrap().0, OP_GROUND_SPAWN);
+    }
+
     /// `combat.ability` sends the ability's opcode and payload, defaults Bind Wound to the player,
     /// and sends nothing (refusing locally) without the skill or a required target (#1227).
     #[tokio::test]
@@ -4726,6 +4822,39 @@ mod tests {
         nav.command.request_ability(Ability::Hide, 0);
         nav.drain_ability(&mut stream, &mut gs);
         assert_eq!(stream.sent_app_packets().len(), 2, "no skill, nothing on the wire");
+    }
+
+    /// `raid.*` drains build the RaidGeneral the server's handler reads (#1230).
+    #[tokio::test]
+    async fn drain_raid_sends_the_commands_the_server_expects_1230() {
+        use eqoxide_ipc::RaidCmd;
+        let mut nav = new_loop();
+        let mut gs = GameState::new();
+        gs.player_name = "Me".into();
+        let (mut stream, _rx) = crate::transport::test_stream(0, 0).await;
+
+        nav.command.request_raid(RaidCmd::Accept);
+        nav.drain_raid(&mut stream, &mut gs);
+        assert!(stream.sent_app_packets().is_empty(), "accept with no invite sends nothing");
+        nav.command.request_raid(RaidCmd::Leave);
+        nav.drain_raid(&mut stream, &mut gs);
+        assert!(stream.sent_app_packets().is_empty(), "leave outside a raid sends nothing");
+
+        nav.command.request_raid(RaidCmd::Invite("Ally".into()));
+        nav.drain_raid(&mut stream, &mut gs);
+        gs.raid_invite = Some("Boss".into());
+        nav.command.request_raid(RaidCmd::Accept);
+        nav.drain_raid(&mut stream, &mut gs);
+        assert!(gs.raid_invite.is_none());
+        gs.raid_leader = "Boss".into();
+        nav.command.request_raid(RaidCmd::Leave);
+        nav.drain_raid(&mut stream, &mut gs);
+        let sent = stream.sent_app_packets();
+        assert_eq!(sent.len(), 3);
+        assert!(sent.iter().all(|(op, _)| *op == OP_RAID_INVITE));
+        assert_eq!(sent[0].1, build_raid_command(action::CMD_INVITE, "Ally", "Me"));
+        assert_eq!(sent[1].1, build_raid_command(action::CMD_ACCEPT, "Boss", "Me"));
+        assert_eq!(sent[2].1, build_raid_command(action::DISBAND, "Me", "Me"));
     }
 
     /// The three #1233 commands each put exactly one packet on the wire, and an assist only changes

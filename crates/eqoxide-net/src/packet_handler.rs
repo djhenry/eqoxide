@@ -69,12 +69,15 @@ pub fn apply_packet(gs: &mut GameState, packet: &AppPacket) {
         OP_SKILL_UPDATE         => apply_skill_update(gs, p),
         OP_GROUP_UPDATE_B       => apply_group_update_b(gs, p),
         OP_GROUP_UPDATE         => apply_group_join(gs, p),
+        OP_RAID_UPDATE          => apply_raid_update(gs, p),
         OP_GROUP_DISBAND_YOU    => apply_group_disband_you(gs, p),
         OP_GROUP_DISBAND_OTHER  => apply_group_disband_other(gs, p),
         OP_GROUP_LEADER_CHANGE  => apply_group_leader_change(gs, p),
         OP_GROUP_INVITE         => apply_group_invite(gs, p),
         OP_REZZ_REQUEST         => apply_rez_request(gs, p),
         OP_SEND_CHAR_INFO       => gs.characters = parse_char_list(p),
+        OP_GROUND_SPAWN         => apply_ground_spawn(gs, p),
+        OP_CLICK_OBJECT         => apply_click_object(gs, p),
         OP_BIND_WOUND           => apply_bind_wound(gs, p),
         OP_ASSIST               => apply_assist_reply(gs, p),
         OP_RANDOM_REPLY         => apply_random_reply(gs, p),
@@ -720,6 +723,50 @@ fn apply_group_join(gs: &mut GameState, p: &[u8]) {
     gs.log_msg("group", &format!("{member_name} joined the group"));
 }
 
+/// OP_RaidUpdate (#1230): raid create/add/remove/leader/disband, plus the invite. We are in the raid
+/// from the server's `Create` until our own name is removed or the raid disbands.
+fn apply_raid_update(gs: &mut GameState, p: &[u8]) {
+    use crate::protocol::RaidUpdate as U;
+    let Some(u) = crate::protocol::parse_raid_update(p) else { return };
+    match u {
+        U::Create { leader } => {
+            gs.raid_members.clear();
+            gs.raid_invite = None;
+            gs.push_event("raid", "joined", &leader, false, &format!("You joined {leader}'s raid"));
+            gs.raid_leader = leader;
+        }
+        U::Add { name, group, class, level, group_leader } => {
+            if name.is_empty() { return; }
+            let is_new = !gs.raid_members.contains_key(&name);
+            gs.raid_members.insert(name.clone(), eqoxide_core::game_state::RaidMember {
+                name: name.clone(), group, class, level, group_leader });
+            if is_new { gs.push_event("raid", "member_joined", &name, false, &format!("{name} joined the raid")); }
+        }
+        U::Remove { name } if name.eq_ignore_ascii_case(&gs.player_name) => {
+            gs.raid_members.clear();
+            gs.raid_leader.clear();
+            gs.push_event("raid", "left", "", false, "You left the raid");
+        }
+        U::Remove { name } => {
+            if gs.raid_members.remove(&name).is_some() {
+                gs.push_event("raid", "member_left", &name, false, &format!("{name} left the raid"));
+            }
+        }
+        U::Disband | U::NoRaid => {
+            if !gs.raid_members.is_empty() || !gs.raid_leader.is_empty() {
+                gs.push_event("raid", "disbanded", "", false, "The raid was disbanded");
+            }
+            gs.raid_members.clear();
+            gs.raid_leader.clear();
+        }
+        U::Invited { by } => {
+            gs.push_event("raid", "invited", &by, true, &format!("{by} invited you to a raid"));
+            gs.raid_invite = Some(by);
+        }
+        U::MakeLeader { leader } => gs.raid_leader = leader,
+    }
+}
+
 /// OP_GroupDisbandYou — the server telling US we left/were kicked/the group disbanded. 148-byte
 /// common GroupGeneric_Struct, but we don't need its fields — the opcode alone means "clear
 /// everything".
@@ -829,6 +876,25 @@ fn apply_rez_request(gs: &mut GameState, p: &[u8]) {
     gs.push_event("rez", "offered", &offer.rezzer, true, &msg);
     gs.log_msg("rez", &msg);
     gs.rez_offer = Some(offer);
+}
+
+/// OP_GroundSpawn (received) — the server placed an object: a ground item, a forge, scenery. A
+/// repeat of a known `drop_id` replaces it. A malformed packet is dropped (#1229).
+fn apply_ground_spawn(gs: &mut GameState, p: &[u8]) {
+    if let Some(obj) = parse_ground_spawn(p) {
+        gs.ground_objects.insert(obj.drop_id, obj);
+    }
+}
+
+/// OP_ClickObject (received) — the server removed an object: someone picked it up, or it decayed.
+/// A `drop_id` of 0 is a pickup the server refused and removes nothing. Only an object we knew of
+/// raises an event, so a stray removal is silent (#1229).
+fn apply_click_object(gs: &mut GameState, p: &[u8]) {
+    let Some(id) = parse_click_object_removal(p) else { return };
+    if let Some(obj) = gs.ground_objects.remove(&id) {
+        let text = format!("{} (object {id}) is gone", obj.name);
+        gs.push_event("ground", "removed", &obj.name, false, &text);
+    }
 }
 
 /// OP_GroupAcknowledge — 4-byte, no fields. Server→client only; purely a "you joined" UI trigger.
@@ -9377,6 +9443,32 @@ mod tests {
     }
 
     #[test]
+    fn raid_updates_build_and_clear_the_roster_1230() {
+        use crate::protocol::{action, build_raid_command};
+        let mut gs = GameState::new();
+        gs.player_name = "Me".into();
+        let send = |gs: &mut GameState, a: u32, player: &str, leader: &str| {
+            super::apply_raid_update(gs, &build_raid_command(a, player, leader));
+        };
+        send(&mut gs, action::INVITED, "Me", "Boss");
+        assert_eq!(gs.raid_invite.as_deref(), Some("Boss"));
+        send(&mut gs, action::CREATE, "Boss", "Boss");
+        assert!(gs.raid_invite.is_none());
+        send(&mut gs, action::ADD, "Boss", "Boss");
+        send(&mut gs, action::ADD, "Me", "Me");
+        send(&mut gs, action::MAKE_LEADER, "Boss", "Boss");
+        assert_eq!(gs.raid_members.len(), 2);
+        assert_eq!(gs.raid_leader, "Boss");
+        send(&mut gs, action::REMOVE_2, "Boss", "Boss");
+        assert_eq!(gs.raid_members.len(), 1);
+        send(&mut gs, action::REMOVE_2, "Me", "Me");
+        assert!(gs.raid_members.is_empty() && gs.raid_leader.is_empty(), "removing ourselves clears the raid");
+        send(&mut gs, action::CREATE, "Boss", "Boss");
+        send(&mut gs, action::DISBAND, "Me", "Me");
+        assert!(gs.raid_leader.is_empty());
+    }
+
+    #[test]
     fn apply_group_update_b_replaces_roster_and_marks_leader() {
         let mut gs = GameState::new();
         let p = build_group_update_b("Aldric", &[
@@ -9538,6 +9630,36 @@ mod tests {
         p[92..98].copy_from_slice(b"Druid\0");
         apply_rez_request(&mut gs, &p);
         assert_eq!(gs.rez_offer.as_ref().map(|o| o.rezzer.as_str()), Some("Druid"));
+    }
+
+    /// #1229 — a ground spawn is recorded by `drop_id` and a server click removes it with an event;
+    /// a refused pickup (drop_id 0), an unknown id and a malformed spawn change nothing.
+    #[test]
+    fn ground_objects_are_recorded_and_removed_by_the_servers_click_1229() {
+        let mut spawn = Vec::new();
+        spawn.extend_from_slice(&41u32.to_le_bytes());
+        spawn.extend_from_slice(b"IT63_ACTORDEF\0");
+        spawn.extend_from_slice(&[0u8; 12]); // zone, instance, drop id, zero
+        for f in [0.0f32, 0.0, 0.0, 1.0, -2.0, 1.0, 3.0] {
+            spawn.extend_from_slice(&f.to_le_bytes());
+        }
+        spawn.extend_from_slice(&1u32.to_le_bytes());
+        let mut gs = GameState::new();
+        super::apply_ground_spawn(&mut gs, &spawn[..spawn.len() - 1]);
+        assert!(gs.ground_objects.is_empty(), "a truncated spawn is dropped");
+        super::apply_ground_spawn(&mut gs, &spawn);
+        let o = &gs.ground_objects[&41];
+        assert_eq!((o.name.as_str(), o.x, o.y, o.z, o.object_type), ("IT63_ACTORDEF", 1.0, -2.0, 3.0, 1));
+
+        let click = |id: u32| { let mut b = id.to_le_bytes().to_vec(); b.extend_from_slice(&[0; 4]); b };
+        super::apply_click_object(&mut gs, &click(0));
+        super::apply_click_object(&mut gs, &click(99));
+        assert!(gs.ground_objects.contains_key(&41), "a refusal or an unknown id removes nothing");
+        assert!(gs.chat_events.is_empty());
+        super::apply_click_object(&mut gs, &click(41));
+        assert!(gs.ground_objects.is_empty());
+        let e = gs.chat_events.back().unwrap();
+        assert_eq!((e.category.as_str(), e.kind.as_str()), ("ground", "removed"));
     }
 
     #[test]
