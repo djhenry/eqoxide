@@ -96,6 +96,7 @@ pub enum UiCmd {
     /// Start capturing the next key press as the binding for this action id (#1239).
     BeginKeyCapture(&'static str),
     ResetKeyBindings,
+    SetCombatText(bool),
     ResetAllWindows,
 }
 
@@ -115,6 +116,7 @@ pub struct UiCtx<'a> {
     pub key_rows: &'a [(&'static str, &'static str, String)],
     /// The action currently waiting for a key press, if any.
     pub key_capture: Option<&'static str>,
+    pub combat_text: bool,
     /// (id, title, open, hotkey) for every non-transient window — the Selector list.
     pub window_list: &'a [(&'static str, &'static str, bool, Option<egui::Key>)],
     // Map data.
@@ -309,6 +311,7 @@ impl UiState {
                 fades: self.sys.layout.fades,
                 key_rows: &key_rows,
                 key_capture: self.key_capture,
+                combat_text: self.sys.layout.combat_text,
                 window_list: &window_list,
                 zone_min,
                 zone_max,
@@ -363,6 +366,7 @@ impl UiState {
                 UiCmd::SetFades(f) => self.sys.layout.set_fades(f),
                 UiCmd::BeginKeyCapture(id) => self.key_capture = Some(id),
                 UiCmd::ResetKeyBindings => self.sys.layout.reset_key_bindings(),
+                UiCmd::SetCombatText(c) => self.sys.layout.set_combat_text(c),
                 UiCmd::ResetAllWindows => self.sys.layout.reset_all(),
             }
         }
@@ -811,6 +815,7 @@ mod tests {
                         fades: false,
                         key_rows: &[],
                         key_capture: None,
+                        combat_text: true,
                         window_list: &window_list,
                         zone_min: [0.0, 0.0],
                         zone_max: [100.0, 100.0],
