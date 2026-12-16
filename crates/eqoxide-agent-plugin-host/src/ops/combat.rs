@@ -80,6 +80,71 @@ pub(super) async fn post_scribe(s: OpState, b: CombatScribe) -> OpResult {
     })
 }
 
+const SPELLBOOK_SLOTS: u32 = 720;
+const BUSY_SPELLBOOK: &str = "a spellbook edit is already queued and undrained — retry in a moment (it was NOT queued)";
+
+/// `combat.delete_spell` {"slot":N,"confirm":true} — remove a spell from the book. Irreversible, so
+/// `confirm` must be `true`. The server's reply arrives as a `spellbook` event (`deleted` or
+/// `delete_failed` for an empty slot); it does not unmemorize a gem holding the spell. (#1237)
+pub(super) async fn post_delete_spell(s: OpState, b: eqoxide_agent_protocol::op::CombatDeleteSpell) -> OpResult {
+    require_live_session(&s)?;
+    if !b.confirm {
+        return invalid("deleting a spell is permanent; resend with \"confirm\": true");
+    }
+    if u32::from(b.slot) >= SPELLBOOK_SLOTS {
+        return invalid(format!("slot must be below {SPELLBOOK_SLOTS}"));
+    }
+    if let Some(busy) = s.command.request_spellbook(eqoxide_ipc::SpellbookCmd::Delete(b.slot)).refused(BUSY_SPELLBOOK) { return Err(busy); }
+    ok_text(format!("deleting book slot {} — outcome unconfirmed; watch events.read category spellbook", b.slot))
+}
+
+/// `combat.swap_spell` {"from":A,"to":B} — exchange two book slots. The server ignores an empty
+/// `from`; the echo (`swapped` event) carries no success flag. (#1237)
+pub(super) async fn post_swap_spell(s: OpState, b: eqoxide_agent_protocol::op::CombatSwapSpell) -> OpResult {
+    require_live_session(&s)?;
+    if b.from == b.to {
+        return invalid("from and to are the same slot");
+    }
+    if b.from >= SPELLBOOK_SLOTS || b.to >= SPELLBOOK_SLOTS {
+        return invalid(format!("slots must be below {SPELLBOOK_SLOTS}"));
+    }
+    if let Some(busy) = s.command.request_spellbook(eqoxide_ipc::SpellbookCmd::Swap(b.from, b.to)).refused(BUSY_SPELLBOOK) { return Err(busy); }
+    ok_text(format!("swapping book slots {} and {} — outcome unconfirmed; watch events.read category spellbook", b.from, b.to))
+}
+
+#[cfg(test)]
+mod spellbook_tests_1237 {
+    use crate::ops::testkit::{call_wire, empty_state};
+    use eqoxide_agent_protocol::call::CallStatus;
+    use eqoxide_ipc::SpellbookCmd;
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn delete_needs_confirmation_and_a_valid_slot() {
+        let state = empty_state();
+        for body in [json!({"slot": 3}), json!({"slot": 3, "confirm": false}), json!({"slot": 720, "confirm": true})] {
+            let r = call_wire(&state, "combat.delete_spell", Some(body.clone())).await;
+            assert_eq!(r.status, CallStatus::Invalid, "{body}: {}", r.body);
+        }
+        assert_eq!(state.command.take_spellbook(), None);
+        let r = call_wire(&state, "combat.delete_spell", Some(json!({"slot": 3, "confirm": true}))).await;
+        assert_ne!(r.status, CallStatus::Invalid, "{}", r.body);
+        assert_eq!(state.command.take_spellbook(), Some(SpellbookCmd::Delete(3)));
+    }
+
+    #[tokio::test]
+    async fn swap_validates_slots() {
+        let state = empty_state();
+        for body in [json!({"from": 1, "to": 1}), json!({"from": 1, "to": 720})] {
+            let r = call_wire(&state, "combat.swap_spell", Some(body.clone())).await;
+            assert_eq!(r.status, CallStatus::Invalid, "{body}: {}", r.body);
+        }
+        let r = call_wire(&state, "combat.swap_spell", Some(json!({"from": 1, "to": 2}))).await;
+        assert_ne!(r.status, CallStatus::Invalid, "{}", r.body);
+        assert_eq!(state.command.take_spellbook(), Some(SpellbookCmd::Swap(1, 2)));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use eqoxide_agent_protocol::call::CallStatus;

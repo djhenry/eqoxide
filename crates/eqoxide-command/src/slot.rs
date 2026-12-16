@@ -243,6 +243,9 @@ mod tests {
             |c| c.take_raid(), Some(eqoxide_ipc::RaidCmd::Accept));
         case!("request_combine", |c| c.request_combine(23), |c| c.request_combine(24), |c| c.take_combine(), Some(23));
         case!("request_rez", |c| c.request_rez(true), |c| c.request_rez(false), |c| c.take_rez(), Some(true));
+        case!("request_spellbook", |c| c.request_spellbook(eqoxide_ipc::SpellbookCmd::Delete(1)),
+            |c| c.request_spellbook(eqoxide_ipc::SpellbookCmd::Delete(2)), |c| c.take_spellbook(),
+            Some(eqoxide_ipc::SpellbookCmd::Delete(1)));
         case!("request_pickup", |c| c.request_pickup(41), |c| c.request_pickup(42), |c| c.take_pickup(), Some(41));
         case!("request_drop", |c| c.request_drop(), |c| c.request_drop(), |c| c.take_drop(), Some(true));
         case!("request_inspect", |c| c.request_inspect(5), |c| c.request_inspect(6), |c| c.take_inspect(), Some(5));
