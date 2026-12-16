@@ -85,6 +85,8 @@ pub(crate) async fn run(s: OpState, op: Op) -> OpResult {
         Op::InteractDialogue(a) => interact::post_dialogue(s, a).await,
         Op::InteractRead(a) => interact::post_read(s, a).await,
         Op::InteractRez(a) => interact::post_rez(s, a).await,
+        Op::InteractPickup(a) => interact::post_pickup(s, a).await,
+        Op::InteractDrop => interact::post_drop(s).await,
         Op::CombatAssist(a) => interact::post_assist(s, a).await,
         Op::SocialRandom(a) => interact::post_random(s, a).await,
         Op::ChatEmote(a) => interact::post_emote(s, a).await,
@@ -101,6 +103,7 @@ pub(crate) async fn run(s: OpState, op: Op) -> OpResult {
         Op::ObserveZoneExits => observe::get_zone_exits(s).await,
         Op::ObserveItemText => observe::get_item_text(s).await,
         Op::ObserveRezOffer => observe::get_rez_offer(s).await,
+        Op::ObserveGround => observe::get_ground(s).await,
         Op::ObserveWho => observe::get_who(s).await,
         Op::ObserveFrame => observe::get_frame(s).await,
 
