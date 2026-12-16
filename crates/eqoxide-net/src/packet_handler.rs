@@ -126,6 +126,8 @@ pub fn apply_packet(gs: &mut GameState, packet: &AppPacket) {
         OP_MANA_CHANGE          => apply_mana_change(gs, p),
         OP_ENDURANCE_UPDATE     => apply_endurance_update(gs, p),
         OP_MEMORIZE_SPELL       => apply_memorize_spell(gs, p),
+        OP_DELETE_SPELL         => apply_delete_spell(gs, p),
+        OP_SWAP_SPELL           => apply_swap_spell(gs, p),
         OP_INTERRUPT_CAST       => apply_interrupt_cast(gs, p),
         OP_READ_BOOK            => apply_read_book(gs, p),
         OP_GUILD_LIST           => apply_guild_list(gs, p),
@@ -2026,6 +2028,24 @@ pub fn apply_mana_change(gs: &mut GameState, p: &[u8]) {
     // memorized gem while the player is not casting at all — arming on those would invent a burst
     // of phantom cast outcomes. `end_cast_unexplained` no-ops when nothing is casting.
     gs.end_cast_unexplained();
+}
+
+/// OP_DeleteSpell reply (#1237): the server echoes our request with `success` set. Memorized gems
+/// are not touched by the server, so they are left alone here too.
+fn apply_delete_spell(gs: &mut GameState, p: &[u8]) {
+    let Some((slot, ok)) = parse_delete_spell(p) else { return };
+    if ok {
+        gs.push_event("spellbook", "deleted", &slot.to_string(), true, &format!("Deleted the spell in book slot {slot}"));
+    } else {
+        gs.push_event("spellbook", "delete_failed", &slot.to_string(), true, &format!("Book slot {slot} was already empty"));
+    }
+}
+
+/// OP_SwapSpell echo (#1237). The server echoes the request with no success flag, so this means
+/// "the server answered", not proof that the books were swapped.
+fn apply_swap_spell(gs: &mut GameState, p: &[u8]) {
+    let Some((from, to)) = parse_swap_spell(p) else { return };
+    gs.push_event("spellbook", "swapped", &from.to_string(), true, &format!("Swapped book slots {from} and {to}"));
 }
 
 pub fn apply_memorize_spell(gs: &mut GameState, p: &[u8]) {
@@ -9804,6 +9824,32 @@ mod tests {
         guilds.extend_from_slice(&u32::MAX.to_le_bytes());
         crate::packet_handler::apply_guild_list(&mut gs, &guilds);
         assert!(gs.guild_names.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod spellbook_tests_1237 {
+    use super::*;
+
+    #[test]
+    fn delete_reply_reports_success_and_failure() {
+        let mut gs = GameState::new();
+        let mut p = build_delete_spell(7);
+        apply_delete_spell(&mut gs, &p);
+        assert_eq!(gs.chat_events.back().unwrap().kind, "delete_failed");
+        p[4] = 1;
+        apply_delete_spell(&mut gs, &p);
+        assert_eq!(gs.chat_events.back().unwrap().kind, "deleted");
+        let n = gs.chat_events.len();
+        apply_delete_spell(&mut gs, &p[..3]);
+        assert_eq!(gs.chat_events.len(), n);
+    }
+
+    #[test]
+    fn swap_echo_is_an_event() {
+        let mut gs = GameState::new();
+        apply_swap_spell(&mut gs, &build_swap_spell(2, 9));
+        assert_eq!(gs.chat_events.back().unwrap().kind, "swapped");
     }
 }
 

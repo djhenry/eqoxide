@@ -743,9 +743,9 @@ macro_rules! reply_from {
 }
 
 reply_from!(
-    Receipt, GroupRoster, GuildRoster, MerchantList, QuestLog, QuestsCompleted, QuestOffers, Friends,
-    TrainerList, Events, ItemText, RezOffer, PlayerInspect, Who, Frame, Inventory, Messages, Dialogue, Spells,
-    RaidRoster, Skills, Doors, Hotbar, Ground, ZoneEntrances, ZoneExits,
+    Receipt, GroupRoster, Hotbar, GuildRoster, MerchantList, QuestLog, QuestsCompleted, QuestOffers, Friends,
+    TrainerList, Events, ItemText, RezOffer, Who, Frame, Inventory, Messages, Dialogue, Spells, Skills, Doors,
+    Ground, ZoneEntrances, ZoneExits, RaidRoster, PlayerInspect,
 );
 
 impl From<String> for Reply {
