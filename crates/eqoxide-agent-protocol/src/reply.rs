@@ -403,6 +403,28 @@ pub struct InspectSlot {
     pub icon: u32,
 }
 
+/// `observe.characters`: the account's character-select list from login (#1238).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CharacterList {
+    /// The character this session is playing.
+    pub current: String,
+    pub characters: Vec<CharacterSummary>,
+    pub snapshot_age_ms: u64,
+}
+
+/// One character of the list. `class`, `race` and `deity` are the raw EQ ids.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CharacterSummary {
+    pub name: String,
+    pub class: u8,
+    pub race: u32,
+    pub level: u8,
+    pub zone: u16,
+    pub gender: u8,
+    pub deity: u32,
+    pub last_login: u32,
+}
+
 /// `observe.rez_offer`. `offer` is `None` when no resurrection is waiting on an answer. The
 /// experience the rez would restore is not on the wire, so it is not reported.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -740,6 +762,7 @@ pub enum Reply {
     ItemText(ItemText),
     RezOffer(RezOffer),
     PlayerInspect(PlayerInspect),
+    CharacterList(CharacterList),
     Who(Who),
     Frame(Frame),
     Inventory(Inventory),
@@ -766,7 +789,7 @@ macro_rules! reply_from {
 reply_from!(
     Receipt, GroupRoster, RaidRoster, GuildRoster, MerchantList, QuestLog, QuestsCompleted, QuestOffers,
     Friends, TrainerList, Events, ItemText, RezOffer, Who, Frame, Inventory, Messages, Dialogue, Spells,
-    Skills, Doors, Ground, Hotbar, ZoneEntrances, ZoneExits, DuelStatus, PlayerInspect,
+    Skills, Doors, Ground, Hotbar, ZoneEntrances, ZoneExits, DuelStatus, PlayerInspect, CharacterList,
 );
 
 impl From<String> for Reply {
@@ -830,6 +853,7 @@ impl Reply {
             Op::ObserveItemText => read(body, Reply::ItemText),
             Op::ObserveRezOffer => read(body, Reply::RezOffer),
             Op::ObserveInspect => read(body, Reply::PlayerInspect),
+            Op::ObserveCharacters => read(body, Reply::CharacterList),
             Op::ObserveWho => read(body, Reply::Who),
             Op::ObserveFrame => read(body, Reply::Frame),
             Op::ObserveInventory => read(body, Reply::Inventory),
@@ -872,6 +896,7 @@ mod tests {
         round_trip(Op::ObserveGround, json!({"objects":[{"id":7,"name":"IT63_ACTORDEF","kind":"item",
             "object_type":1,"x":1.0,"y":2.0,"z":3.0,"heading":0.0,"distance":3.5}],"snapshot_age_ms":5}));
         round_trip(Op::ObserveInspect, json!({"pending":9,"result":{"id":9,"items":[{"slot":2,"name":"Sword","icon":5}],"text":"hi"},"snapshot_age_ms":1}));
+        round_trip(Op::ObserveCharacters, json!({"current":"Me","characters":[{"name":"Me","class":1,"race":2,"level":3,"zone":4,"gender":0,"deity":396,"last_login":9}],"snapshot_age_ms":1}));
         round_trip(Op::ObserveRezOffer, json!({"offer":null,"snapshot_age_ms":5}));
         round_trip(Op::ObserveRezOffer, json!({"offer":{"rezzer":"Cleric","corpse":"c","spell_id":1524,
             "zone_id":202,"instance_id":0,"x":1.5,"y":-2.0,"z":3.0},"snapshot_age_ms":5}));

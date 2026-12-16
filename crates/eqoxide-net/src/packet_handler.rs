@@ -81,6 +81,7 @@ pub fn apply_packet(gs: &mut GameState, packet: &AppPacket) {
         OP_REQUEST_DUEL         => apply_duel_request(gs, p),
         OP_DUEL_ACCEPT          => apply_duel_accept(gs, p),
         OP_INSPECT_ANSWER       => apply_inspect_answer(gs, p),
+        OP_SEND_CHAR_INFO       => gs.characters = parse_char_list(p),
         OP_BIND_WOUND           => apply_bind_wound(gs, p),
         OP_ASSIST               => apply_assist_reply(gs, p),
         OP_RANDOM_REPLY         => apply_random_reply(gs, p),

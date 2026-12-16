@@ -590,6 +590,21 @@ pub struct InspectResult {
     pub text: String,
 }
 
+/// One entry of the account's character-select list (OP_SendCharInfo, #1238).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CharacterEntry {
+    pub name: String,
+    pub class: u8,
+    pub race: u32,
+    pub level: u8,
+    /// Zone id the character last logged out in.
+    pub zone: u16,
+    pub gender: u8,
+    pub deity: u32,
+    /// Unix time of the last login.
+    pub last_login: u32,
+}
+
 /// How long a floating combat number stays on screen (#1241).
 pub const FLOATING_TEXT_LIFETIME: std::time::Duration = std::time::Duration::from_millis(1600);
 /// Most floating numbers kept at once; the oldest are dropped first.
@@ -1123,6 +1138,10 @@ pub struct GameState {
     // Player
     pub player_id: u32,
     pub player_name: String,
+    /// The account's character-select list as the world server sent it during login (#1238).
+    /// Account-scoped, so it is not cleared on a zone line. Empty when the session reached the zone
+    /// through a zoning reconnect, which does not resend the list.
+    pub characters: Vec<CharacterEntry>,
     /// ## CLIENT-SIDE PREDICTION — deliberately NOT [`WorldState`] (MVC C1, #451)
     /// The local player's position/heading is the render `CharacterController`'s *predicted*
     /// local state, NOT server-authoritative world truth. The controller (render side, `app.rs`)
@@ -4270,7 +4289,7 @@ pub(crate) mod tests {
             // Drained by `ActionLoop::tick` every tick; a stale ack matches no held request.
             server_acks: _,
             // Identity + character sheet: the same character, in a different zone.
-            player_id: _, player_name: _, player_level: _, player_race: _, player_class: _,
+            player_id: _, player_name: _, characters: _, player_level: _, player_race: _, player_class: _,
             player_gender: _, player_race_id: _, player_face: _, player_hairstyle: _, player_haircolor: _,
             player_guild_id: _, player_guild_rank: _, stats: _, player_skills: _,
             player_equipment: _, player_equipment_tint: _, mem_spells: _,
