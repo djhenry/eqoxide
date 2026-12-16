@@ -227,6 +227,7 @@ groups are calls.
 
 | Group | Verbs | Calls (full list and bodies in [agent-ops.md](agent-ops.md)) |
 |---|---|---|
+| hotbar | `Hotbar::*` | `hotbar.list`, `hotbar.set`, `hotbar.clear`, `hotbar.press` |
 | combat | `Combat::*` | `combat.ability`, `combat.memorize`, `combat.scribe` |
 | combat | `Combat::*` | `combat.memorize`, `combat.scribe`, `combat.assist` |
 | interact | `Interact::Sit/Stand` | `interact.` `hail`, `say`, `loot`, `give`, `click_door`, `read`, `dialogue`, `run`, `walk`, `rez` |
@@ -237,7 +238,7 @@ groups are calls.
 | merchant | none | `merchant.` `open`, `close`, `buy`, `sell`, `list` |
 | quests | none | `quests.` `log`, `completed`, `offers`, `accept`, `decline`, `cancel` |
 | trainer, group, guild, social | none | `trainer.`, `group.`, `guild.` and `social.` ops |
-| observe | none | `observe.` `inventory`, `messages`, `dialogue`, `spells`, `skills`, `doors`, `zone_entrances`, `zone_exits`, `item_text`, `who`, `rez_offer` |
+| observe | none | `observe.` `inventory`, `messages`, `dialogue`, `spells`, `skills`, `doors`, `zone_entrances`, `zone_exits`, `item_text`, `who`, `rez_offer`, `ground` |
 
 ### Malformed input
 

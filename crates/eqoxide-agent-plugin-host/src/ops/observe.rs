@@ -125,6 +125,24 @@ pub(super) async fn get_item_text(s: OpState) -> OpResult {
 }
 
 
+/// `observe.ground` — objects the server placed in this zone: items lying on the ground (`kind`
+/// `item`, takeable with `interact.pickup`), tradeskill forges and ovens (`container`) and
+/// scenery. Each carries its distance from you. `[]` means none are held right now, not that the
+/// zone has none: the list is built from the spawn packets this session received. (#1229)
+pub(super) async fn get_ground(s: OpState) -> OpResult {
+    let p = s.player();
+    let snapshot_age_ms = s.health().snapshot_age_ms;
+    let objects = p.ground_objects.iter().map(|o| reply::GroundObject {
+        id: o.drop_id,
+        name: o.name.clone(),
+        kind: super::interact::ground_kind(o.object_type).to_string(),
+        object_type: o.object_type,
+        x: o.x, y: o.y, z: o.z, heading: o.heading,
+        distance: super::interact::ground_distance(&p, o),
+    }).collect();
+    ok(reply::Ground { objects, snapshot_age_ms })
+}
+
 /// `observe.inspect` — the latest inspection answer, and the spawn still awaited. (#1235)
 pub(super) async fn get_inspect(s: OpState) -> OpResult {
     let gs = s.game_state.load();

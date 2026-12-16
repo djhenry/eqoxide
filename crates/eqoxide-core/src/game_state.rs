@@ -570,6 +570,25 @@ pub struct InspectResult {
     pub items: Vec<InspectItem>,
     pub text: String,
 }
+/// An object the server placed in the zone: a ground item (`object_type` 1), a tradeskill
+/// container such as a forge (10 and up) or static scenery (0). From OP_GroundSpawn (#1229).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct GroundObject {
+    /// The zone's unique id for the object; the key `OP_ClickObject` takes.
+    pub drop_id: u32,
+    /// The actor name, such as `IT63_ACTORDEF`.
+    pub name: String,
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    pub heading: f32,
+    pub size: f32,
+    /// EQEmu's `ObjectTypes`: 1 is a ground item you can pick up.
+    pub object_type: u32,
+}
+
+/// `object_type` of an item lying on the ground (EQEmu `ObjectTypes::Temporary`).
+pub const OBJECT_TYPE_GROUND_ITEM: u32 = 1;
 
 /// How long a floating combat number stays on screen (#1241).
 pub const FLOATING_TEXT_LIFETIME: std::time::Duration = std::time::Duration::from_millis(1600);
@@ -1498,6 +1517,9 @@ pub struct GameState {
     pub inspect_pending: Option<u32>,
     /// The latest inspection answer. Zone-scoped: it names a spawn of the zone we left.
     pub inspect_result: Option<InspectResult>,
+    /// Objects the server placed in this zone, keyed by `drop_id` (OP_GroundSpawn, #1229). Zone-
+    /// scoped: the next zone sends its own, and a stale id would address an object that is gone.
+    pub ground_objects: std::collections::BTreeMap<u32, GroundObject>,
     /// The spawn id the server's OP_Assist reply named (0 = the assistee has no target), parked here
     /// for the action loop to adopt as our target and announce (#1233). Zone-scoped.
     pub assist_reply: Option<u32>,
@@ -1752,6 +1774,8 @@ impl GameState {
         self.rez_offer = None;
         self.inspect_pending = None;
         self.inspect_result = None;
+        // The previous zone's objects: the new zone re-sends its own (#1229).
+        self.ground_objects.clear();
         // An undrained assist reply names a spawn of the zone we just left (#1233).
         self.assist_reply = None;
         // An open guildmaster-training window: the trainer's spawn id plus the caps IT offers.
@@ -3946,6 +3970,15 @@ pub(crate) mod tests {
              produce it");
     }
 
+    /// #1229 — object ids belong to one zone, so a zone-in must drop the old zone's objects.
+    #[test]
+    fn begin_zone_in_clears_ground_objects_1229() {
+        let mut gs = GameState::new();
+        gs.ground_objects.insert(5, crate::game_state::GroundObject { drop_id: 5, ..Default::default() });
+        gs.begin_zone_in();
+        assert!(gs.ground_objects.is_empty());
+    }
+
     /// #1236 — a pending resurrection offer lives on the zone server's client object, so it must
     /// not survive a zone-in: `interact.rez` would answer an offer the new zone never made.
     #[test]
@@ -4203,6 +4236,7 @@ pub(crate) mod tests {
             loot_defensive_close_at: _,
             combat_anims: _, recent_attackers: _, floating_text: _,
             task_offers: _, rez_offer: _, inspect_pending: _, inspect_result: _, assist_reply: _,
+            ground_objects: _,
 
             // ── NOT ZONE-SCOPED: survives a zone line by design. ──
             // Drained by `ActionLoop::tick` every tick; a stale ack matches no held request.

@@ -85,6 +85,15 @@ pub enum Op {
     #[serde(rename = "trainer.close")]
     TrainerClose,
 
+    #[serde(rename = "hotbar.list")]
+    HotbarList,
+    #[serde(rename = "hotbar.set")]
+    HotbarSet(HotbarSet),
+    #[serde(rename = "hotbar.clear")]
+    HotbarClear(HotbarSlot),
+    #[serde(rename = "hotbar.press")]
+    HotbarPress(HotbarSlot),
+
     #[serde(rename = "combat.ability")]
     CombatAbility(CombatAbility),
     #[serde(rename = "combat.memorize")]
@@ -116,6 +125,10 @@ pub enum Op {
     ObserveInspect,
     #[serde(rename = "interact.rez")]
     InteractRez(InteractRez),
+    #[serde(rename = "interact.pickup")]
+    InteractPickup(InteractPickup),
+    #[serde(rename = "interact.drop")]
+    InteractDrop,
     #[serde(rename = "tradeskill.combine")]
     TradeskillCombine(TradeskillCombine),
 
@@ -139,6 +152,8 @@ pub enum Op {
     ObserveItemText,
     #[serde(rename = "observe.rez_offer")]
     ObserveRezOffer,
+    #[serde(rename = "observe.ground")]
+    ObserveGround,
     #[serde(rename = "observe.who")]
     ObserveWho,
     #[serde(rename = "observe.frame")]
@@ -269,6 +284,38 @@ pub struct InteractHail {
     pub name: Option<String>,
 }
 
+/// What a hotbutton does when pressed (#1231).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum HotAction {
+    /// Cast the spell in memorized gem `gem` (0-based).
+    Cast { gem: u8 },
+    /// Cast the clicky effect of the item in inventory wire slot `slot`.
+    CastItem { slot: u32 },
+    /// Use an ability by the name `combat.ability` takes.
+    Ability { ability: String },
+    /// Say `text` on the Say channel.
+    Say { text: String },
+}
+
+/// `hotbar.set`: bind a hotbutton. `index` is 0-9.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HotbarSet {
+    pub index: u8,
+    /// Shown in `hotbar.list`; defaults to a description of the action.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    pub action: HotAction,
+}
+
+/// `hotbar.clear` and `hotbar.press`: name one hotbutton, 0-9.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HotbarSlot {
+    pub index: u8,
+}
+
 /// `interact.say`: say text on the Say channel.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -342,6 +389,14 @@ pub struct InteractRez {
     pub accept: bool,
 }
 
+/// `interact.pickup`: pick up a ground item listed by `observe.ground`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InteractPickup {
+    /// The object's `drop_id` from `observe.ground`.
+    pub id: u32,
+}
+
 /// `social.random`: `/random` — roll a number that the server broadcasts to nearby players.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -365,7 +420,7 @@ pub struct ChatEmote {
 pub struct CombatAssist {
     /// Spawn to assist; omit to assist the spawn you currently target.
     pub target: Option<u32>,
-    }
+}
 
 /// `social.presence`: set `/afk` and/or anonymity. At least one field is required.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -375,7 +430,7 @@ pub struct SocialPresence {
     pub afk: Option<bool>,
     /// `"off"`, `"anon"` or `"roleplay"`. Roleplay needs anonymity off first.
     pub anon: Option<String>,
-    }
+}
 
 /// `tradeskill.combine`: combine the items inside a carried container.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -401,6 +456,7 @@ pub enum EventCategory {
     Action,
     Chat,
     Combat,
+    Ground,
     Group,
     Loot,
     Merchant,
@@ -416,6 +472,7 @@ impl EventCategory {
             EventCategory::Action => "action",
             EventCategory::Chat => "chat",
             EventCategory::Combat => "combat",
+            EventCategory::Ground => "ground",
             EventCategory::Group => "group",
             EventCategory::Loot => "loot",
             EventCategory::Merchant => "merchant",
@@ -471,13 +528,14 @@ impl Op {
         matches!(
             self,
             Op::GroupInvite(_) | Op::GroupAccept | Op::GroupDecline | Op::GroupLeave | Op::GroupKick(_)
-                | Op::GroupMakeLeader(_) | Op::GuildInvite(_) | Op::GuildAccept | Op::GuildLeave
+                | Op::GroupMakeLeader(_) | Op::HotbarPress(_) | Op::GuildInvite(_) | Op::GuildAccept | Op::GuildLeave
                 | Op::GuildRemove(_) | Op::MerchantOpen(_) | Op::MerchantClose | Op::MerchantBuy(_)
                 | Op::MerchantSell(_) | Op::QuestsAccept(_) | Op::QuestsDecline | Op::QuestsCancel(_)
                 | Op::TrainerOpen(_) | Op::TrainerTrain(_) | Op::TrainerClose | Op::CombatMemorize(_) | Op::CombatAbility(_)
                 | Op::CombatScribe(_) | Op::InteractHail(_) | Op::InteractSay(_) | Op::InteractLoot(_)
                 | Op::InteractGive(_) | Op::InteractClickDoor(_) | Op::InteractRun | Op::InteractWalk
                 | Op::InteractDialogue(_) | Op::InteractRead(_) | Op::InteractRez(_) | Op::InteractInspect(_)
+                | Op::InteractPickup(_) | Op::InteractDrop
                 | Op::SocialRandom(_) | Op::ChatEmote(_) | Op::CombatAssist(_)
                 | Op::SocialPresence(_)
                 | Op::TradeskillCombine(_)
@@ -590,7 +648,7 @@ mod tests {
 
     #[test]
     fn every_category_reads_and_names_itself() {
-        for name in ["action", "chat", "combat", "group", "loot", "merchant", "navigate", "rez", "tradeskill"] {
+        for name in ["action", "chat", "combat", "ground", "group", "loot", "merchant", "navigate", "rez", "tradeskill"] {
             let op = Op::from_wire("events.read", Some(json!({"category": name}))).unwrap();
             let Op::EventsRead(read) = op else { panic!("not events.read") };
             assert_eq!(read.category.unwrap().as_str(), name);

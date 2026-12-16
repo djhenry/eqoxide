@@ -1198,6 +1198,10 @@ pub type ReadBookReq = Arc<Mutex<Option<i32>>>;
 pub type RezAnswerReq = Arc<Mutex<Option<bool>>>;
 /// `interact.inspect` request slot (#1235): the player spawn to inspect.
 pub type InspectReq = Arc<Mutex<Option<u32>>>;
+/// Pending pickup of a ground object, by its `drop_id` (#1229).
+pub type PickupReq = Arc<Mutex<Option<u32>>>;
+/// Pending drop of the cursor item onto the ground (#1229); the `bool` carries no meaning.
+pub type DropReq = Arc<Mutex<Option<bool>>>;
 /// `combat.assist` request slot (#1233): the spawn whose target to take.
 pub type AssistReq = Arc<Mutex<Option<u32>>>;
 /// `social.random` request slot (#1233): `(low, high)`; `(0, 0)` asks for the server's 0–100 default.
@@ -1730,6 +1734,8 @@ pub struct InteractSlots {
     pub read_book:      ReadBookReq,
     pub rez_answer:     RezAnswerReq,
     pub inspect:        InspectReq,
+    pub pickup:         PickupReq,
+    pub drop_item:      DropReq,
     pub assist:         AssistReq,
     pub random:         RandomReq,
     pub emote:          EmoteReq,
