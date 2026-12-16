@@ -376,6 +376,35 @@ pub struct CharacterSummary {
     pub last_login: u32,
 }
 
+/// `observe.inspect`: the latest inspection answer, and whom we are still waiting on.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PlayerInspect {
+    /// Spawn id asked and not yet answered. The server never replies for a target it cannot
+    /// inspect, so this can stay set.
+    pub pending: Option<u32>,
+    pub result: Option<InspectDetail>,
+    pub snapshot_age_ms: u64,
+}
+
+/// One inspection answer.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct InspectDetail {
+    pub id: u32,
+    /// Worn items; empty slots are omitted.
+    pub items: Vec<InspectSlot>,
+    /// The inspected player's inspect note.
+    pub text: String,
+}
+
+/// One worn item.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct InspectSlot {
+    /// RoF2 equipment slot, 0 (charm) to 22 (ammo).
+    pub slot: u8,
+    pub name: String,
+    pub icon: u32,
+}
+
 /// `observe.rez_offer`. `offer` is `None` when no resurrection is waiting on an answer. The
 /// experience the rez would restore is not on the wire, so it is not reported.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -712,6 +741,7 @@ pub enum Reply {
     ItemText(ItemText),
     RezOffer(RezOffer),
     CharacterList(CharacterList),
+    PlayerInspect(PlayerInspect),
     Who(Who),
     Frame(Frame),
     Inventory(Inventory),
@@ -738,7 +768,7 @@ macro_rules! reply_from {
 reply_from!(
     Receipt, GroupRoster, GuildRoster, MerchantList, QuestLog, QuestsCompleted, QuestOffers, Friends,
     TrainerList, Events, ItemText, RezOffer, CharacterList, Who, Frame, Inventory, Messages, Dialogue, Spells,
-    Skills, Doors, ZoneEntrances, ZoneExits, RaidRoster, Hotbar, Ground,
+    Skills, Doors, ZoneEntrances, ZoneExits, RaidRoster, Hotbar, Ground, PlayerInspect,
 );
 
 impl From<String> for Reply {
@@ -801,6 +831,7 @@ impl Reply {
             Op::ObserveItemText => read(body, Reply::ItemText),
             Op::ObserveRezOffer => read(body, Reply::RezOffer),
             Op::ObserveCharacters => read(body, Reply::CharacterList),
+            Op::ObserveInspect => read(body, Reply::PlayerInspect),
             Op::ObserveWho => read(body, Reply::Who),
             Op::ObserveFrame => read(body, Reply::Frame),
             Op::ObserveInventory => read(body, Reply::Inventory),
@@ -841,6 +872,7 @@ mod tests {
     #[test]
     fn rez_offer_replies_keep_their_wire_shape_1236() {
         round_trip(Op::ObserveCharacters, json!({"current":"Me","characters":[{"name":"Me","class":1,"race":2,"level":3,"zone":4,"gender":0,"deity":396,"last_login":9}],"snapshot_age_ms":1}));
+        round_trip(Op::ObserveInspect, json!({"pending":9,"result":{"id":9,"items":[{"slot":2,"name":"Sword","icon":5}],"text":"hi"},"snapshot_age_ms":1}));
         round_trip(Op::ObserveGround, json!({"objects":[{"id":7,"name":"IT63_ACTORDEF","kind":"item",
             "object_type":1,"x":1.0,"y":2.0,"z":3.0,"heading":0.0,"distance":3.5}],"snapshot_age_ms":5}));
         round_trip(Op::ObserveRezOffer, json!({"offer":null,"snapshot_age_ms":5}));
