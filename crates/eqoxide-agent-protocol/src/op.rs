@@ -129,6 +129,10 @@ pub enum Op {
     InteractDialogue(InteractDialogue),
     #[serde(rename = "interact.read")]
     InteractRead(InteractRead),
+    #[serde(rename = "interact.inspect")]
+    InteractInspect(InteractInspect),
+    #[serde(rename = "observe.inspect")]
+    ObserveInspect,
     #[serde(rename = "interact.rez")]
     InteractRez(InteractRez),
     #[serde(rename = "interact.pickup")]
@@ -379,6 +383,14 @@ pub struct InteractRead {
     pub slot: i32,
 }
 
+/// `interact.inspect`: ask to see another player's equipment (#1235).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InteractInspect {
+    /// The player's spawn id.
+    pub id: u32,
+}
+
 /// `interact.rez`: answer the pending resurrection offer (`observe.rez_offer`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -535,7 +547,7 @@ impl Op {
                 | Op::TrainerOpen(_) | Op::TrainerTrain(_) | Op::TrainerClose | Op::CombatMemorize(_) | Op::CombatAbility(_)
                 | Op::CombatScribe(_) | Op::InteractHail(_) | Op::InteractSay(_) | Op::InteractLoot(_)
                 | Op::InteractGive(_) | Op::InteractClickDoor(_) | Op::InteractRun | Op::InteractWalk
-                | Op::InteractDialogue(_) | Op::InteractRead(_) | Op::InteractRez(_)
+                | Op::InteractDialogue(_) | Op::InteractRead(_) | Op::InteractRez(_) | Op::InteractInspect(_)
                 | Op::InteractPickup(_) | Op::InteractDrop
                 | Op::SocialRandom(_) | Op::ChatEmote(_) | Op::CombatAssist(_)
                 | Op::SocialPresence(_)
