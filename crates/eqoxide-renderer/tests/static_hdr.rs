@@ -828,13 +828,15 @@ fn hdr_lit_transparency_uses_the_mapped_normal_before_applying_coverage() {
     mapped_doc["materials"][0]["normalTexture"] = json!({"index": 0});
 
     let channel = |v: u8| 2. * f32::from(v) / 255. - 1.;
+    // UV V increases toward server +Y, so glTF green tilts toward server -Y.
+    // Server -Y becomes glTF +Z.
     let normal_in_asset_axes =
-        Vec3::new(channel(sample[0]), channel(sample[2]), -channel(sample[1])).normalize();
+        Vec3::new(channel(sample[0]), channel(sample[2]), channel(sample[1])).normalize();
     bin[normal..normal + 36].copy_from_slice(&floats(&normal_in_asset_axes.to_array().repeat(3)));
 
     let gpu = Gpu::new();
     let light = ReferenceLighting {
-        direction_to_light: [0.6, 0.4, 1.],
+        direction_to_light: [2., -1., 1.],
         directional_radiance: [3.; 3],
         ambient_radiance: [0.; 3],
         exposure: 1.,

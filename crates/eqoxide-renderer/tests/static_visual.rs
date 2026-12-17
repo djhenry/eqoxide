@@ -1770,12 +1770,12 @@ fn normal_triangle(
         doc["materials"][0]["normalTexture"] = json!({"index": 0, "scale": scale});
     } else {
         // The same lighting result with an independently calculated geometric
-        // normal. The triangle has +V along +Y and mirrored U reverses +X only.
+        // normal. Decreasing V points along -Y. Mirrored U reverses +X only.
         let channel = |value: u8| 2. * f64::from(value) / 255. - 1.;
         let sign = if mirrored { -1. } else { 1. };
         let n = glam::DVec3::new(
             sign * channel(color[0]) * f64::from(scale),
-            channel(color[1]) * f64::from(scale),
+            -channel(color[1]) * f64::from(scale),
             channel(color[2]),
         )
         .normalize()

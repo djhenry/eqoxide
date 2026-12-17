@@ -36,7 +36,10 @@ impl Geometry for Corners<'_> {
     }
     fn set_tangent(&mut self, space: Option<TangentSpace>, face: usize, vertex: usize) {
         if let Some(space) = space {
-            self.tangents[face * 3 + vertex] = space.tangent_encoded();
+            let mut tangent = space.tangent_encoded();
+            // Raw glTF V increases down the image. Positive normal Y points up.
+            tangent[3] = -tangent[3];
+            self.tangents[face * 3 + vertex] = tangent;
         }
     }
 }
@@ -85,7 +88,28 @@ mod tests {
             primitives: Vec::new(),
         };
         let tangents = tangents(&mesh, &[0, 1, 2, 0, 2, 3]).unwrap();
-        assert_eq!(tangents[0], [1., 0., 0., 1.]);
-        assert_eq!(tangents[3], [-1., 0., 0., -1.]);
+        assert_eq!(tangents[0], [1., 0., 0., -1.]);
+        assert_eq!(tangents[3], [-1., 0., 0., 1.]);
+    }
+
+    #[test]
+    fn gltf_positive_green_tilts_toward_decreasing_v() {
+        use glam::{Vec3, Vec4};
+
+        let mesh = StaticMesh {
+            name: "top-left texture origin".into(),
+            positions: vec![[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]],
+            normals: vec![[0., 0., 1.]; 3],
+            uvs: vec![[0., 1.], [1., 1.], [0., 0.]],
+            primitives: Vec::new(),
+        };
+        let tangent = Vec4::from_array(tangents(&mesh, &[0, 1, 2]).unwrap()[0]);
+        let bitangent = Vec3::Z.cross(tangent.truncate()) * tangent.w;
+        let green = 2. * (204. / 255.) - 1.;
+        let shaded = (Vec3::Z + green * bitangent).normalize();
+        assert!(
+            shaded.dot(Vec3::Y) > 0.,
+            "positive green should tilt up: {shaded:?}"
+        );
     }
 }
