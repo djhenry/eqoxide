@@ -134,6 +134,10 @@ pub struct Entity {
     pub cur_hp: i32,
     pub max_hp: i32,
     pub race: String,
+    /// The server's race id; `race` above is only the renderer's model code.
+    pub race_id: u32,
+    /// The server's walking speed for this spawn; moving faster than it is running.
+    pub walkspeed: f32,
     pub heading: f32,
     pub dead: bool,
     pub equipment: [u32; 9],
@@ -553,6 +557,107 @@ pub struct GroupMember {
     pub assist: bool,
     pub puller: bool,
     pub offline: bool,
+}
+
+/// One entry of the account's character-select list (OP_SendCharInfo, #1238).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CharacterEntry {
+    pub name: String,
+    pub class: u8,
+    pub race: u32,
+    pub level: u8,
+    /// Zone id the character last logged out in.
+    pub zone: u16,
+    pub gender: u8,
+    pub deity: u32,
+    /// Unix time of the last login.
+    pub last_login: u32,
+}
+
+/// One worn item in an inspection answer (#1235).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct InspectItem {
+    /// RoF2 equipment slot, 0 (charm) to 22 (ammo).
+    pub slot: u8,
+    pub name: String,
+    pub icon: u32,
+}
+
+/// What another player's inspection returned (OP_InspectAnswer, #1235). `target_id` is the
+/// inspected player's spawn id.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct InspectResult {
+    pub target_id: u32,
+    pub items: Vec<InspectItem>,
+    pub text: String,
+}
+/// An object the server placed in the zone: a ground item (`object_type` 1), a tradeskill
+/// container such as a forge (10 and up) or static scenery (0). From OP_GroundSpawn (#1229).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct GroundObject {
+    /// The zone's unique id for the object; the key `OP_ClickObject` takes.
+    pub drop_id: u32,
+    /// The actor name, such as `IT63_ACTORDEF`.
+    pub name: String,
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    pub heading: f32,
+    pub size: f32,
+    /// EQEmu's `ObjectTypes`: 1 is a ground item you can pick up.
+    pub object_type: u32,
+}
+
+/// `object_type` of an item lying on the ground (EQEmu `ObjectTypes::Temporary`).
+pub const OBJECT_TYPE_GROUND_ITEM: u32 = 1;
+
+/// How long a floating combat number stays on screen (#1241).
+pub const FLOATING_TEXT_LIFETIME: std::time::Duration = std::time::Duration::from_millis(1600);
+/// Most floating numbers kept at once; the oldest are dropped first.
+const FLOATING_TEXT_CAP: usize = 48;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FloatingKind { Damage, Heal, Miss }
+
+/// A short-lived label drawn above an entity when a hit, heal or miss lands on it (#1241).
+#[derive(Debug, Clone, PartialEq)]
+pub struct FloatingText {
+    pub target_id: u32,
+    pub text: String,
+    pub kind: FloatingKind,
+    pub born: std::time::Instant,
+}
+
+impl GameState {
+    /// Queue a floating number over `target_id`. Expired entries are dropped here, so the list
+    /// stays bounded without a separate sweep.
+    pub fn push_floating_text(&mut self, target_id: u32, text: String, kind: FloatingKind) {
+        self.floating_text.retain(|f| f.born.elapsed() < FLOATING_TEXT_LIFETIME);
+        if self.floating_text.len() >= FLOATING_TEXT_CAP { self.floating_text.remove(0); }
+        self.floating_text.push(FloatingText { target_id, text, kind, born: std::time::Instant::now() });
+    }
+}
+
+/// A resurrection offer the server is waiting on us to answer (OP_RezzRequest, #1236).
+///
+/// `raw` is the whole Resurrect_Struct the server sent: the answer is that same struct echoed back
+/// with only its `action` word changed, so the bytes are kept rather than re-synthesised from the
+/// parsed fields. The experience the corpse would restore is NOT in the packet (the server holds it
+/// as `PendingRezzXP`), so it is not here.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RezOffer {
+    /// Who cast the resurrection.
+    pub rezzer: String,
+    /// The corpse being raised (ours).
+    pub corpse: String,
+    pub spell_id: u32,
+    pub zone_id: u16,
+    pub instance_id: u16,
+    /// Corpse location (x, y, z): the server sends y then x on the wire.
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    pub raw: Vec<u8>,
 }
 
 /// One clickable NPC-dialogue choice parsed from a saylink embedded in an NPC message.
@@ -1039,6 +1144,10 @@ pub struct GameState {
     // Player
     pub player_id: u32,
     pub player_name: String,
+    /// The account's character-select list as the world server sent it during login (#1238).
+    /// Account-scoped, so it is not cleared on a zone line. Empty when the session reached the zone
+    /// through a zoning reconnect, which does not resend the list.
+    pub characters: Vec<CharacterEntry>,
     /// ## CLIENT-SIDE PREDICTION — deliberately NOT [`WorldState`] (MVC C1, #451)
     /// The local player's position/heading is the render `CharacterController`'s *predicted*
     /// local state, NOT server-authoritative world truth. The controller (render side, `app.rs`)
@@ -1188,6 +1297,8 @@ pub struct GameState {
     pub player_class: String,
     /// 0 = male, 1 = female (selects the gender model variant).
     pub player_gender: u8,
+    /// The server's race id for the player; `player_race` is only the renderer's model code.
+    pub player_race_id: u32,
     /// Player face variant (0-indexed from PlayerProfile `face`, offset 00898).
     pub player_face: u8,
     /// Player hair style (from PlayerProfile `hairstyle`, offset 00896). 0 = bald.
@@ -1309,6 +1420,8 @@ pub struct GameState {
     /// animation action code (1=kick … 5=1H weapon … 8=hand-to-hand) + when it started. Set from
     /// OP_Animation; the renderer plays clip C0{action} for a short window, then reverts to idle/walk.
     pub combat_anims: std::collections::HashMap<u32, (u8, std::time::Instant)>,
+    /// Floating combat numbers (#1241), newest last. Zone-scoped: spawn ids are reused.
+    pub floating_text: Vec<FloatingText>,
 
     /// Server-authoritative, Model-written-only world state — the zone the server placed us in,
     /// its environment, and its live contents (spawns/doors/exits). See [`WorldState`]. Views read
@@ -1349,6 +1462,10 @@ pub struct GameState {
     // Inter-agent chat events (tells/ooc/shout/group/gmsay) for the GET /events feed.
     pub chat_events:  VecDeque<ChatLogEvent>,
     pub next_chat_id: u64,
+
+    // Sound cues for the audio system (combat, spells); bounded, newest last. See `sound_cue`.
+    pub sound_cues: VecDeque<crate::sound_cue::SoundCue>,
+    pub next_sound_seq: u64,
 
     // UCS (chat server) connection params from OP_SetChatServer; Some once received at zone-in.
     // `UcsInfo` is a core-local POD (moved down in #544 Step 2b); the wire parser lives in
@@ -1417,6 +1534,27 @@ pub struct GameState {
     /// Pending offers from an open task-selector window (OP_TaskSelectWindow). Replaced wholesale
     /// on each new window; cleared after an accept/decline is sent.
     pub task_offers: Vec<TaskOffer>,
+    /// A resurrection offer awaiting `interact.rez` (OP_RezzRequest). Zone-scoped: the server holds
+    /// the pending rez on the zone's client object, so it dies with the zone and so must this (#1236).
+    pub rez_offer: Option<RezOffer>,
+    /// Spawn id of the player who challenged us to a duel, until we answer (#1234).
+    pub duel_challenger: Option<u32>,
+    /// Spawn id of the player we challenged, until they accept (a decline only arrives as text).
+    pub duel_outgoing: Option<u32>,
+    /// Spawn id of the player we are dueling. The server sends no end packet; this clears when
+    /// either duelist dies or we change zones.
+    pub duel_opponent: Option<u32>,
+    /// The spawn we asked to inspect and have not heard back from (#1235). The server stays silent
+    /// for a target it cannot inspect, so this can stay set; a new request replaces it.
+    pub inspect_pending: Option<u32>,
+    /// The latest inspection answer. Zone-scoped: it names a spawn of the zone we left.
+    pub inspect_result: Option<InspectResult>,
+    /// Objects the server placed in this zone, keyed by `drop_id` (OP_GroundSpawn, #1229). Zone-
+    /// scoped: the next zone sends its own, and a stale id would address an object that is gone.
+    pub ground_objects: std::collections::BTreeMap<u32, GroundObject>,
+    /// The spawn id the server's OP_Assist reply named (0 = the assistee has no target), parked here
+    /// for the action loop to adopt as our target and announce (#1233). Zone-scoped.
+    pub assist_reply: Option<u32>,
     /// Completed-task history with titles, from OP_CompletedTasks (server sends the full record,
     /// not bare ids — see `apply_completed_tasks`).
     pub completed_task_history: Vec<CompletedTaskEntry>,
@@ -1500,6 +1638,12 @@ pub struct GameState {
     pub suppress_cast_end: bool,
     /// True when the player is sitting.
     pub sitting: bool,
+    /// Last `/afk` state this client sent (#1232). The server never echoes it to the sender, so this
+    /// is send-time intent; the server also clears AFK itself on activity.
+    pub afk: bool,
+    /// Last anonymity this client sent (#1232): 0 off, 1 `/anon`, 2 `/roleplay`. Send-time intent,
+    /// as `afk`; the server persists anonymity in the character profile across logins.
+    pub anon_mode: u8,
     /// Run/walk toggle (#625): `true` = run, `false` = walk. Mirrors the last `OP_SetRunMode` (0x009f) this client sent. The server never echoes
     /// this flag back (no ack packet exists for it), so this is the send-time intent, exactly
     /// like `sitting`/`auto_attack` above track the last posture/attack request sent, not a
@@ -1537,6 +1681,23 @@ pub struct GameState {
     /// Inviter's name while an incoming invite awaits accept/decline via POST
     /// /v1/group/accept|decline. None when there's no open invite.
     pub pending_invite: Option<String>,
+    /// Raid members, keyed by name (empty = not in a raid) (#1230). Built from OP_RaidUpdate.
+    pub raid_members: std::collections::BTreeMap<String, RaidMember>,
+    /// The raid leader's name ("" when not in a raid).
+    pub raid_leader: String,
+    /// Who invited us to a raid, until we accept. None when no raid invite is open.
+    pub raid_invite: Option<String>,
+}
+
+/// One raid member (#1230).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RaidMember {
+    pub name: String,
+    /// Raid group number; None when the member is not in a group.
+    pub group: Option<u32>,
+    pub class: u8,
+    pub level: u8,
+    pub group_leader: bool,
 }
 
 impl GameState {
@@ -1657,6 +1818,18 @@ impl GameState {
         // from THIS zone's NPC, so without this clear a stale offer (and its stale `npc_id`)
         // survives indefinitely, not just for the zone-in window.
         self.task_offers.clear();
+        // A pending resurrection offer lives on the zone server's client object, which does not
+        // survive the zone line, so an answer sent after it would be rejected as unexpected (#1236).
+        self.rez_offer = None;
+        self.duel_challenger = None;
+        self.duel_outgoing = None;
+        self.duel_opponent = None;
+        self.inspect_pending = None;
+        self.inspect_result = None;
+        // The previous zone's objects: the new zone re-sends its own (#1229).
+        self.ground_objects.clear();
+        // An undrained assist reply names a spawn of the zone we just left (#1233).
+        self.assist_reply = None;
         // An open guildmaster-training window: the trainer's spawn id plus the caps IT offers.
         // Exposed as `player.trainer_open`/`player.trainer_skills` on the agent observation and read by
         // POST /v1/trainer/train, which addresses OP_GMTrainSkill to `trainer_open` — a stale id
@@ -1712,6 +1885,7 @@ impl GameState {
         // (Before #1109 it also fed the auto-retarget, whose live-and-reachable check bounded this
         // further. That consumer is gone; this clear and the TTL are the only bounds left.)
         self.combat_anims.clear();
+        self.floating_text.clear();
         self.recent_attackers.clear();
     }
 
@@ -1786,6 +1960,39 @@ impl GameState {
             directed,
             text: text.to_string(),
         });
+    }
+
+    /// Raise a sound for the audio system: `number` is a `soundassets.txt` entry, `at` where it
+    /// sounds in server coordinates (`None` = on the listener). Costs nothing when no one listens.
+    pub fn push_sound(&mut self, number: u32, at: Option<[f32; 3]>) {
+        self.push_cue(crate::sound_cue::CueSound::Number(number), at);
+    }
+
+    /// Raise what a creature of `race` does (swings, is struck, dies). Whether it has such a sound
+    /// is for the audio side to say.
+    pub fn push_creature_sound(&mut self, race: u32, female: bool, kind: crate::creature_sound::CreatureSound, at: Option<[f32; 3]>) {
+        self.push_cue(crate::sound_cue::CueSound::Creature { race, female, kind }, at);
+    }
+
+    /// Raise a spell's cast or landing sound.
+    pub fn push_spell_sound(&mut self, id: u32, land: bool, at: Option<[f32; 3]>) {
+        self.push_cue(crate::sound_cue::CueSound::Spell { id, land }, at);
+    }
+
+    fn push_cue(&mut self, sound: crate::sound_cue::CueSound, at: Option<[f32; 3]>) {
+        self.next_sound_seq += 1;
+        if self.sound_cues.len() >= crate::sound_cue::MAX_CUES {
+            self.sound_cues.pop_front();
+        }
+        self.sound_cues.push_back(crate::sound_cue::SoundCue { seq: self.next_sound_seq, sound, at });
+    }
+
+    /// Where a spawn is, or `None` if it is not known; for positioning a cue.
+    pub fn spawn_pos(&self, id: u32) -> Option<[f32; 3]> {
+        if id == self.player_id {
+            return Some([self.player_x, self.player_y, self.player_z]);
+        }
+        self.world.entities.get(&id).map(|e| [e.x, e.y, e.z])
     }
 
     /// Record a server echo for `ActionLoop::tick` to settle against held requests (#347). Bounded
@@ -2112,8 +2319,18 @@ impl GameState {
 
     /// Apply a server door-state change. Unknown door ids are ignored.
     pub fn set_door_open(&mut self, door_id: u8, open: bool) {
+        let mut sound = None;
         if let Some(d) = self.world.doors.get_mut(&door_id) {
+            if d.is_open != open {
+                // `is_open` is true-for-moved only for lifts; for a door, "open" is the XOR with
+                // `invert_state`, which is what the player sees.
+                let visibly_open = open != d.invert_state;
+                sound = crate::sound_cue::door_number(d.opentype, visibly_open).map(|n| (n, [d.x, d.y, d.z]));
+            }
             d.is_open = open;
+        }
+        if let Some((n, at)) = sound {
+            self.push_sound(n, Some(at));
         }
         self.plan_lift_revert(door_id, std::time::Instant::now());
     }
@@ -2364,6 +2581,7 @@ pub fn clean_entity_name(raw: &str) -> String {
 #[cfg(any(test, feature = "test-fixtures"))]
 pub fn make_entity(id: u32, name: &str, x: f32, y: f32, z: f32, is_npc: bool) -> Entity {
     Entity {
+        walkspeed: 0.0,
         spawn_id: id,
         name: name.to_string(),
         level: 1,
@@ -2375,6 +2593,7 @@ pub fn make_entity(id: u32, name: &str, x: f32, y: f32, z: f32, is_npc: bool) ->
         cur_hp: 100,
         max_hp: 100,
         race: String::new(),
+        race_id: 0,
         heading: 0.0,
         dead: false,
         equipment: [0; 9], equipment_tint: [[0; 3]; 9], gender: 0, helm: 0, showhelm: 0,
@@ -3803,6 +4022,25 @@ pub(crate) mod tests {
              produce it");
     }
 
+    /// #1229 — object ids belong to one zone, so a zone-in must drop the old zone's objects.
+    #[test]
+    fn begin_zone_in_clears_ground_objects_1229() {
+        let mut gs = GameState::new();
+        gs.ground_objects.insert(5, crate::game_state::GroundObject { drop_id: 5, ..Default::default() });
+        gs.begin_zone_in();
+        assert!(gs.ground_objects.is_empty());
+    }
+
+    /// #1236 — a pending resurrection offer lives on the zone server's client object, so it must
+    /// not survive a zone-in: `interact.rez` would answer an offer the new zone never made.
+    #[test]
+    fn begin_zone_in_clears_a_pending_rez_offer_1236() {
+        let mut gs = GameState::new();
+        gs.rez_offer = Some(crate::game_state::RezOffer { rezzer: "Cleric".into(), ..Default::default() });
+        gs.begin_zone_in();
+        assert!(gs.rez_offer.is_none());
+    }
+
     /// #941 (2/6) — the departed zone's trainer window must NOT survive a zone-in.
     ///
     /// `trainer_open` is a guildmaster's SPAWN id and `trainer_skills` are the caps THAT trainer
@@ -4048,21 +4286,23 @@ pub(crate) mod tests {
             pending_loot: _, loot_session_active: _, loot_confirmed: _, loot_current_corpse: _,
             loot_last_activity: _, loot_end_requested_at: _, loot_queued_at: _,
             loot_defensive_close_at: _,
-            combat_anims: _, recent_attackers: _,
-            task_offers: _,
+            combat_anims: _, recent_attackers: _, floating_text: _,
+            duel_challenger: _, duel_outgoing: _, duel_opponent: _,
+            task_offers: _, rez_offer: _, ground_objects: _, assist_reply: _,
+            inspect_pending: _, inspect_result: _,
 
             // ── NOT ZONE-SCOPED: survives a zone line by design. ──
             // Drained by `ActionLoop::tick` every tick; a stale ack matches no held request.
             server_acks: _,
             // Identity + character sheet: the same character, in a different zone.
-            player_id: _, player_name: _, player_level: _, player_race: _, player_class: _,
-            player_gender: _, player_face: _, player_hairstyle: _, player_haircolor: _,
+            player_id: _, player_name: _, characters: _, player_level: _, player_race: _, player_class: _,
+            player_gender: _, player_race_id: _, player_face: _, player_hairstyle: _, player_haircolor: _,
             player_guild_id: _, player_guild_rank: _, stats: _, player_skills: _,
             player_equipment: _, player_equipment_tint: _, mem_spells: _,
             // Position/posture: `player_x/y/z` deliberately keep the last-known numbers (there is
             // nothing else to set them to) — `player_pos_known`, above, is what marks them untrusted.
             player_x: _, player_y: _, player_z: _, player_heading: _, player_action: _,
-            sitting: _, run_mode: _, auto_attack: _, levitate: _, buffs: _,
+            sitting: _, afk: _, anon_mode: _, run_mode: _, auto_attack: _, levitate: _, buffs: _,
             // Vitals + wallet: server truth about the player, not about a spawn.
             // (#1005: `hp_confirmed`/`unverified_hp_writes` are the HP counterparts of
             // `coin_confirmed`/`unverified_buys` on the next line, and are classified the same way.
@@ -4079,6 +4319,7 @@ pub(crate) mod tests {
             player_dead: _, player_dead_since: _, killed_by: _, last_cast: _,
             // Group/guild/social: keyed by NAME, and a group follows the player across a zone line.
             group_members: _, group_leader: _, pending_invite: _,
+            raid_members: _, raid_leader: _, raid_invite: _,
             guild_names: _, guild_members: _, pending_guild_invite: _, who_roster: _,
             // Inventory + quest log: character-scoped, server-replicated, not spawn-keyed.
             // (`task_offers` is NOT here — see the ZONE-SCOPED group above: each offer names the
@@ -4088,7 +4329,7 @@ pub(crate) mod tests {
             inventory: _, inventory_received: _, trade_ack_ready: _,
             tasks: _, completed_task_history: _,
             // Logs, feeds and session plumbing.
-            messages: _, chat_events: _, next_chat_id: _, last_book_text: _, ucs: _,
+            messages: _, chat_events: _, next_chat_id: _, sound_cues: _, next_sound_seq: _, last_book_text: _, ucs: _,
             strategy: _, server_corrections: _,
         } = GameState::new();
     }

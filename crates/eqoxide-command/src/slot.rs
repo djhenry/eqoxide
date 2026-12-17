@@ -197,7 +197,10 @@ mod tests {
         }
 
         case!("request_target", |c| c.request_target(11), |c| c.request_target(22), |c| c.take_target(), Some(11));
-        case!("request_attack", |c| c.request_attack(true), |c| c.request_attack(false), |c| c.take_attack(), Some(true));
+        case!("request_ability", |c| c.request_ability(eqoxide_core::skills::Ability::Taunt, 11),
+            |c| c.request_ability(eqoxide_core::skills::Ability::Hide, 22), |c| c.take_ability(),
+            Some((eqoxide_core::skills::Ability::Taunt, 11)));
+        case!("request_attack",|c| c.request_attack(true), |c| c.request_attack(false), |c| c.take_attack(), Some(true));
         case!("request_consider", |c| c.request_consider(11), |c| c.request_consider(22), |c| c.take_consider(), Some(11));
         case!("request_cast",
             |c| c.request_cast(CastRequest { gem: 1, target_id: None, item_slot: None }),
@@ -236,6 +239,25 @@ mod tests {
             |c| c.request_dialogue_click(DialogueChoice { text: "second".into(), ..Default::default() }),
             |c| c.take_dialogue_click().map(|d| d.text), Some("first".to_string()));
         case!("request_read_book", |c| c.request_read_book(23), |c| c.request_read_book(24), |c| c.take_read_book(), Some(23));
+        case!("request_raid", |c| c.request_raid(eqoxide_ipc::RaidCmd::Accept), |c| c.request_raid(eqoxide_ipc::RaidCmd::Leave),
+            |c| c.take_raid(), Some(eqoxide_ipc::RaidCmd::Accept));
+        case!("request_consent_duel", |c| c.request_consent_duel(eqoxide_ipc::ConsentDuelCmd::DuelAccept),
+            |c| c.request_consent_duel(eqoxide_ipc::ConsentDuelCmd::DuelDecline),
+            |c| c.take_consent_duel(), Some(eqoxide_ipc::ConsentDuelCmd::DuelAccept));
+        case!("request_combine", |c| c.request_combine(23), |c| c.request_combine(24), |c| c.take_combine(), Some(23));
+        case!("request_rez", |c| c.request_rez(true), |c| c.request_rez(false), |c| c.take_rez(), Some(true));
+        case!("request_spellbook", |c| c.request_spellbook(eqoxide_ipc::SpellbookCmd::Delete(1)),
+            |c| c.request_spellbook(eqoxide_ipc::SpellbookCmd::Delete(2)), |c| c.take_spellbook(),
+            Some(eqoxide_ipc::SpellbookCmd::Delete(1)));
+        case!("request_pickup", |c| c.request_pickup(41), |c| c.request_pickup(42), |c| c.take_pickup(), Some(41));
+        case!("request_drop", |c| c.request_drop(), |c| c.request_drop(), |c| c.take_drop(), Some(true));
+        case!("request_inspect", |c| c.request_inspect(5), |c| c.request_inspect(6), |c| c.take_inspect(), Some(5));
+        case!("request_assist", |c| c.request_assist(5), |c| c.request_assist(6), |c| c.take_assist(), Some(5));
+        case!("request_random", |c| c.request_random(1, 6), |c| c.request_random(2, 7), |c| c.take_random(), Some((1, 6)));
+        case!("request_emote", |c| c.request_emote("a".into()), |c| c.request_emote("b".into()),
+            |c| c.take_emote(), Some("a".to_string()));
+        case!("request_presence", |c| c.request_presence(Some(true), None), |c| c.request_presence(None, Some(1)),
+            |c| c.take_presence(), Some((Some(true), None)));
 
         case!("request_accept_task", |c| c.request_accept_task(42), |c| c.request_accept_task(43), |c| c.take_accept_task(), Some(42));
         case!("request_cancel_task", |c| c.request_cancel_task(42), |c| c.request_cancel_task(43), |c| c.take_cancel_task(), Some(42));

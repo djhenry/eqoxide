@@ -186,6 +186,10 @@ pub fn enabled() -> bool {
 /// arrives. (#300)
 pub type WhoReq = Arc<Mutex<Option<oneshot::Sender<Vec<eqoxide_core::game_state::WhoEntry>>>>>;
 
+/// A pending frame capture. `observe.frame` stores a oneshot sender here, the render thread takes it,
+/// reads back the next presented frame, and sends the PNG bytes.
+pub type FrameReq = Arc<Mutex<Option<oneshot::Sender<Vec<u8>>>>>;
+
 /// The client-local friends list (names). Edited by POST /v1/social/friends {add|remove}; read by the
 /// net thread to build the OP_FriendsWho poll and by GET /v1/social/friends to annotate online. (#301)
 pub type FriendsListShared = Arc<Mutex<Vec<String>>>;
@@ -1197,6 +1201,65 @@ pub type CancelTaskReq = Arc<Mutex<Option<u32>>>;
 /// slot of the item to read. The net thread takes it, looks up the item's Filename in gs.inventory,
 /// and sends OP_ReadBook; the server replies with the text (surfaced via /v1/observe/item_text). (#288)
 pub type ReadBookReq = Arc<Mutex<Option<i32>>>;
+/// `POST /v1/interact/rez {"accept":bool}` request slot (#1236): `true` accepts the held
+/// resurrection offer, `false` declines it. The drain answers with OP_RezzAnswer.
+pub type RezAnswerReq = Arc<Mutex<Option<bool>>>;
+/// A spellbook edit (#1237): delete the spell in a book slot, or swap two book slots.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpellbookCmd {
+    Delete(u16),
+    Swap(u32, u32),
+}
+/// `combat.delete_spell` / `combat.swap_spell` request slot (#1237).
+pub type SpellbookReq = Arc<Mutex<Option<SpellbookCmd>>>;
+/// `interact.inspect` request slot (#1235): the player spawn to inspect.
+pub type InspectReq = Arc<Mutex<Option<u32>>>;
+/// Pending pickup of a ground object, by its `drop_id` (#1229).
+pub type PickupReq = Arc<Mutex<Option<u32>>>;
+/// Pending drop of the cursor item onto the ground (#1229); the `bool` carries no meaning.
+pub type DropReq = Arc<Mutex<Option<bool>>>;
+/// `combat.assist` request slot (#1233): the spawn whose target to take.
+pub type AssistReq = Arc<Mutex<Option<u32>>>;
+/// `social.random` request slot (#1233): `(low, high)`; `(0, 0)` asks for the server's 0–100 default.
+pub type RandomReq = Arc<Mutex<Option<(u32, u32)>>>;
+/// `chat.emote` request slot (#1233): the custom emote text.
+pub type EmoteReq = Arc<Mutex<Option<String>>>;
+/// `social.presence` request slot (#1232): `(afk, anon)` where `anon` is 0 off / 1 anon / 2 roleplay;
+/// `None` leaves that flag alone.
+pub type PresenceReq = Arc<Mutex<Option<(Option<bool>, Option<u8>)>>>;
+/// `tradeskill.combine` request slot (#1228): the carried container's general-inventory slot.
+pub type CombineReq = Arc<Mutex<Option<u32>>>;
+
+/// A corpse-consent or duel command for the net thread (#1234).
+#[derive(Debug, Clone, PartialEq)]
+pub enum ConsentDuelCmd {
+    /// Let the named player (or "group", "raid", "guild") drag and loot our corpses.
+    Consent(String),
+    /// Withdraw that permission.
+    ConsentDeny(String),
+    /// Challenge the player with this spawn id to a duel.
+    DuelRequest(u32),
+    /// Accept the open duel challenge.
+    DuelAccept,
+    /// Decline the open duel challenge.
+    DuelDecline,
+}
+/// `consent.*` / `duel.*` request slot (#1234): one command per tick.
+pub type ConsentDuelReq = Arc<Mutex<Option<ConsentDuelCmd>>>;
+/// A raid command for the net thread to send on OP_RaidInvite (#1230).
+#[derive(Debug, Clone, PartialEq)]
+pub enum RaidCmd {
+    /// Invite the named player.
+    Invite(String),
+    /// Accept the open raid invite.
+    Accept,
+    /// Leave the raid.
+    Leave,
+    /// Hand raid leadership to the named member.
+    MakeLeader(String),
+}
+/// `raid.*` request slot (#1230): one raid command per tick.
+pub type RaidReq = Arc<Mutex<Option<RaidCmd>>>;
 
 /// One group member's live view for GET /v1/group/roster (role badges are read-only display
 /// flags pushed by the server — not settable via this API in v1).
@@ -1335,6 +1398,9 @@ pub type SellReq = Arc<Mutex<Option<(u32, u32, u32)>>>;
 /// or a Pet-window button. The net thread drains it and sends OP_PetCommands (attack uses the
 /// current target as PetCommand_Struct.target; other commands send target 0).
 pub type PetCmdReq = Arc<Mutex<Option<u8>>>;
+/// `combat.ability` request slot (#1227): the ability and the spawn it acts on (0 = none/self). The
+/// net thread drains it and sends the ability's opcode (`protocol::build_ability`).
+pub type AbilityReq = Arc<Mutex<Option<(eqoxide_core::skills::Ability, u32)>>>;
 
 /// Open/close a merchant window. `Open(merchant_id)` from POST /v1/merchant/open; `Close` from
 /// POST /v1/merchant/close. The net thread sends OP_ShopRequest (command 1/0).
@@ -1666,6 +1732,7 @@ pub struct CombatSlots {
     pub consider: ConsiderReq,
     pub target:   TargetReq,
     pub pet_cmd:  PetCmdReq,
+    pub ability:  AbilityReq,
 }
 
 /// `/v1/merchant/*`: open/close a vendor window, list wares, buy, sell.
@@ -1712,6 +1779,18 @@ pub struct InteractSlots {
     pub dialogue:       DialogueShared,
     pub dialogue_click: DialogueClickReq,
     pub read_book:      ReadBookReq,
+    pub rez_answer:     RezAnswerReq,
+    pub consent_duel:   ConsentDuelReq,
+    pub spellbook:      SpellbookReq,
+    pub inspect:        InspectReq,
+    pub pickup:         PickupReq,
+    pub drop_item:      DropReq,
+    pub raid:           RaidReq,
+    pub assist:         AssistReq,
+    pub random:         RandomReq,
+    pub emote:          EmoteReq,
+    pub presence:       PresenceReq,
+    pub combine:        CombineReq,
 }
 
 /// `/v1/quests/*`: the native Task-system log/offers/history plus accept/cancel requests.
@@ -2031,6 +2110,7 @@ pub struct LifecycleSlots {
 #[derive(Clone)]
 pub struct CameraSlots {
     pub manual_move: ManualMoveReq,
+    pub frame_req:   FrameReq,
 }
 
 impl CameraSlots {
@@ -2045,7 +2125,7 @@ impl CameraSlots {
     /// outside `#[cfg(test)]`/`test-fixtures` builds.
     #[cfg(any(test, feature = "test-fixtures"))]
     pub fn for_test() -> CameraSlots {
-        CameraSlots { manual_move: Arc::new(Mutex::new(None)) }
+        CameraSlots { manual_move: Arc::new(Mutex::new(None)), frame_req: Arc::new(Mutex::new(None)) }
     }
 }
 

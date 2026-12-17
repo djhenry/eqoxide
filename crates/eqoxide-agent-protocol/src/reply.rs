@@ -98,6 +98,62 @@ pub struct Currency {
     pub copper: u32,
 }
 
+/// `duel.status`: who is involved in a duel with you. Each is a spawn id and, while the spawn is
+/// still in the zone, its name.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DuelStatus {
+    /// The player whose challenge to you is open.
+    pub challenger: Option<DuelPeer>,
+    /// The player you challenged who has not accepted.
+    pub outgoing: Option<DuelPeer>,
+    /// Your current duel opponent.
+    pub opponent: Option<DuelPeer>,
+    pub snapshot_age_ms: u64,
+}
+
+/// One duel participant.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DuelPeer {
+    pub id: u32,
+    pub name: Option<String>,
+}
+
+/// `raid.roster`. An empty `members` means you are not in a raid.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RaidRoster {
+    pub leader: String,
+    /// Who invited you to a raid, until you accept.
+    pub pending_invite: Option<String>,
+    pub you_are_leader: bool,
+    pub members: Vec<RaidMember>,
+    pub snapshot_age_ms: u64,
+}
+
+/// One raid member. `group` is the raid group number, absent when ungrouped.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RaidMember {
+    pub name: String,
+    pub class: u8,
+    pub level: u8,
+    pub group: Option<u32>,
+    pub group_leader: bool,
+    pub is_leader: bool,
+}
+
+/// `hotbar.list`: the 10 hotbuttons, empty ones omitted.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Hotbar {
+    pub buttons: Vec<HotButton>,
+}
+
+/// One bound hotbutton.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HotButton {
+    pub index: u8,
+    pub label: String,
+    pub action: crate::op::HotAction,
+}
+
 /// `group.roster`. An empty `members` means the player is not grouped.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GroupRoster {
@@ -318,6 +374,84 @@ pub struct ItemText {
     pub snapshot_age_ms: u64,
 }
 
+/// `observe.characters`: the account's character-select list from login (#1238).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CharacterList {
+    /// The character this session is playing.
+    pub current: String,
+    pub characters: Vec<CharacterSummary>,
+    pub snapshot_age_ms: u64,
+}
+
+/// One character of the list. `class`, `race` and `deity` are the raw EQ ids.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CharacterSummary {
+    pub name: String,
+    pub class: u8,
+    pub race: u32,
+    pub level: u8,
+    pub zone: u16,
+    pub gender: u8,
+    pub deity: u32,
+    pub last_login: u32,
+}
+
+/// `observe.inspect`: the latest inspection answer, and whom we are still waiting on.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PlayerInspect {
+    /// Spawn id asked and not yet answered. The server never replies for a target it cannot
+    /// inspect, so this can stay set.
+    pub pending: Option<u32>,
+    pub result: Option<InspectDetail>,
+    pub snapshot_age_ms: u64,
+}
+
+/// One inspection answer.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct InspectDetail {
+    pub id: u32,
+    /// Worn items; empty slots are omitted.
+    pub items: Vec<InspectSlot>,
+    /// The inspected player's inspect note.
+    pub text: String,
+}
+
+/// One worn item.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct InspectSlot {
+    /// RoF2 equipment slot, 0 (charm) to 22 (ammo).
+    pub slot: u8,
+    pub name: String,
+    pub icon: u32,
+}
+
+/// `observe.rez_offer`. `offer` is `None` when no resurrection is waiting on an answer. The
+/// experience the rez would restore is not on the wire, so it is not reported.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RezOffer {
+    pub offer: Option<RezOfferDetail>,
+    pub snapshot_age_ms: u64,
+}
+
+/// One pending resurrection offer: who cast it, on which corpse, and where the corpse lies.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RezOfferDetail {
+    pub rezzer: String,
+    pub corpse: String,
+    pub spell_id: u32,
+    pub zone_id: u16,
+    pub instance_id: u16,
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+}
+
+/// `observe.frame`. The rendered frame as a PNG, base64 encoded.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Frame {
+    pub png_base64: String,
+}
+
 /// `observe.who`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Who {
@@ -433,6 +567,30 @@ pub struct Skill {
     pub id: usize,
     pub name: Option<String>,
     pub value: u32,
+}
+
+/// `observe.ground`: objects the server placed in the zone. Empty does not mean the zone has none,
+/// only that none are held right now (#1229).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Ground {
+    pub objects: Vec<GroundObject>,
+    pub snapshot_age_ms: u64,
+}
+
+/// One ground object. `kind` is `item` for something you can pick up, `container` for a tradeskill
+/// forge, oven or similar, and `scenery` otherwise; `object_type` is the raw EQEmu type.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GroundObject {
+    pub id: u32,
+    pub name: String,
+    pub kind: String,
+    pub object_type: u32,
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    pub heading: f32,
+    /// Straight-line distance from the player when the snapshot was taken.
+    pub distance: f32,
 }
 
 /// `observe.doors`. An empty `doors` does not mean the zone has none.
@@ -590,6 +748,9 @@ pub enum Reply {
     Text(String),
     Receipt(Receipt),
     GroupRoster(GroupRoster),
+    DuelStatus(DuelStatus),
+    RaidRoster(RaidRoster),
+    Hotbar(Hotbar),
     GuildRoster(GuildRoster),
     MerchantList(MerchantList),
     QuestLog(QuestLog),
@@ -599,13 +760,18 @@ pub enum Reply {
     TrainerList(TrainerList),
     Events(Events),
     ItemText(ItemText),
+    RezOffer(RezOffer),
+    CharacterList(CharacterList),
+    PlayerInspect(PlayerInspect),
     Who(Who),
+    Frame(Frame),
     Inventory(Inventory),
     Messages(Messages),
     Dialogue(Dialogue),
     Spells(Spells),
     Skills(Skills),
     Doors(Doors),
+    Ground(Ground),
     ZoneEntrances(ZoneEntrances),
     ZoneExits(ZoneExits),
 }
@@ -622,8 +788,8 @@ macro_rules! reply_from {
 
 reply_from!(
     Receipt, GroupRoster, GuildRoster, MerchantList, QuestLog, QuestsCompleted, QuestOffers, Friends,
-    TrainerList, Events, ItemText, Who, Inventory, Messages, Dialogue, Spells, Skills, Doors,
-    ZoneEntrances, ZoneExits,
+    TrainerList, Events, ItemText, RezOffer, CharacterList, Who, Frame, Inventory, Messages, Dialogue, Spells,
+    Skills, Doors, ZoneEntrances, ZoneExits, RaidRoster, Hotbar, Ground, PlayerInspect, DuelStatus,
 );
 
 impl From<String> for Reply {
@@ -673,6 +839,9 @@ impl Reply {
         }
         match op {
             Op::GroupRoster => read(body, Reply::GroupRoster),
+            Op::DuelStatus => read(body, Reply::DuelStatus),
+            Op::RaidRoster => read(body, Reply::RaidRoster),
+            Op::HotbarList => read(body, Reply::Hotbar),
             Op::GuildRoster => read(body, Reply::GuildRoster),
             Op::MerchantList => read(body, Reply::MerchantList),
             Op::QuestsLog => read(body, Reply::QuestLog),
@@ -682,13 +851,18 @@ impl Reply {
             Op::TrainerList => read(body, Reply::TrainerList),
             Op::EventsRead(_) => read(body, Reply::Events),
             Op::ObserveItemText => read(body, Reply::ItemText),
+            Op::ObserveRezOffer => read(body, Reply::RezOffer),
+            Op::ObserveCharacters => read(body, Reply::CharacterList),
+            Op::ObserveInspect => read(body, Reply::PlayerInspect),
             Op::ObserveWho => read(body, Reply::Who),
+            Op::ObserveFrame => read(body, Reply::Frame),
             Op::ObserveInventory => read(body, Reply::Inventory),
             Op::ObserveMessages(_) => read(body, Reply::Messages),
             Op::ObserveDialogue => read(body, Reply::Dialogue),
             Op::ObserveSpells => read(body, Reply::Spells),
             Op::ObserveSkills => read(body, Reply::Skills),
             Op::ObserveDoors => read(body, Reply::Doors),
+            Op::ObserveGround => read(body, Reply::Ground),
             Op::ObserveZoneEntrances => read(body, Reply::ZoneEntrances),
             Op::ObserveZoneExits => read(body, Reply::ZoneExits),
             Op::SocialEditFriends(_) => read(body, Reply::Text),
@@ -718,6 +892,17 @@ mod tests {
     }
 
     #[test]
+    fn rez_offer_replies_keep_their_wire_shape_1236() {
+        round_trip(Op::ObserveCharacters, json!({"current":"Me","characters":[{"name":"Me","class":1,"race":2,"level":3,"zone":4,"gender":0,"deity":396,"last_login":9}],"snapshot_age_ms":1}));
+        round_trip(Op::ObserveInspect, json!({"pending":9,"result":{"id":9,"items":[{"slot":2,"name":"Sword","icon":5}],"text":"hi"},"snapshot_age_ms":1}));
+        round_trip(Op::ObserveGround, json!({"objects":[{"id":7,"name":"IT63_ACTORDEF","kind":"item",
+            "object_type":1,"x":1.0,"y":2.0,"z":3.0,"heading":0.0,"distance":3.5}],"snapshot_age_ms":5}));
+        round_trip(Op::ObserveRezOffer, json!({"offer":null,"snapshot_age_ms":5}));
+        round_trip(Op::ObserveRezOffer, json!({"offer":{"rezzer":"Cleric","corpse":"c","spell_id":1524,
+            "zone_id":202,"instance_id":0,"x":1.5,"y":-2.0,"z":3.0},"snapshot_age_ms":5}));
+    }
+
+    #[test]
     fn a_tracked_op_that_was_not_admitted_decodes_as_text() {
         let reply = Reply::decode(&Op::QuestsDecline, json!("no pending task offers")).unwrap();
         assert_eq!(reply, Reply::Text("no pending task offers".into()));
@@ -725,6 +910,10 @@ mod tests {
 
     #[test]
     fn receipts_keep_their_wire_shape() {
+        round_trip(Op::DuelStatus, json!({"challenger":{"id":9,"name":"Ann"},"outgoing":null,"opponent":null,"snapshot_age_ms":2}));
+        round_trip(Op::RaidRoster, json!({"leader":"L","pending_invite":null,"you_are_leader":false,
+            "members":[{"name":"L","class":5,"level":60,"group":1,"group_leader":true,"is_leader":true}],"snapshot_age_ms":3}));
+        round_trip(Op::HotbarList, json!({"buttons":[{"index":0,"label":"Heal","action":{"kind":"cast","gem":2}}]}));
         round_trip(Op::GroupAccept, json!({"status":"accepted","request_id":3,"message":"queued"}));
         round_trip(
             Op::MerchantOpen(crate::op::MerchantOpen { merchant: "Vendor".into() }),

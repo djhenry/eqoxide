@@ -25,6 +25,16 @@ mod tasks;
 mod gm;
 mod chat;
 mod world;
+mod inspect;
+mod charlist;
+mod rez;
+mod spellbook;
+mod ground;
+mod duel;
+mod ability;
+mod raid;
+mod social_cmds;
+mod tradeskill;
 
 pub use combat::*;
 pub use spells::*;
@@ -37,6 +47,16 @@ pub use tasks::*;
 pub use gm::*;
 pub use chat::*;
 pub use world::*;
+pub use inspect::*;
+pub use charlist::*;
+pub use rez::*;
+pub use spellbook::*;
+pub use ground::*;
+pub use duel::*;
+pub use ability::*;
+pub use raid::*;
+pub use social_cmds::*;
+pub use tradeskill::*;
 
 // ── Transport-layer opcodes ────────────────────────────────────────────────
 
@@ -470,6 +490,8 @@ pub fn respawn_window_reply(payload: &[u8]) -> Option<[u8; 4]> {
 pub const OP_ZONE_CHANGE: u16 = 0x2d18;            // RoF2: OP_ZoneChange
 pub const OP_REQUEST_CLIENT_ZONE_CHANGE: u16 = 0x3fcf; // RoF2: OP_RequestClientZoneChange
 pub const OP_TRANSLOCATE: u16 = 0x6580;            // RoF2: OP_Translocate (translocate confirm/accept)
+pub const OP_REZZ_REQUEST: u16 = 0x3c21;           // RoF2: OP_RezzRequest (S→C resurrection offer, Resurrect_Struct)
+pub const OP_REZZ_ANSWER: u16 = 0x701c;            // RoF2: OP_RezzAnswer (C→S accept/decline, Resurrect_Struct)
 pub const OP_LOGOUT: u16 = 0x4ac6;                 // RoF2: OP_Logout
 // NOTE: no OP_LOGOUT_REPLY constant — OP_LogoutReply=0x0000 (unused) in patch_RoF2.conf, so RoF2
 // never sends a wire logout reply. Clean shutdown (perform_clean_shutdown) sends OP_Logout and
@@ -631,6 +653,8 @@ pub fn extract_spawn_position(
 /// Source: `~/git/EQEmu/common/patches/rof2.cpp` ENCODE(OP_ZoneSpawns) encoding order.
 #[derive(Debug, Clone)]
 pub struct SpawnInfo {
+    /// The spawn's walking speed.
+    pub walkspeed:       f32,
     pub spawn_id:        u32,
     pub name:            String,
     pub last_name:       String,
@@ -812,6 +836,7 @@ impl SpawnInfo {
     /// tracked as #969.
     pub fn for_test() -> Self {
         SpawnInfo {
+            walkspeed: 0.0,
             spawn_id:       913,
             name:           String::from("a_for_test_placeholder"),
             last_name:      String::new(),
@@ -969,7 +994,8 @@ pub fn parse_rof2_spawn(buf: &[u8]) -> Option<(SpawnInfo, usize)> {
     // 27. face (u8) — 0-indexed; rendered face = eq_part_index face+1
     let face = rd_u8!();
     // 28-29. walkspeed/runspeed (2×f32)
-    skip!(8);
+    let walkspeed = f32::from_bits(rd_u32!());
+    skip!(4);
     // 30. race (u32)
     let race = rd_u32!();
 
@@ -1110,6 +1136,7 @@ pub fn parse_rof2_spawn(buf: &[u8]) -> Option<(SpawnInfo, usize)> {
     skip!(29);
 
     Some((SpawnInfo {
+        walkspeed,
         spawn_id, name, last_name, level, npc, gender, race, class_, guild_id, guild_rank,
         body_type, cur_hp, helm, show_helm, face, hairstyle, haircolor, stand_state,
         flymode, pet_owner_id, player_state,

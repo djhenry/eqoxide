@@ -21,6 +21,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Install ALSA headers (rodio audio backend)
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+
       - name: Install stable Rust
         uses: dtolnay/rust-toolchain@stable
 
@@ -118,6 +121,9 @@ jobs:
           repository: djhenry/eqoxide_asset_server
           ref: ccf56db60230113606fdafbe8dabd3910c720b38
           path: producer
+      - name: Install ALSA headers (rodio audio backend)
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
@@ -176,6 +182,9 @@ jobs:
           repository: djhenry/eqoxide_asset_server
           ref: ${{ env.PRODUCER_REF }}
           path: producer
+      - name: Install ALSA headers (rodio audio backend)
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:

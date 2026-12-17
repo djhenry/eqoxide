@@ -1412,6 +1412,17 @@ impl ActionLoop {
         self.drain_combat(stream, gs);
         self.drain_pet(stream, gs);
         self.drain_read_book(stream, gs);
+        self.drain_rez(stream, gs);
+        self.drain_consent_duel(stream, gs);
+        self.drain_spellbook(stream, gs);
+        self.drain_inspect(stream, gs);
+        self.drain_pickup(stream, gs);
+        self.drain_drop(stream, gs);
+        self.drain_raid(stream, gs);
+        self.drain_ability(stream, gs);
+        self.drain_social_cmds(stream, gs);
+        self.drain_presence(stream, gs);
+        self.drain_combine(stream, gs);
         self.drain_guild(stream, gs);
         self.drain_cast(stream, gs);
         self.drain_mem_spell(stream, gs);
@@ -1954,6 +1965,240 @@ impl ActionLoop {
                 }));
             }
         }
+    }
+
+    /// `interact.rez {accept}` (#1236): answer the held resurrection offer with OP_RezzAnswer. The
+    /// offer is consumed either way. The `rez` event means the answer was sent, not that the server
+    /// honored it; an accepted rez is completed server-side.
+    fn drain_rez(&mut self, stream: &mut EqStream, gs: &mut GameState) {
+        let Some(accept) = self.command.take_rez() else { return };
+        let Some(offer) = gs.rez_offer.take() else {
+            self.command.refuse_drained(Action::InteractRez, "no_rez_offer");
+            return;
+        };
+        stream.send_app_packet(OP_REZZ_ANSWER, &build_rez_answer(&offer, accept));
+        let verb = if accept { "accepted" } else { "declined" };
+        gs.push_event("rez", verb, &offer.rezzer, true, &format!("You {verb} {}'s resurrection", offer.rezzer));
+        tracing::info!("EQ: rez {verb} from '{}' spell={}", offer.rezzer, offer.spell_id);
+    }
+
+    /// `combat.delete_spell` / `combat.swap_spell` (#1237). Slots are re-checked against the book
+    /// size; the server silently drops anything out of range. The outcome is the server's reply,
+    /// reported as a `spellbook` event by the packet handler, so "sent" is not logged as success.
+    fn drain_spellbook(&mut self, stream: &mut EqStream, _gs: &mut GameState) {
+        use eqoxide_ipc::SpellbookCmd;
+        let Some(cmd) = self.command.take_spellbook() else { return };
+        match cmd {
+            SpellbookCmd::Delete(slot) if u32::from(slot) < SPELLBOOK_SLOTS => {
+                stream.send_app_packet(OP_DELETE_SPELL, &build_delete_spell(slot));
+                tracing::info!("EQ: delete spell book slot {slot}");
+            }
+            SpellbookCmd::Swap(from, to) if from != to && from < SPELLBOOK_SLOTS && to < SPELLBOOK_SLOTS => {
+                stream.send_app_packet(OP_SWAP_SPELL, &build_swap_spell(from, to));
+                tracing::info!("EQ: swap spell book slots {from} <-> {to}");
+            }
+            _ => self.command.refuse_drained(Action::CombatSpellbook, "bad_slot"),
+        }
+    }
+
+    /// `interact.inspect {id}` (#1235): ask the server for another player's equipment. Only known
+    /// players are asked (the server ignores anything else without a reply, which would leave the
+    /// request pending forever). The answer arrives later as OP_InspectAnswer.
+    fn drain_inspect(&mut self, stream: &mut EqStream, gs: &mut GameState) {
+        let Some(id) = self.command.take_inspect() else { return };
+        if id == gs.player_id || !gs.world.entities.get(&id).is_some_and(|e| !e.is_npc) {
+            self.command.refuse_drained(Action::InteractInspect, "not_a_player");
+            return;
+        }
+        stream.send_app_packet(OP_INSPECT_REQUEST, &build_inspect_request(id, gs.player_id));
+        gs.inspect_pending = Some(id);
+        gs.inspect_result = None;
+        tracing::info!("EQ: inspect spawn_id={id}");
+    }
+
+    /// `interact.pickup {id}` (#1229): click the ground item. The server answers by putting it on the
+    /// cursor and broadcasting the click back, which `apply_click_object` turns into the removal.
+    fn drain_pickup(&mut self, stream: &mut EqStream, gs: &mut GameState) {
+        let Some(id) = self.command.take_pickup() else { return };
+        let Some(obj) = gs.ground_objects.get(&id) else {
+            self.command.refuse_drained(Action::InteractPickup, "no_such_object");
+            return;
+        };
+        if obj.object_type != eqoxide_core::game_state::OBJECT_TYPE_GROUND_ITEM {
+            self.command.refuse_drained(Action::InteractPickup, "not_an_item");
+            return;
+        }
+        stream.send_app_packet(OP_CLICK_OBJECT, &build_click_object(id, gs.player_id));
+        tracing::info!("EQ: pickup click on ground object {id} '{}'", obj.name);
+    }
+
+    /// `interact.drop` (#1229): drop the cursor item. The server ignores the payload and runs
+    /// `DropItem` on whatever is on the cursor, so nothing is sent when the cursor is empty.
+    fn drain_drop(&mut self, stream: &mut EqStream, gs: &mut GameState) {
+        let Some(_) = self.command.take_drop() else { return };
+        if !gs.inventory.iter().any(|i| i.slot == 33) {
+            self.command.refuse_drained(Action::InteractDrop, "cursor_empty");
+            return;
+        }
+        stream.send_app_packet(OP_GROUND_SPAWN, &[0u8; 4]);
+        tracing::info!("EQ: dropped the cursor item");
+    }
+
+    /// `combat.ability` (#1227): send the ability's opcode. Re-checks the skill (it can change, or
+    /// the op's snapshot can be stale) and refuses locally rather than sending a request the server
+    /// would silently ignore. The `ability_sent` event means "sent", not "worked": the outcome is the
+    /// server's (success/failure text in the message log, `ability_cooldown`, `bind_wound_*`).
+    fn drain_ability(&mut self, stream: &mut EqStream, gs: &mut GameState) {
+        let Some((ability, target)) = self.command.take_ability() else { return };
+        let skill = gs.player_skills.get(ability.skill_id() as usize).copied().unwrap_or(0);
+        if skill == 0 {
+            self.command.refuse_drained(Action::CombatAbility, "no_skill");
+            return;
+        }
+        // Bind Wound with no target bandages the player.
+        let target = if target == 0 && ability == eqoxide_core::skills::Ability::BindWound { gs.player_id } else { target };
+        if ability.needs_target() && target == 0 {
+            self.command.refuse_drained(Action::CombatAbility, "no_target");
+            return;
+        }
+        let (opcode, payload) = build_ability(ability, gs.player_id, target);
+        stream.send_app_packet(opcode, &payload);
+        gs.push_event("combat", "ability_sent", ability.name(), true, &format!("You use {}", ability.name()));
+        tracing::info!("EQ: ability {} target={target}", ability.name());
+    }
+
+    /// `consent.*` / `duel.*` (#1234). Each command is re-checked against live state and refused
+    /// locally rather than sending something the server would drop or choke on: the server does not
+    /// null-check a duel target, so a challenge only goes out for a spawn we know is another player.
+    fn drain_consent_duel(&mut self, stream: &mut EqStream, gs: &mut GameState) {
+        use eqoxide_ipc::ConsentDuelCmd as C;
+        let Some(cmd) = self.command.take_consent_duel() else { return };
+        let me = gs.player_id;
+        let refuse = |this: &mut Self, why: &str| this.command.refuse_drained(Action::ConsentDuel, why);
+        match &cmd {
+            C::Consent(n) | C::ConsentDeny(n) => {
+                if n.eq_ignore_ascii_case(&gs.player_name) { return refuse(self, "self"); }
+                let op = if matches!(cmd, C::Consent(_)) { OP_CONSENT } else { OP_CONSENT_DENY };
+                stream.send_app_packet(op, &build_consent(n));
+            }
+            C::DuelRequest(id) => {
+                let is_player = gs.world.entities.get(id).is_some_and(|e| !e.is_npc);
+                if *id == 0 || *id == me || !is_player { return refuse(self, "not_a_player"); }
+                if gs.duel_opponent.is_some() { return refuse(self, "already_dueling"); }
+                stream.send_app_packet(OP_REQUEST_DUEL, &build_duel_pair(*id, me));
+                gs.duel_outgoing = Some(*id);
+            }
+            C::DuelAccept | C::DuelDecline => {
+                let Some(challenger) = gs.duel_challenger.take() else { return refuse(self, "no_duel_request") };
+                if matches!(cmd, C::DuelAccept) {
+                    stream.send_app_packet(OP_DUEL_ACCEPT, &build_duel_pair(challenger, me));
+                } else {
+                    stream.send_app_packet(OP_DUEL_DECLINE, &build_duel_decline(me, challenger));
+                }
+            }
+        }
+        tracing::info!("EQ: consent/duel command {cmd:?}");
+    }
+
+    /// `raid.*` (#1230): one command per tick, all on OP_RaidInvite. Names follow the server's
+    /// handler: an accept names the inviter in `player_name` and ourselves in `leader_name`; a
+    /// leave names ourselves in both; a leader change names the new leader in `leader_name`.
+    fn drain_raid(&mut self, stream: &mut EqStream, gs: &mut GameState) {
+        use eqoxide_ipc::RaidCmd;
+        let Some(cmd) = self.command.take_raid() else { return };
+        let me = gs.player_name.clone();
+        let in_raid = !gs.raid_leader.is_empty();
+        let pkt = match &cmd {
+            RaidCmd::Invite(t) => {
+                let code = if in_raid { action::CMD_INVITE_EXISTING } else { action::CMD_INVITE };
+                build_raid_command(code, t, &me)
+            }
+            RaidCmd::Accept => {
+                let Some(inviter) = gs.raid_invite.take() else {
+                    self.command.refuse_drained(Action::RaidCommand, "no_raid_invite");
+                    return;
+                };
+                build_raid_command(action::CMD_ACCEPT, &inviter, &me)
+            }
+            RaidCmd::Leave => {
+                if !in_raid {
+                    self.command.refuse_drained(Action::RaidCommand, "not_in_raid");
+                    return;
+                }
+                build_raid_command(action::DISBAND, &me, &me)
+            }
+            RaidCmd::MakeLeader(t) => build_raid_command(action::MAKE_LEADER, &me, t),
+        };
+        stream.send_app_packet(OP_RAID_INVITE, &pkt);
+        tracing::info!("EQ: raid command {cmd:?}");
+    }
+
+    /// `/assist`, `/random`, `/emote` (#1233). Assist is two-phase: the request goes out here, and the
+    /// server's OP_Assist reply (parked on `gs.assist_reply`) is adopted below — only then is our
+    /// target set, and a 0 reply is reported as a failure rather than silently ignored.
+    fn drain_social_cmds(&mut self, stream: &mut EqStream, gs: &mut GameState) {
+        if let Some(id) = self.command.take_assist() {
+            stream.send_app_packet(OP_ASSIST, &build_assist(id));
+            tracing::info!("EQ: assist spawn_id={id}");
+        }
+        if let Some((low, high)) = self.command.take_random() {
+            stream.send_app_packet(OP_RANDOM_REQ, &build_random_req(low, high));
+            tracing::info!("EQ: random {low}-{high}");
+        }
+        if let Some(text) = self.command.take_emote() {
+            stream.send_app_packet(OP_EMOTE, &build_emote(&text));
+            tracing::info!("EQ: emote {text:?}");
+        }
+        if let Some(id) = gs.assist_reply.take() {
+            if id == 0 {
+                let text = "Assist failed: that mob has no target, or is out of range.";
+                gs.log_msg("combat", text);
+                gs.push_event("combat", "assist_failed", "", true, text);
+            } else if id != gs.player_id && !gs.world.entities.contains_key(&id) {
+                let text = format!("Assist named spawn {id}, which is not in this zone; target unchanged.");
+                gs.log_msg("combat", &text);
+                gs.push_event("combat", "assist_failed", "", true, &text);
+            } else {
+                gs.set_target(id);
+                stream.send_app_packet(OP_TARGET_MOUSE, &build_target_packet(id));
+                stream.send_app_packet(OP_CONSIDER, &build_consider_packet(gs.player_id, id));
+                let name = gs.target_name.clone().unwrap_or_default();
+                gs.push_event("combat", "assist_target", &name, true, &format!("Assisting: now targeting {name} (spawn {id})"));
+            }
+        }
+    }
+
+    /// `/afk`, `/anon`, `/roleplay` (#1232): OP_SpawnAppearance types 24 (AFK 0/1) and 21 (anonymous
+    /// 0/1/2). The server does not echo either to the sender, so the flags are recorded at send time.
+    /// Roleplay is refused while anon is on (re-checked here: it can change after op validation).
+    fn drain_presence(&mut self, stream: &mut EqStream, gs: &mut GameState) {
+        let Some((afk, anon)) = self.command.take_presence() else { return };
+        if anon == Some(2) && gs.anon_mode == 1 {
+            self.command.refuse_drained(Action::SocialPresence, "anon_on");
+            return;
+        }
+        let me = gs.player_id as u16;
+        if let Some(afk) = afk {
+            stream.send_app_packet(OP_SPAWN_APPEARANCE, &build_spawn_appearance_packet(me, 24, u32::from(afk)));
+            gs.afk = afk;
+        }
+        if let Some(mode) = anon {
+            stream.send_app_packet(OP_SPAWN_APPEARANCE, &build_spawn_appearance_packet(me, 21, u32::from(mode)));
+            gs.anon_mode = mode;
+        }
+        tracing::info!("EQ: presence afk={afk:?} anon={anon:?}");
+    }
+
+    /// `tradeskill.combine` (#1228): OP_TradeSkillCombine for a carried container. Re-checks that the
+    /// container still holds an item (it can be moved between op validation and the drain).
+    fn drain_combine(&mut self, stream: &mut EqStream, gs: &mut GameState) {
+        let Some(slot) = self.command.take_combine() else { return };
+        if !gs.inventory.iter().any(|i| i.slot == slot as i32) {
+            self.command.refuse_drained(Action::TradeskillCombine, "no_container");
+            return;
+        }
+        stream.send_app_packet(OP_TRADESKILL_COMBINE, &build_combine(slot));
+        tracing::info!("EQ: tradeskill combine container slot={slot}");
     }
 
     fn drain_read_book(&mut self, stream: &mut EqStream, gs: &mut GameState) {
@@ -4616,6 +4861,308 @@ mod tests {
         test_action_loop(g)
     }
 
+    /// `interact.rez` sends exactly the held 236-byte struct back with only `action` changed, and
+    /// consumes the offer; with no offer the drain refuses and sends nothing (#1236).
+    /// The combine packet names the carried container; a vanished container sends nothing (#1228).
+    #[tokio::test]
+    async fn drain_combine_sends_for_a_present_container_only_1228() {
+        let mut nav = new_loop();
+        let mut gs = GameState::new();
+        let (mut stream, _rx) = crate::transport::test_stream(0, 0).await;
+        nav.command.request_combine(24);
+        nav.drain_combine(&mut stream, &mut gs);
+        assert!(stream.sent_app_packets().is_empty(), "no item in slot 24");
+        gs.inventory.push(eqoxide_core::game_state::InvItem { slot: 24, item_id: 17005, ..Default::default() });
+        nav.command.request_combine(24);
+        nav.drain_combine(&mut stream, &mut gs);
+        let sent = stream.sent_app_packets();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].0, OP_TRADESKILL_COMBINE);
+        assert_eq!(sent[0].1.len(), 24);
+        assert_eq!(&sent[0].1[4..6], &24i16.to_le_bytes());
+    }
+
+    #[tokio::test]
+    async fn drain_rez_answers_the_held_offer_and_refuses_without_one_1236() {
+        for accept in [true, false] {
+            let mut nav = new_loop();
+            let mut gs = GameState::new();
+            let mut p = vec![0u8; 236];
+            p[92..98].copy_from_slice(b"Cleric");
+            p[4] = 7;
+            gs.rez_offer = parse_rez_offer(&p);
+            assert!(gs.rez_offer.is_some());
+            let (mut stream, _rx) = crate::transport::test_stream(0, 0).await;
+            nav.command.request_rez(accept);
+            nav.drain_rez(&mut stream, &mut gs);
+            let sent = stream.sent_app_packets();
+            assert_eq!(sent.len(), 1, "accept={accept}");
+            assert_eq!(sent[0].0, OP_REZZ_ANSWER);
+            assert_eq!(sent[0].1.len(), 236);
+            assert_eq!(sent[0].1[224], u8::from(accept));
+            assert_eq!(&sent[0].1[..224], &p[..224]);
+            assert!(gs.rez_offer.is_none(), "the offer is consumed");
+            assert_eq!(gs.chat_events.back().unwrap().kind, if accept { "accepted" } else { "declined" });
+        }
+
+        let mut nav = new_loop();
+        let mut gs = GameState::new();
+        let (mut stream, _rx) = crate::transport::test_stream(0, 0).await;
+        nav.command.request_rez(true);
+        nav.drain_rez(&mut stream, &mut gs);
+        assert!(stream.sent_app_packets().is_empty(), "no offer, nothing on the wire");
+    }
+
+    /// `interact.pickup` clicks a known ground item with our player id; unknown ids and non-items
+    /// send nothing. `interact.drop` sends only when the cursor holds something (#1229).
+    #[tokio::test]
+    async fn drain_pickup_and_drop_send_only_valid_requests_1229() {
+        let mut nav = new_loop();
+        let mut gs = GameState::new();
+        gs.player_id = 77;
+        gs.ground_objects.insert(5, eqoxide_core::game_state::GroundObject { drop_id: 5, object_type: 1, ..Default::default() });
+        gs.ground_objects.insert(6, eqoxide_core::game_state::GroundObject { drop_id: 6, object_type: 20, ..Default::default() });
+        let (mut stream, _rx) = crate::transport::test_stream(0, 0).await;
+        for id in [99, 6] {
+            nav.command.request_pickup(id);
+            nav.drain_pickup(&mut stream, &mut gs);
+        }
+        assert!(stream.sent_app_packets().is_empty(), "unknown and non-item objects send nothing");
+        nav.command.request_pickup(5);
+        nav.drain_pickup(&mut stream, &mut gs);
+        let sent = stream.sent_app_packets();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].0, OP_CLICK_OBJECT);
+        assert_eq!(sent[0].1, build_click_object(5, 77).to_vec());
+
+        nav.command.request_drop();
+        nav.drain_drop(&mut stream, &mut gs);
+        assert_eq!(stream.sent_app_packets().len(), 1, "empty cursor: nothing new sent");
+        gs.inventory.push(eqoxide_core::game_state::InvItem { slot: 33, item_id: 1, ..Default::default() });
+        nav.command.request_drop();
+        nav.drain_drop(&mut stream, &mut gs);
+        let sent = stream.sent_app_packets();
+        assert_eq!(sent.last().unwrap().0, OP_GROUND_SPAWN);
+    }
+
+    /// `combat.ability` sends the ability's opcode and payload, defaults Bind Wound to the player,
+    /// and sends nothing (refusing locally) without the skill or a required target (#1227).
+    #[tokio::test]
+    async fn drain_ability_sends_the_opcode_and_refuses_what_it_cannot_do_1227() {
+        use eqoxide_core::skills::Ability;
+        let mut nav = new_loop();
+        let mut gs = GameState::new();
+        gs.player_id = 9;
+        gs.player_skills = vec![0; 100];
+        for a in Ability::ALL { gs.player_skills[a.skill_id() as usize] = 10; }
+        let (mut stream, _rx) = crate::transport::test_stream(0, 0).await;
+
+        nav.command.request_ability(Ability::Sneak, 0);
+        nav.drain_ability(&mut stream, &mut gs);
+        nav.command.request_ability(Ability::BindWound, 0);
+        nav.drain_ability(&mut stream, &mut gs);
+        nav.command.request_ability(Ability::Taunt, 0);
+        nav.drain_ability(&mut stream, &mut gs);
+        let sent = stream.sent_app_packets();
+        assert_eq!(sent.len(), 2, "taunt with no target must not be sent");
+        assert_eq!(sent[0], (OP_SNEAK, vec![]));
+        assert_eq!(sent[1], (OP_BIND_WOUND, vec![9, 0, 0, 0, 0, 0, 0, 0]), "bind wound defaults to self");
+        assert_eq!(gs.chat_events.back().unwrap().kind, "ability_sent");
+
+        gs.player_skills[Ability::Hide.skill_id() as usize] = 0;
+        nav.command.request_ability(Ability::Hide, 0);
+        nav.drain_ability(&mut stream, &mut gs);
+        assert_eq!(stream.sent_app_packets().len(), 2, "no skill, nothing on the wire");
+    }
+
+    /// Consent and duel commands put the expected packets on the wire and refuse the rest (#1234).
+    #[tokio::test]
+    async fn drain_consent_duel_sends_valid_commands_only_1234() {
+        use eqoxide_ipc::ConsentDuelCmd as C;
+        let mut nav = new_loop();
+        let mut gs = GameState::new();
+        gs.player_id = 5;
+        gs.player_name = "Me".into();
+        gs.world.entities.insert(9, eqoxide_core::game_state::make_entity(9, "Ann", 0.0, 0.0, 0.0, false));
+        gs.world.entities.insert(10, eqoxide_core::game_state::make_entity(10, "Orc", 0.0, 0.0, 0.0, true));
+        let (mut stream, _rx) = crate::transport::test_stream(0, 0).await;
+
+        for cmd in [C::Consent("me".into()), C::DuelRequest(10), C::DuelRequest(5), C::DuelAccept, C::DuelDecline] {
+            nav.command.request_consent_duel(cmd);
+            nav.drain_consent_duel(&mut stream, &mut gs);
+        }
+        assert!(stream.sent_app_packets().is_empty(), "every one of those is refused locally");
+
+        nav.command.request_consent_duel(C::Consent("Ann".into()));
+        nav.drain_consent_duel(&mut stream, &mut gs);
+        nav.command.request_consent_duel(C::ConsentDeny("Ann".into()));
+        nav.drain_consent_duel(&mut stream, &mut gs);
+        nav.command.request_consent_duel(C::DuelRequest(9));
+        nav.drain_consent_duel(&mut stream, &mut gs);
+        assert_eq!(gs.duel_outgoing, Some(9));
+        gs.duel_challenger = Some(9);
+        nav.command.request_consent_duel(C::DuelAccept);
+        nav.drain_consent_duel(&mut stream, &mut gs);
+        gs.duel_challenger = Some(9);
+        nav.command.request_consent_duel(C::DuelDecline);
+        nav.drain_consent_duel(&mut stream, &mut gs);
+        let sent = stream.sent_app_packets();
+        assert_eq!(sent[0], (OP_CONSENT, b"Ann\0".to_vec()));
+        assert_eq!(sent[1], (OP_CONSENT_DENY, b"Ann\0".to_vec()));
+        assert_eq!(sent[2], (OP_REQUEST_DUEL, build_duel_pair(9, 5)));
+        assert_eq!(sent[3], (OP_DUEL_ACCEPT, build_duel_pair(9, 5)));
+        assert_eq!(sent[4], (OP_DUEL_DECLINE, build_duel_decline(5, 9)));
+        assert_eq!(sent.len(), 5);
+    }
+
+    /// `raid.*` drains build the RaidGeneral the server's handler reads (#1230).
+    #[tokio::test]
+    async fn drain_raid_sends_the_commands_the_server_expects_1230() {
+        use eqoxide_ipc::RaidCmd;
+        let mut nav = new_loop();
+        let mut gs = GameState::new();
+        gs.player_name = "Me".into();
+        let (mut stream, _rx) = crate::transport::test_stream(0, 0).await;
+
+        nav.command.request_raid(RaidCmd::Accept);
+        nav.drain_raid(&mut stream, &mut gs);
+        assert!(stream.sent_app_packets().is_empty(), "accept with no invite sends nothing");
+        nav.command.request_raid(RaidCmd::Leave);
+        nav.drain_raid(&mut stream, &mut gs);
+        assert!(stream.sent_app_packets().is_empty(), "leave outside a raid sends nothing");
+
+        nav.command.request_raid(RaidCmd::Invite("Ally".into()));
+        nav.drain_raid(&mut stream, &mut gs);
+        gs.raid_invite = Some("Boss".into());
+        nav.command.request_raid(RaidCmd::Accept);
+        nav.drain_raid(&mut stream, &mut gs);
+        assert!(gs.raid_invite.is_none());
+        gs.raid_leader = "Boss".into();
+        nav.command.request_raid(RaidCmd::Leave);
+        nav.drain_raid(&mut stream, &mut gs);
+        let sent = stream.sent_app_packets();
+        assert_eq!(sent.len(), 3);
+        assert!(sent.iter().all(|(op, _)| *op == OP_RAID_INVITE));
+        assert_eq!(sent[0].1, build_raid_command(action::CMD_INVITE, "Ally", "Me"));
+        assert_eq!(sent[1].1, build_raid_command(action::CMD_ACCEPT, "Boss", "Me"));
+        assert_eq!(sent[2].1, build_raid_command(action::DISBAND, "Me", "Me"));
+    }
+
+    /// The three #1233 commands each put exactly one packet on the wire, and an assist only changes
+    /// the target when the server's reply says so (a 0 reply, or a spawn we do not have, leaves it).
+    #[tokio::test]
+    async fn drain_social_cmds_sends_packets_and_adopts_the_assist_reply_only_when_valid_1233() {
+        let mut nav = new_loop();
+        let mut gs = GameState::new();
+        let (mut stream, _rx) = crate::transport::test_stream(0, 0).await;
+        nav.command.request_assist(9);
+        nav.command.request_random(1, 6);
+        nav.command.request_emote("waves".into());
+        nav.drain_social_cmds(&mut stream, &mut gs);
+        let sent = stream.sent_app_packets();
+        assert_eq!(sent.len(), 3);
+        assert_eq!((sent[0].0, sent[0].1.clone()), (OP_ASSIST, vec![9, 0, 0, 0]));
+        assert_eq!((sent[1].0, sent[1].1.clone()), (OP_RANDOM_REQ, vec![1, 0, 0, 0, 6, 0, 0, 0]));
+        assert_eq!((sent[2].0, sent[2].1.clone()), (OP_EMOTE, b"\0\0\0\0 waves\0".to_vec()));
+        assert_eq!(gs.target_id, None, "asking does not set the target");
+
+        gs.assist_reply = Some(0);
+        nav.drain_social_cmds(&mut stream, &mut gs);
+        assert_eq!(gs.target_id, None);
+        assert_eq!(gs.chat_events.back().unwrap().kind, "assist_failed");
+
+        gs.assist_reply = Some(55);
+        nav.drain_social_cmds(&mut stream, &mut gs);
+        assert_eq!(gs.target_id, None, "a spawn we do not have is not adopted");
+        assert_eq!(gs.chat_events.back().unwrap().kind, "assist_failed");
+
+        gs.upsert_entity(eqoxide_core::game_state::Entity {
+            walkspeed: 0.0,
+            spawn_id: 55, name: "a_gnoll".into(), level: 4, is_npc: true,
+            x: 0.0, y: 0.0, z: 0.0, hp_pct: 100.0, cur_hp: 60, max_hp: 60, race: "GNO".into(), race_id: 0,
+            heading: 0.0, dead: false, equipment: [0; 9], equipment_tint: [[0; 3]; 9],
+            gender: 0, helm: 0, showhelm: 0, face: 0, hairstyle: 0, haircolor: 0,
+            pose: eqoxide_core::game_state::Pose::Standing, gait: None, is_boat: false,
+            flymode: 0, npc_tint_index: 0, motion: eqoxide_core::entity_motion::EntityMotion::default(), untargetable: false,
+        });
+        gs.assist_reply = Some(55);
+        nav.drain_social_cmds(&mut stream, &mut gs);
+        assert_eq!(gs.target_id, Some(55));
+        assert_eq!(gs.chat_events.back().unwrap().kind, "assist_target");
+        let ops: Vec<u16> = stream.sent_app_packets().iter().map(|p| p.0).collect();
+        assert!(ops.contains(&OP_TARGET_MOUSE));
+    }
+
+    #[tokio::test]
+    async fn drain_spellbook_sends_in_range_edits_only_1237() {
+        use eqoxide_ipc::SpellbookCmd as S;
+        let mut nav = new_loop();
+        let mut gs = GameState::new();
+        let (mut stream, _rx) = crate::transport::test_stream(0, 0).await;
+        for cmd in [S::Delete(720), S::Swap(1, 1), S::Swap(1, 720)] {
+            nav.command.request_spellbook(cmd);
+            nav.drain_spellbook(&mut stream, &mut gs);
+        }
+        assert!(stream.sent_app_packets().is_empty());
+        nav.command.request_spellbook(S::Delete(4));
+        nav.drain_spellbook(&mut stream, &mut gs);
+        nav.command.request_spellbook(S::Swap(2, 9));
+        nav.drain_spellbook(&mut stream, &mut gs);
+        assert_eq!(stream.sent_app_packets(), vec![
+            (OP_DELETE_SPELL, build_delete_spell(4)),
+            (OP_SWAP_SPELL, build_swap_spell(2, 9)),
+        ]);
+    }
+
+    #[tokio::test]
+    async fn drain_inspect_asks_known_players_only_1235() {
+        let mut nav = new_loop();
+        let mut gs = GameState::new();
+        gs.player_id = 5;
+        gs.world.entities.insert(9, eqoxide_core::game_state::make_entity(9, "Ann", 0.0, 0.0, 0.0, false));
+        gs.world.entities.insert(10, eqoxide_core::game_state::make_entity(10, "Orc", 0.0, 0.0, 0.0, true));
+        let (mut stream, _rx) = crate::transport::test_stream(0, 0).await;
+        for id in [5, 10, 77] {
+            nav.command.request_inspect(id);
+            nav.drain_inspect(&mut stream, &mut gs);
+        }
+        assert!(stream.sent_app_packets().is_empty() && gs.inspect_pending.is_none());
+        nav.command.request_inspect(9);
+        nav.drain_inspect(&mut stream, &mut gs);
+        assert_eq!(stream.sent_app_packets(), vec![(OP_INSPECT_REQUEST, build_inspect_request(9, 5))]);
+        assert_eq!(gs.inspect_pending, Some(9));
+    }
+
+    /// `/afk` and anonymity each send one OP_SpawnAppearance with the right type/parameter, and
+    /// roleplay is refused (nothing sent) while anon is on (#1232).
+    #[tokio::test]
+    async fn drain_presence_sends_appearance_and_refuses_roleplay_over_anon_1232() {
+        let mut nav = new_loop();
+        let mut gs = GameState::new();
+        gs.player_id = 7;
+        let (mut stream, _rx) = crate::transport::test_stream(0, 0).await;
+        nav.command.request_presence(Some(true), Some(1));
+        nav.drain_presence(&mut stream, &mut gs);
+        let sent = stream.sent_app_packets();
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[0], (OP_SPAWN_APPEARANCE, vec![7, 0, 24, 0, 1, 0, 0, 0]));
+        assert_eq!(sent[1], (OP_SPAWN_APPEARANCE, vec![7, 0, 21, 0, 1, 0, 0, 0]));
+        assert!(gs.afk && gs.anon_mode == 1);
+
+        nav.command.request_presence(None, Some(2));
+        nav.drain_presence(&mut stream, &mut gs);
+        assert_eq!(stream.sent_app_packets().len(), 2, "roleplay over anon sends nothing");
+        assert_eq!(gs.anon_mode, 1);
+
+        nav.command.request_presence(Some(false), Some(0));
+        nav.drain_presence(&mut stream, &mut gs);
+        nav.command.request_presence(None, Some(2));
+        nav.drain_presence(&mut stream, &mut gs);
+        let sent = stream.sent_app_packets();
+        assert_eq!(sent[sent.len() - 1], (OP_SPAWN_APPEARANCE, vec![7, 0, 21, 0, 2, 0, 0, 0]));
+        assert!(!gs.afk && gs.anon_mode == 2);
+    }
+
     /// A command can become invalid after op validation. Its own request must receive
     /// the local refusal, and no wire action may be emitted for that refused command.
     #[tokio::test]
@@ -6097,8 +6644,9 @@ mod tests {
         for (id, name, x) in [(238u32, "a_decaying_skeleton005", 10.0f32),
                               (275u32, "a_decaying_skeleton014", 30.0f32)] {
             gs.upsert_entity(eqoxide_core::game_state::Entity {
+                walkspeed: 0.0,
                 spawn_id: id, name: name.into(), level: 4, is_npc: true,
-                x, y: 0.0, z: 0.0, hp_pct: 100.0, cur_hp: 60, max_hp: 60, race: "SKE".into(),
+                x, y: 0.0, z: 0.0, hp_pct: 100.0, cur_hp: 60, max_hp: 60, race: "SKE".into(), race_id: 0,
                 heading: 0.0, dead: false, equipment: [0; 9], equipment_tint: [[0; 3]; 9],
                 gender: 0, helm: 0, showhelm: 0, face: 0, hairstyle: 0, haircolor: 0,
                 pose: eqoxide_core::game_state::Pose::Standing, gait: None, is_boat: false,
@@ -6188,8 +6736,9 @@ mod tests {
             GroupMember { name: "Sariel".into(), level: 8, ..Default::default() },
         ];
         gs.upsert_entity(Entity {
+            walkspeed: 0.0,
             spawn_id: 99, name: "Sariel".into(), level: 8, is_npc: false,
-            x: 0.0, y: 0.0, z: 0.0, hp_pct: 42.0, cur_hp: 42, max_hp: 100, race: "HUM".into(),
+            x: 0.0, y: 0.0, z: 0.0, hp_pct: 42.0, cur_hp: 42, max_hp: 100, race: "HUM".into(), race_id: 0,
             heading: 0.0, dead: false, equipment: [0; 9], equipment_tint: [[0; 3]; 9],
             gender: 0, helm: 0, showhelm: 0, face: 0, hairstyle: 0, haircolor: 0, pose: eqoxide_core::game_state::Pose::Standing, gait: None, is_boat: false, flymode: 0, npc_tint_index: 0, motion: eqoxide_core::entity_motion::EntityMotion::default(), untargetable: false,
         });

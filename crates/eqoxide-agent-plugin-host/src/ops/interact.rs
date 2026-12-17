@@ -1,7 +1,7 @@
 //! `interact.*` — NPC/world interaction: hail, say, loot, give (turn-in), doors, sit/stand.
 
 use crate::ops::wire::{accepted, conflict, invalid, not_found, ok, ok_text, OpError, OpResult};
-use eqoxide_agent_protocol::op::{InteractHail, InteractSay, InteractLoot, InteractGive, InteractClickDoor, InteractDialogue, InteractRead};
+use eqoxide_agent_protocol::op::{InteractHail, InteractSay, InteractLoot, InteractGive, InteractClickDoor, InteractDialogue, InteractRead, InteractRez, InteractPickup, InteractInspect, CombatAssist, SocialRandom, ChatEmote, SocialPresence, TradeskillCombine};
 use tokio::sync::oneshot;
 use std::time::Duration;
 use eqoxide_command::{CommandResult, GiveOk};
@@ -42,6 +42,7 @@ const BUSY_DOOR: &str = "a door click is already queued and undrained — retry 
 // strictly more authoritative than the one it replaces.
 const BUSY_RUN_MODE: &str = "a run/walk toggle is already queued and undrained — retry in a moment (it was NOT queued)";
 const BUSY_DIALOGUE: &str = "a dialogue click is already queued and undrained — retry in a moment (it was NOT queued)";
+const BUSY_REZ: &str = "a resurrection answer is already queued and undrained — retry in a moment (it was NOT queued)";
 const BUSY_READ: &str = "a book read is already queued and undrained — retry in a moment (it was NOT queued)";
 
 
@@ -64,6 +65,222 @@ pub(super) async fn post_read(s: OpState, b: InteractRead) -> OpResult {
         }
         Some(false) => conflict(format!("item in slot {} is not readable", b.slot)),
         None => not_found(format!("no item in slot {}", b.slot)),
+    }
+}
+
+/// `interact.inspect` {"id":N} — ask to see another player's equipment; read it with
+/// `observe.inspect`. Only players can be inspected, and the server never answers for anything
+/// else, so NPCs and unknown spawns are refused here. (#1235)
+pub(super) async fn post_inspect(s: OpState, b: InteractInspect) -> OpResult {
+    require_live_session(&s)?;
+    let gs = s.game_state.load();
+    if b.id == gs.player_id {
+        return Err(OpError::invalid("you cannot inspect yourself"));
+    }
+    match gs.world.entities.get(&b.id) {
+        None => return Err(OpError::not_found(format!("no spawn with id {}", b.id))),
+        Some(e) if e.is_npc => return Err(OpError::invalid(format!("{} is not a player", e.name))),
+        Some(_) => {}
+    }
+    drop(gs);
+    if let Some(busy) = s.command.request_inspect(b.id).refused("an inspection is already queued and undrained — retry in a moment (it was NOT queued)") { return Err(busy); }
+    ok_text(format!("inspecting spawn {} — poll observe.inspect", b.id))
+}
+
+/// `interact.rez` — answer the pending resurrection offer from `observe.rez_offer`. Body:
+/// `{"accept": true|false}`. Refused with a conflict when no offer is pending, so an agent never
+/// believes it declined something that was not there. (#1236)
+pub(super) async fn post_rez(s: OpState, b: InteractRez) -> OpResult {
+    require_live_session(&s)?;
+    if s.player().rez_offer.is_none() {
+        return conflict("no resurrection offer is pending".to_string());
+    }
+    if let Some(busy) = s.command.request_rez(b.accept).refused(BUSY_REZ) { return Err(busy); }
+    tracing::info!("rez: queued answer accept={}", b.accept);
+    ok_text(if b.accept { "accepting resurrection" } else { "declining resurrection" }.to_string())
+}
+
+const BUSY_PICKUP: &str = "a pickup is already queued and undrained — retry in a moment (it was NOT queued)";
+const BUSY_DROP: &str = "a drop is already queued and undrained — retry in a moment (it was NOT queued)";
+
+/// How close you must be to take a ground item. The server checks nothing here (EQEmu's
+/// `Handle_OP_ClickObject` takes any click), so this is a client-side guard against reaching across
+/// the zone; the real client's click range is of the same order.
+pub(super) const PICKUP_RANGE: f32 = 25.0;
+/// The cursor slot in `observe.inventory`.
+const CURSOR_SLOT: i32 = 33;
+
+/// What an object is, from EQEmu's `ObjectTypes`: 1 is a ground item, 10 and up are tradeskill
+/// containers (forge, oven, loom, kiln, research tables), 0 is static scenery.
+pub(super) fn ground_kind(object_type: u32) -> &'static str {
+    match object_type {
+        eqoxide_core::game_state::OBJECT_TYPE_GROUND_ITEM => "item",
+        0 => "scenery",
+        _ => "container",
+    }
+}
+
+/// Straight-line distance from the player to `o`.
+pub(super) fn ground_distance(p: &super::PlayerState, o: &eqoxide_core::game_state::GroundObject) -> f32 {
+    let (dx, dy, dz) = (o.x - p.pos_east, o.y - p.pos_north, o.z - p.pos_up);
+    (dx * dx + dy * dy + dz * dz).sqrt()
+}
+
+/// `interact.pickup` — take the ground item `{"id": N}` listed by `observe.ground`. Refused when the
+/// object is not known (404), is not an item (409: forges and ovens open instead, which is not
+/// supported), or is farther than [`PICKUP_RANGE`] (409, with the distance). Accepted means the
+/// click was sent: the item arrives on the cursor and the object leaves `observe.ground` when the
+/// server agrees, and a refusal by the server removes nothing. (#1229)
+pub(super) async fn post_pickup(s: OpState, b: InteractPickup) -> OpResult {
+    require_live_session(&s)?;
+    let p = s.player();
+    let Some(obj) = p.ground_objects.iter().find(|o| o.drop_id == b.id) else {
+        return not_found(format!("no object {} on the ground (see observe.ground)", b.id));
+    };
+    if obj.object_type != eqoxide_core::game_state::OBJECT_TYPE_GROUND_ITEM {
+        return conflict(format!(
+            "object {} ({}) is a {}, not an item you can pick up", b.id, obj.name, ground_kind(obj.object_type)));
+    }
+    let dist = ground_distance(&p, obj);
+    if dist > PICKUP_RANGE {
+        return conflict(format!("object {} is {dist:.0} units away; move within {PICKUP_RANGE:.0} to pick it up", b.id));
+    }
+    if let Some(busy) = s.command.request_pickup(b.id).refused(BUSY_PICKUP) { return Err(busy); }
+    tracing::info!("pickup: queued object {}", b.id);
+    ok_text(format!("picking up object {} ({})", b.id, obj.name))
+}
+
+/// `interact.drop` — drop the item on your cursor onto the ground at your feet. Refused with 404
+/// when nothing is on the cursor. The new object shows up in `observe.ground` once the server
+/// announces it. (#1229)
+pub(super) async fn post_drop(s: OpState) -> OpResult {
+    require_live_session(&s)?;
+    let on_cursor = s.inventory_slots.inventory.lock().unwrap().iter().any(|i| i.slot == CURSOR_SLOT);
+    if !on_cursor {
+        return not_found("nothing is on the cursor to drop".to_string());
+    }
+    if let Some(busy) = s.command.request_drop().refused(BUSY_DROP) { return Err(busy); }
+    tracing::info!("drop: queued cursor item");
+    ok_text("dropping the item on the cursor".to_string())
+}
+
+const BUSY_ASSIST: &str = "an assist is already queued and undrained — retry in a moment (it was NOT queued)";
+const BUSY_RANDOM: &str = "a random roll is already queued and undrained — retry in a moment (it was NOT queued)";
+const BUSY_EMOTE: &str = "an emote is already queued and undrained — retry in a moment (it was NOT queued)";
+
+/// `combat.assist` — ask the server for the target of `target` (default: the spawn you target).
+/// The server answers asynchronously, so this only says the request was sent; the target changes
+/// when the answer lands (`combat` event `assist_target`, or `assist_failed` when that mob has no
+/// target or is out of range). (#1233)
+pub(super) async fn post_assist(s: OpState, b: CombatAssist) -> OpResult {
+    require_live_session(&s)?;
+    let Some(id) = b.target.or(s.player().target_id).filter(|id| *id != 0) else {
+        return invalid("no assist target: pass `target` or target a spawn first");
+    };
+    if let Some(busy) = s.command.request_assist(id).refused(BUSY_ASSIST) { return Err(busy); }
+    ok_text(format!("asked the server for spawn {id}'s target; your target changes when it answers (watch combat events)"))
+}
+
+/// `social.random` — `/random low high`; the server broadcasts the roll as a chat line to nearby
+/// players (including you; it arrives as a `chat` event). (#1233)
+pub(super) async fn post_random(s: OpState, b: SocialRandom) -> OpResult {
+    require_live_session(&s)?;
+    let (low, high) = match (b.low, b.high) {
+        (None, None) => (0, 0),
+        (Some(l), Some(h)) if l == 0 && h == 0 => (0, 0),
+        (Some(l), Some(h)) => (l, h),
+        _ => return invalid("pass both `low` and `high`, or neither for the default 0-100 roll"),
+    };
+    if let Some(busy) = s.command.request_random(low, high).refused(BUSY_RANDOM) { return Err(busy); }
+    ok_text(if (low, high) == (0, 0) { "rolling 0-100".to_string() } else { format!("rolling {low}-{high}") })
+}
+
+/// `chat.emote` — a custom `/emote` line. (#1233)
+pub(super) async fn post_emote(s: OpState, b: ChatEmote) -> OpResult {
+    require_live_session(&s)?;
+    let text = b.text.trim();
+    if text.is_empty() {
+        return invalid("empty text");
+    }
+    let max = eqoxide_protocol::protocol::EMOTE_MAX_LEN - 1;
+    if text.len() > max {
+        return invalid(format!("emote too long ({} bytes, max {max})", text.len()));
+    }
+    if let Some(busy) = s.command.request_emote(text.to_string()).refused(BUSY_EMOTE) { return Err(busy); }
+    ok_text(format!("emoting {text}"))
+    }
+
+const BUSY_PRESENCE: &str = "a presence change is already queued and undrained — retry in a moment (it was NOT queued)";
+
+/// `social.presence` — `/afk`, `/anon`, `/roleplay`. `{"afk":bool,"anon":"off"|"anon"|"roleplay"}`,
+/// at least one. Roleplay is refused while anonymity is on (as in eq-client: turn it off first). The
+/// server never echoes either flag back to the sender, so success means "sent". (#1232)
+pub(super) async fn post_presence(s: OpState, b: SocialPresence) -> OpResult {
+    require_live_session(&s)?;
+    if b.afk.is_none() && b.anon.is_none() {
+        return invalid("pass `afk` and/or `anon`");
+    }
+    let anon = match b.anon.as_deref() {
+        None => None,
+        Some("off") => Some(0u8),
+        Some("anon") => Some(1),
+        Some("roleplay") => Some(2),
+        Some(other) => return invalid(format!("unknown anon mode {other:?}: use off, anon or roleplay")),
+    };
+    if anon == Some(2) && s.player().anon_mode == 1 {
+        return conflict("anonymity is on: set anon \"off\" before enabling roleplay".to_string());
+    }
+    if let Some(busy) = s.command.request_presence(b.afk, anon).refused(BUSY_PRESENCE) { return Err(busy); }
+    ok_text("presence change sent (the server does not confirm it back to you; observe.who shows anon)".to_string())
+    }
+
+const BUSY_COMBINE: &str = "a combine is already queued and undrained — retry in a moment (it was NOT queued)";
+
+/// `tradeskill.combine` — combine the items placed inside a carried container. Body:
+/// `{"slot": N}`, the container's general-inventory slot (23-32). Fill the container first with
+/// the Inventory `Move` verb (contents are bag slots 251+, see `observe.inventory`). The server answers
+/// every attempt with an empty ack, so `200` means "sent": the result is the products appearing in
+/// `observe.inventory`/the cursor plus the success/failure line in `observe.messages` (a
+/// `tradeskill/combine_done` event marks the ack). Forges/ovens placed in the world need world
+/// object support (#1229) and are not covered here. (#1228)
+pub(super) async fn post_combine(s: OpState, b: TradeskillCombine) -> OpResult {
+    require_live_session(&s)?;
+    if !(23..=32).contains(&b.slot) {
+        return invalid(format!("slot {} is not a general-inventory slot (23-32)", b.slot));
+    }
+    let (has_bag, has_contents) = {
+        let inv = s.inventory_slots.inventory.lock().unwrap();
+        let lo = eqoxide_core::game_state::bag_wire_slot(b.slot as i32, 0).unwrap_or(i32::MAX);
+        (inv.iter().any(|i| i.slot == b.slot as i32), inv.iter().any(|i| i.slot >= lo && i.slot < lo + 10))
+    };
+    if !has_bag { return not_found(format!("no item in slot {}", b.slot)); }
+    if !has_contents { return conflict(format!("the container in slot {} is empty: move the components into it first", b.slot)); }
+    if let Some(busy) = s.command.request_combine(b.slot).refused(BUSY_COMBINE) { return Err(busy); }
+    ok_text(format!("combining the contents of slot {} (result arrives as items + messages)", b.slot))
+}
+
+#[cfg(test)]
+mod combine_1228 {
+    use crate::ops::testkit::{call_wire, empty_state};
+    use eqoxide_agent_protocol::call::CallStatus;
+    use eqoxide_core::game_state::InvItem;
+
+    #[tokio::test]
+    async fn combine_validates_the_container_then_queues() {
+        let state = empty_state();
+        let command = state.command.clone();
+        let r = call_wire(&state, "tradeskill.combine", Some(serde_json::json!({"slot": 5}))).await;
+        assert_eq!(r.status, CallStatus::Invalid);
+        let r = call_wire(&state, "tradeskill.combine", Some(serde_json::json!({"slot": 25}))).await;
+        assert_eq!(r.status, CallStatus::NotFound);
+        state.inventory_slots.inventory.lock().unwrap().push(InvItem { slot: 25, ..Default::default() });
+        let r = call_wire(&state, "tradeskill.combine", Some(serde_json::json!({"slot": 25}))).await;
+        assert_eq!(r.status, CallStatus::Conflict, "empty container");
+        // slot 25 -> bag contents 271..=280
+        state.inventory_slots.inventory.lock().unwrap().push(InvItem { slot: 271, ..Default::default() });
+        let r = call_wire(&state, "tradeskill.combine", Some(serde_json::json!({"slot": 25}))).await;
+        assert_eq!(r.status, CallStatus::Ok);
+        assert_eq!(command.take_combine(), Some(25));
     }
 }
 
@@ -540,6 +757,159 @@ mod tests {
         state.inventory_slots.inventory.lock().unwrap().push(eqoxide_core::game_state::InvItem {
             slot, item_id: 13073, name: name.into(), charges: 1, ..Default::default()
         });
+    }
+
+    // --- ground objects (#1229) ----
+
+    fn seed_ground(state: &crate::ops::OpState, id: u32, object_type: u32, x: f32) {
+        crate::ops::testkit::set_gs(state, |gs| {
+            gs.ground_objects.insert(id, eqoxide_core::game_state::GroundObject {
+                drop_id: id, name: "IT63_ACTORDEF".into(), x, object_type, ..Default::default()
+            });
+        });
+    }
+
+    #[tokio::test]
+    async fn pickup_queues_a_near_item_and_refuses_the_rest() {
+        let state = empty_state();
+        seed_ground(&state, 7, 1, 5.0);
+        seed_ground(&state, 8, 1, 500.0);
+        seed_ground(&state, 9, 20, 1.0);
+        let command = state.command.clone();
+        assert_eq!(post(&state, "/pickup", Some(r#"{"id":99}"#)).await.status, CallStatus::NotFound);
+        assert_eq!(post(&state, "/pickup", Some(r#"{"id":8}"#)).await.status, CallStatus::Conflict, "too far");
+        assert_eq!(post(&state, "/pickup", Some(r#"{"id":9}"#)).await.status, CallStatus::Conflict, "a forge is not an item");
+        assert_eq!(command.take_pickup(), None, "refused requests queue nothing");
+        assert_eq!(post(&state, "/pickup", Some(r#"{"id":7}"#)).await.status, CallStatus::Ok);
+        assert_eq!(command.take_pickup(), Some(7));
+    }
+
+    #[tokio::test]
+    async fn drop_needs_something_on_the_cursor() {
+        let state = empty_state();
+        let command = state.command.clone();
+        assert_eq!(post(&state, "/drop", None).await.status, CallStatus::NotFound);
+        assert_eq!(command.take_drop(), None);
+        seed_item(&state, 33, "Rusty Dagger");
+        assert_eq!(post(&state, "/drop", None).await.status, CallStatus::Ok);
+        assert!(command.take_drop().is_some());
+    }
+
+    // --- resurrection offers (#1236) ----
+
+    fn seed_rez_offer(state: &crate::ops::OpState) {
+        crate::ops::testkit::set_gs(state, |gs| {
+            gs.rez_offer = Some(eqoxide_core::game_state::RezOffer {
+                rezzer: "Cleric".into(), corpse: "Me's corpse".into(), spell_id: 1524,
+                raw: vec![0; 236], ..Default::default()
+            });
+        });
+    }
+
+    #[tokio::test]
+    async fn rez_with_no_offer_is_409_and_queues_nothing() {
+        let state = empty_state();
+        let command = state.command.clone();
+        let resp = post(&state, "/rez", Some(r#"{"accept":true}"#)).await;
+        assert_eq!(resp.status, CallStatus::Conflict);
+        assert_eq!(command.take_rez(), None, "an answer to no offer must not be queued");
+    }
+
+    #[tokio::test]
+    async fn rez_with_offer_queues_the_answer() {
+        for accept in [true, false] {
+            let state = empty_state();
+            seed_rez_offer(&state);
+            let command = state.command.clone();
+            let resp = post(&state, "/rez", Some(&format!(r#"{{"accept":{accept}}}"#))).await;
+            assert_eq!(resp.status, CallStatus::Ok);
+            assert_eq!(command.take_rez(), Some(accept));
+        }
+    }
+
+    #[tokio::test]
+    async fn rez_without_accept_is_400() {
+        let state = empty_state();
+        seed_rez_offer(&state);
+        let command = state.command.clone();
+        let resp = post(&state, "/rez", Some("{}")).await;
+        assert_eq!(resp.status, CallStatus::Invalid);
+        assert_eq!(command.take_rez(), None, "an answer with no verdict must not default to either");
+    }
+
+    // --- /assist, /random, /emote (#1233) ----
+
+    #[tokio::test]
+    async fn assist_uses_the_explicit_target_then_the_current_one_and_refuses_neither_1233() {
+        let state = empty_state();
+        let command = state.command.clone();
+        let resp = call_wire(&state, "combat.assist", Some(serde_json::json!({}))).await;
+        assert_eq!(resp.status, CallStatus::Invalid, "no id and no target");
+        assert_eq!(command.take_assist(), None);
+
+        crate::ops::testkit::set_gs(&state, |gs| gs.target_id = Some(33));
+        let resp = call_wire(&state, "combat.assist", Some(serde_json::json!({}))).await;
+        assert_eq!(resp.status, CallStatus::Ok);
+        assert_eq!(command.take_assist(), Some(33));
+
+        let resp = call_wire(&state, "combat.assist", Some(serde_json::json!({"target": 7}))).await;
+        assert_eq!(resp.status, CallStatus::Ok);
+        assert_eq!(command.take_assist(), Some(7));
+    }
+
+    #[tokio::test]
+    async fn random_defaults_takes_a_pair_and_refuses_half_a_range_1233() {
+        let state = empty_state();
+        let command = state.command.clone();
+        let resp = call_wire(&state, "social.random", Some(serde_json::json!({}))).await;
+        assert_eq!(resp.status, CallStatus::Ok);
+        assert_eq!(command.take_random(), Some((0, 0)));
+
+        let resp = call_wire(&state, "social.random", Some(serde_json::json!({"low": 1, "high": 6}))).await;
+        assert_eq!(resp.status, CallStatus::Ok);
+        assert_eq!(command.take_random(), Some((1, 6)));
+
+        let resp = call_wire(&state, "social.random", Some(serde_json::json!({"high": 6}))).await;
+        assert_eq!(resp.status, CallStatus::Invalid);
+        assert_eq!(command.take_random(), None);
+    }
+
+    #[tokio::test]
+    async fn emote_queues_text_and_refuses_empty_or_oversized_1233() {
+        let state = empty_state();
+        let command = state.command.clone();
+        let resp = call_wire(&state, "chat.emote", Some(serde_json::json!({"text": "  waves.  "}))).await;
+        assert_eq!(resp.status, CallStatus::Ok);
+        assert_eq!(command.take_emote(), Some("waves.".to_string()));
+
+        for text in ["   ".to_string(), "x".repeat(513)] {
+            let resp = call_wire(&state, "chat.emote", Some(serde_json::json!({"text": text}))).await;
+            assert_eq!(resp.status, CallStatus::Invalid);
+            assert_eq!(command.take_emote(), None);
+        }
+    }
+
+    // --- /afk, /anon, /roleplay (#1232) ----
+
+    #[tokio::test]
+    async fn presence_validates_and_queues_1232() {
+        let state = empty_state();
+        let command = state.command.clone();
+        for bad in [serde_json::json!({}), serde_json::json!({"anon": "loud"})] {
+            let resp = call_wire(&state, "social.presence", Some(bad)).await;
+            assert_eq!(resp.status, CallStatus::Invalid);
+            assert_eq!(command.take_presence(), None);
+        }
+        let resp = call_wire(&state, "social.presence", Some(serde_json::json!({"afk": true, "anon": "anon"}))).await;
+        assert_eq!(resp.status, CallStatus::Ok);
+        assert_eq!(command.take_presence(), Some((Some(true), Some(1))));
+
+        crate::ops::testkit::set_gs(&state, |gs| gs.anon_mode = 1);
+        let resp = call_wire(&state, "social.presence", Some(serde_json::json!({"anon": "roleplay"}))).await;
+        assert_eq!(resp.status, CallStatus::Conflict, "roleplay needs anonymity off first");
+        assert_eq!(command.take_presence(), None);
+        let resp = call_wire(&state, "social.presence", Some(serde_json::json!({"anon": "off"}))).await;
+        assert_eq!(resp.status, CallStatus::Ok);
     }
 
     // --- run/walk (#625): the toggle queues an intent for action_loop to send OP_SetRunMode ----
@@ -1355,5 +1725,48 @@ mod tests {
         let body = miss_body(&[(6, "HHCELL")], r#"{"door_id":250}"#).await;
         assert!(body.contains("among the 1 door this client currently holds"),
             "a single-entry roster must not be reported as '1 doors': {body:?}");
+    }
+}
+
+#[cfg(test)]
+mod inspect_tests_1235 {
+    use crate::ops::testkit::{call_wire, empty_state, set_gs};
+    use eqoxide_agent_protocol::call::CallStatus;
+    use eqoxide_core::game_state::make_entity;
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn inspect_only_queues_other_players() {
+        let state = empty_state();
+        set_gs(&state, |gs| {
+            gs.player_id = 5;
+            gs.world.entities.insert(9, make_entity(9, "Ann", 0.0, 0.0, 0.0, false));
+            gs.world.entities.insert(10, make_entity(10, "Orc", 0.0, 0.0, 0.0, true));
+        });
+        for (id, want) in [(5, CallStatus::Invalid), (10, CallStatus::Invalid), (77, CallStatus::NotFound)] {
+            let r = call_wire(&state, "interact.inspect", Some(json!({"id": id}))).await;
+            assert_eq!(r.status, want, "id {id}: {}", r.body);
+        }
+        assert_eq!(state.command.take_inspect(), None);
+        let r = call_wire(&state, "interact.inspect", Some(json!({"id": 9}))).await;
+        assert_ne!(r.status, CallStatus::Invalid, "{}", r.body);
+        assert_eq!(state.command.take_inspect(), Some(9));
+    }
+
+    #[tokio::test]
+    async fn observe_inspect_reports_pending_and_result() {
+        let state = empty_state();
+        let r = call_wire(&state, "observe.inspect", None).await;
+        assert_eq!(r.body["pending"], json!(null));
+        set_gs(&state, |gs| {
+            gs.inspect_pending = Some(3);
+            gs.inspect_result = Some(eqoxide_core::game_state::InspectResult {
+                target_id: 9, text: "hi".into(),
+                items: vec![eqoxide_core::game_state::InspectItem { slot: 2, name: "Sword".into(), icon: 5 }],
+            });
+        });
+        let r = call_wire(&state, "observe.inspect", None).await;
+        assert_eq!(r.body["pending"], 3);
+        assert_eq!(r.body["result"]["items"][0]["name"], "Sword");
     }
 }

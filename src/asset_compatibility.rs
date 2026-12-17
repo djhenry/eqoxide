@@ -5,7 +5,8 @@ use serde::{Deserialize, Serialize};
 
 pub const SCHEMA_VERSION: u32 = 1;
 pub const READERS_HEADER: &str = "1";
-pub const CAPABILITIES_HEADER: &str = "legacy-assets-v1";
+pub const CAPABILITIES_HEADER: &str = "legacy-assets-v1,audio-ogg-v1";
+const LEGACY_CAPABILITY: &str = "legacy-assets-v1";
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -16,7 +17,7 @@ pub struct ReaderRequirements {
 
 impl ReaderRequirements {
     pub fn legacy() -> Self {
-        Self { reader_version: 1, capabilities: vec![CAPABILITIES_HEADER.into()] }
+        Self { reader_version: 1, capabilities: vec![LEGACY_CAPABILITY.into()] }
     }
 
     pub(crate) fn validate_encoding(&self) -> Result<()> {
@@ -78,11 +79,13 @@ pub(crate) fn validate_integrity(manifest: &Manifest, requested_set: &str) -> Re
     Ok(())
 }
 
-/// Validate integrity and the unchanged online legacy reader contract.
+/// Validate integrity and the supported online reader capabilities.
 pub fn validate(manifest: &Manifest, requested_set: &str) -> Result<()> {
     validate_integrity(manifest, requested_set)?;
     ensure!(manifest.requirements.reader_version == 1
-        && manifest.requirements.capabilities.iter().all(|c| c == CAPABILITIES_HEADER),
+        && manifest.requirements.capabilities.iter().all(|capability| {
+            CAPABILITIES_HEADER.split(',').any(|supported| supported == capability.as_str())
+        }),
         "asset_reader_incompatible: requires reader {} capabilities {:?}; client supports readers [{}] capabilities [{}]",
         manifest.requirements.reader_version, manifest.requirements.capabilities, READERS_HEADER, CAPABILITIES_HEADER);
     Ok(())
@@ -112,6 +115,20 @@ mod tests {
         assert_eq!(legacy.digest, future.digest);
         assert_eq!(revision(&future), "cbc587b05a1010a5c2823ecd0a1cc9fbac4f42c0f849cf74afc052067347f865");
         assert!(validate(&future, &future.set).unwrap_err().to_string().contains("asset_reader_incompatible"));
+    }
+
+    #[test]
+    fn accepts_audio_with_legacy_requirements_but_rejects_unknown_audio_tokens() {
+        let mut manifest = fixture();
+        assert_eq!(manifest.requirements.capabilities, ["legacy-assets-v1"]);
+        manifest.requirements.capabilities.push("audio-ogg-v1".into());
+        manifest.revision = revision(&manifest);
+        validate(&manifest, "common").unwrap();
+
+        manifest.requirements.capabilities[1] = "audio-ogg".into();
+        manifest.revision = revision(&manifest);
+        let error = validate(&manifest, "common").unwrap_err().to_string();
+        assert!(error.contains("asset_reader_incompatible"), "{error}");
     }
 
     #[test]
@@ -182,7 +199,7 @@ mod tests {
         assert_ne!(revision(&changed), original.revision);
         changed = original.clone(); changed.files[0].chunks.push(blake3_hex(b"b"));
         assert_ne!(revision(&changed), original.revision);
-        changed = original.clone(); changed.requirements.capabilities.push(CAPABILITIES_HEADER.into());
+        changed = original.clone(); changed.requirements.capabilities.push(LEGACY_CAPABILITY.into());
         assert_eq!(revision(&changed), original.revision);
     }
 }

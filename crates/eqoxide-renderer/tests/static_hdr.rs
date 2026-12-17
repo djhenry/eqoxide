@@ -114,7 +114,11 @@ fn fixture(layers: &[Layer], hdr: bool) -> Vec<u8> {
         j["extensionsRequired"] = json!(["KHR_materials_unlit"]);
     }
     j["buffers"] = json!([{"byteLength":bin.len()}]);
-    let mut js = serde_json::to_vec(&j).unwrap();
+    encode_glb(&j, &bin)
+}
+
+fn encode_glb(doc: &Value, bin: &[u8]) -> Vec<u8> {
+    let mut js = serde_json::to_vec(doc).unwrap();
     while !js.len().is_multiple_of(4) {
         js.push(b' ');
     }
@@ -126,7 +130,7 @@ fn fixture(layers: &[Layer], hdr: bool) -> Vec<u8> {
     bytes.extend(js);
     bytes.extend((bin.len() as u32).to_le_bytes());
     bytes.extend(b"BIN\0");
-    bytes.extend(bin);
+    bytes.extend_from_slice(bin);
     bytes
 }
 fn prepare(bytes: &[u8]) -> PreparedStaticVisual {
@@ -708,4 +712,77 @@ fn hdr_upload_respects_image_limit_when_the_white_fallback_fits() {
     .err()
     .expect("2x2 float image costs64bytes, even though the16-byte white fallback fits");
     assert!(error.to_string().contains("image"), "{error:#}");
+}
+
+fn emissive_layer(mode: &'static str, alpha: f32, factor: [f32; 3]) -> Vec<u8> {
+    let source = fixture(&[Layer::new([0.; 3], alpha, 0., mode, false)], true);
+    let json_length = u32::from_le_bytes(source[12..16].try_into().unwrap()) as usize;
+    let mut doc: Value = serde_json::from_slice(&source[20..20 + json_length]).unwrap();
+    let mut bin = source[28 + json_length..].to_vec();
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(1, 1, image::Rgba([128, 255, 0, 0]))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    let png = png.into_inner();
+    let view = doc["bufferViews"].as_array().unwrap().len();
+    doc["bufferViews"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"buffer": 0, "byteOffset": bin.len(), "byteLength": png.len()}));
+    bin.extend(png);
+    doc["buffers"] = json!([{"byteLength": bin.len()}]);
+    while !bin.len().is_multiple_of(4) {
+        bin.push(0);
+    }
+    doc["images"] = json!([{"bufferView": view, "mimeType": "image/png"}]);
+    doc["textures"] = json!([{"source": 0}]);
+    doc["extras"]["eqoxideAsset"]["requirements"]["capabilities"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("pbr-emission-v1"));
+    doc["materials"][0]["emissiveFactor"] = json!(factor);
+    doc["materials"][0]["emissiveTexture"] = json!({"index": 0});
+    encode_glb(&doc, &bin)
+}
+
+#[test]
+#[ignore = "requires explicit actual GPU acceptance run"]
+fn emissive_texture_in_hdr_ignores_rgb_tint_and_emissive_alpha_and_obeys_coverage() {
+    let gpu = Gpu::new();
+    let dark = ReferenceLighting {
+        ambient_radiance: [0.; 3],
+        ..ambient_light(1.)
+    };
+    let linear_red = ((128.0f64 / 255. + 0.055) / 1.055).powf(2.4);
+    for (mode, alpha, factor, coverage) in [
+        ("OPAQUE", 0., [1., 0.25, 0.], 1.),
+        ("MASK", 0.4, [1., 0.25, 0.], 0.),
+        ("MASK", 0.6, [1., 0.25, 0.], 1.),
+        ("BLEND", 0.5, [1., 0.25, 0.], 0.5),
+        ("OPAQUE", 1., [0.; 3], 1.),
+    ] {
+        let bytes = emissive_layer(mode, alpha, factor);
+        let mut preview = gpu.hdr(
+            &bytes,
+            dark,
+            UploadLimits::default(),
+            HdrFrameLimits::default(),
+        );
+        let pixels = gpu.render(&mut preview, 32, 32, [0.; 3]);
+        let center = pixels[16 * 32 + 16];
+        let expected = display(
+            [
+                linear_red * f64::from(factor[0]) * coverage,
+                f64::from(factor[1]) * coverage,
+                0.,
+            ],
+            1.,
+        );
+        for (actual, expected) in center.into_iter().zip(expected) {
+            assert!(
+                actual.abs_diff(expected) <= 2,
+                "{mode} coverage {coverage}: center {center:?}"
+            );
+        }
+    }
 }
