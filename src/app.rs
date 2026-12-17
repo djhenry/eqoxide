@@ -1488,6 +1488,10 @@ impl App {
     /// `gpu` is `None`; headless simply keeps it that way for the whole run.
     pub fn run_headless(&mut self) {
         assert!(self.headless, "run_headless requires AppStartupConfig::headless");
+        // The windowed path points `models_path` at the XDG model cache once the GPU is up; with no
+        // GPU that never runs, and the configured default names a directory that does not exist, so
+        // the ship deck (`ship.glb`) would never load and a headless rider could not stand on a ship.
+        self.models_path = crate::asset_sync::CacheDirs::resolve().models_dir();
         tracing::info!("APP: --headless, no window or GPU; ticking at {:?}", Self::HEADLESS_TICK);
         while !self.shutdown.load(std::sync::atomic::Ordering::Relaxed) {
             let started = std::time::Instant::now();
