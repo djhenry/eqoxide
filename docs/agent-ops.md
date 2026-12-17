@@ -92,7 +92,7 @@ a `Call`. `agent-api.md` has the table of which is which. The implementation liv
 
 | Op | Body | Description |
 |-------|------|-------------|
-| `interact.hail` | `{"name":"NPC"}` \| `{}` | Say "Hail, <name>" so an NPC fires its hail/quest script (nearest if no name). |
+| `interact.hail` | `{"name":"NPC"}` \| `{}` | Say "Hail, <name>" so an NPC fires its hail/quest script (nearest if no name, never an untargetable spawn such as a ferry). A name that matches an untargetable spawn is refused with reason `hail_untargetable` and sends nothing. |
 | `interact.say` | `{"text":"..."}` | Say arbitrary text on Say (quest keyword follow-ups). |
 | `combat.assist` | `{"target":N}` (optional) | `/assist`: ask the server for the target of spawn `target` (default: the spawn you target). `400` with neither. The reply is **asynchronous** — `200` means only that the request was sent; your target changes when the server answers, reported as a `combat` event `assist_target`, or `assist_failed` (assistee has no target, is out of range, or is not in the zone). Read `events.read {category:"combat"}` rather than assuming the target moved (#1233). |
 | `social.random` | `{"low":N,"high":N}` (both or neither) | `/random`: roll a number. Neither bound gives the server's 0–100 default; a reversed range is swapped by the server. The server broadcasts the roll to everyone nearby, you included: it arrives as a `chat` event of kind `random` (and in `observe.messages`) (#1233). |
