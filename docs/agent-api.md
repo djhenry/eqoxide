@@ -34,6 +34,22 @@ must be something you opt into, not something every launch exposes. The socket f
 `0600` permissions (readable/writable only by the user that launched eqoxide); if a stale file
 already exists at that path, eqoxide removes it and logs a warning before binding.
 
+### Running with no window (`--headless`)
+
+Add `--headless` to run the client with no window, GPU or display server (a server, a container, RL
+training). It requires `--agent-socket`, since with no window the socket is the only interface, and
+is refused with `--testzone`, `--profile` and `--preview-glb`, which exist only to draw something.
+
+```
+eqoxide --headless --agent-socket /tmp/eqoxide-agent.sock
+```
+
+It is the same simulation the windowed client runs (login, zone load, movement, collision, combat),
+ticked at about 60 Hz without winit or wgpu. Zone terrain and collision still download and build
+through the same loader. Two things differ: character models are not loaded (they are
+render-only), and `observe.frame` replies `unavailable` on the next tick because no frame is ever
+rendered.
+
 ## Connecting
 
 The socket serves **one connection at a time** — right for a single-character session. Connecting
@@ -211,8 +227,12 @@ groups are calls.
 
 | Group | Verbs | Calls (full list and bodies in [agent-ops.md](agent-ops.md)) |
 |---|---|---|
-| combat | `Combat::*` | `combat.memorize`, `combat.scribe` |
-| interact | `Interact::Sit/Stand` | `interact.` `hail`, `say`, `loot`, `give`, `click_door`, `read`, `dialogue`, `run`, `walk` |
+| hotbar | `Hotbar::*` | `hotbar.list`, `hotbar.set`, `hotbar.clear`, `hotbar.press` |
+| consent | `Consent::*` | `consent.grant`, `consent.deny` |
+| duel | `Duel::*` | `duel.status`, `duel.request`, `duel.accept`, `duel.decline` |
+| combat | `Combat::*` | `combat.ability`, `combat.memorize`, `combat.scribe` |
+| combat | `Combat::*` | `combat.memorize`, `combat.scribe`, `combat.assist` |
+| interact | `Interact::Sit/Stand` | `interact.` `hail`, `say`, `loot`, `give`, `click_door`, `read`, `dialogue`, `run`, `walk`, `rez` |
 | lifecycle | `Lifecycle::Respawn/Camp/Exit` | none |
 | inventory | `Inventory::Move` (also equips/unequips), `Destroy`, `Consume` | read: `observe.inventory` |
 | chat | `Chat::Tell/Ooc/Shout/Group/Guild` | read: `observe.messages`, `events.read` |
@@ -220,7 +240,8 @@ groups are calls.
 | merchant | none | `merchant.` `open`, `close`, `buy`, `sell`, `list` |
 | quests | none | `quests.` `log`, `completed`, `offers`, `accept`, `decline`, `cancel` |
 | trainer, group, guild, social | none | `trainer.`, `group.`, `guild.` and `social.` ops |
-| observe | none | `observe.` `inventory`, `messages`, `dialogue`, `spells`, `skills`, `doors`, `zone_entrances`, `zone_exits`, `item_text`, `who` |
+| observe | none | `observe.` `inventory`, `messages`, `dialogue`, `spells`, `skills`, `doors`, `zone_entrances`, `zone_exits`, `item_text`, `who`, `rez_offer`, `ground` |
+| observe | none | `observe.` `inventory`, `messages`, `dialogue`, `spells`, `skills`, `doors`, `zone_entrances`, `zone_exits`, `item_text`, `who`, `rez_offer`, `raid` |
 
 ### Malformed input
 

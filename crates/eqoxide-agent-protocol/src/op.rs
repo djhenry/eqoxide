@@ -25,6 +25,16 @@ pub enum Op {
     GroupLeave,
     #[serde(rename = "group.kick")]
     GroupKick(Named),
+    #[serde(rename = "raid.roster")]
+    RaidRoster,
+    #[serde(rename = "raid.invite")]
+    RaidInvite(Named),
+    #[serde(rename = "raid.accept")]
+    RaidAccept,
+    #[serde(rename = "raid.leave")]
+    RaidLeave,
+    #[serde(rename = "raid.makeleader")]
+    RaidMakeLeader(Named),
     #[serde(rename = "group.makeleader")]
     GroupMakeLeader(Named),
 
@@ -67,6 +77,14 @@ pub enum Op {
     SocialFriends,
     #[serde(rename = "social.edit_friends")]
     SocialEditFriends(FriendsEdit),
+    #[serde(rename = "social.random")]
+    SocialRandom(SocialRandom),
+    #[serde(rename = "chat.emote")]
+    ChatEmote(ChatEmote),
+    #[serde(rename = "combat.assist")]
+    CombatAssist(CombatAssist),
+    #[serde(rename = "social.presence")]
+    SocialPresence(SocialPresence),
 
     #[serde(rename = "trainer.open")]
     TrainerOpen(TrainerOpen),
@@ -77,8 +95,36 @@ pub enum Op {
     #[serde(rename = "trainer.close")]
     TrainerClose,
 
+    #[serde(rename = "hotbar.list")]
+    HotbarList,
+    #[serde(rename = "hotbar.set")]
+    HotbarSet(HotbarSet),
+    #[serde(rename = "hotbar.clear")]
+    HotbarClear(HotbarSlot),
+    #[serde(rename = "hotbar.press")]
+    HotbarPress(HotbarSlot),
+
+    #[serde(rename = "combat.ability")]
+    CombatAbility(CombatAbility),
+    #[serde(rename = "consent.grant")]
+    ConsentGrant(Named),
+    #[serde(rename = "consent.deny")]
+    ConsentDeny(Named),
+    #[serde(rename = "duel.status")]
+    DuelStatus,
+    #[serde(rename = "duel.request")]
+    DuelRequest(DuelRequest),
+    #[serde(rename = "duel.accept")]
+    DuelAccept,
+    #[serde(rename = "duel.decline")]
+    DuelDecline,
+
     #[serde(rename = "combat.memorize")]
     CombatMemorize(CombatMemorize),
+    #[serde(rename = "combat.delete_spell")]
+    CombatDeleteSpell(CombatDeleteSpell),
+    #[serde(rename = "combat.swap_spell")]
+    CombatSwapSpell(CombatSwapSpell),
     #[serde(rename = "combat.scribe")]
     CombatScribe(CombatScribe),
 
@@ -100,6 +146,18 @@ pub enum Op {
     InteractDialogue(InteractDialogue),
     #[serde(rename = "interact.read")]
     InteractRead(InteractRead),
+    #[serde(rename = "interact.inspect")]
+    InteractInspect(InteractInspect),
+    #[serde(rename = "observe.inspect")]
+    ObserveInspect,
+    #[serde(rename = "interact.rez")]
+    InteractRez(InteractRez),
+    #[serde(rename = "interact.pickup")]
+    InteractPickup(InteractPickup),
+    #[serde(rename = "interact.drop")]
+    InteractDrop,
+    #[serde(rename = "tradeskill.combine")]
+    TradeskillCombine(TradeskillCombine),
 
     #[serde(rename = "observe.inventory")]
     ObserveInventory,
@@ -119,8 +177,16 @@ pub enum Op {
     ObserveZoneExits,
     #[serde(rename = "observe.item_text")]
     ObserveItemText,
+    #[serde(rename = "observe.characters")]
+    ObserveCharacters,
+    #[serde(rename = "observe.rez_offer")]
+    ObserveRezOffer,
+    #[serde(rename = "observe.ground")]
+    ObserveGround,
     #[serde(rename = "observe.who")]
     ObserveWho,
+    #[serde(rename = "observe.frame")]
+    ObserveFrame,
 
     #[serde(rename = "events.read")]
     EventsRead(EventsRead),
@@ -136,6 +202,14 @@ pub enum Op {
 #[serde(deny_unknown_fields)]
 pub struct Named {
     pub name: String,
+}
+
+/// `duel.request`: challenge another player to a duel (#1234).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DuelRequest {
+    /// The player's spawn id.
+    pub id: u32,
 }
 
 /// `merchant.open`: open the window of a nearby merchant.
@@ -204,6 +278,18 @@ pub struct TrainerTrain {
     pub skill_id: u32,
 }
 
+/// `combat.ability`: trigger a skill ability (#1227).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CombatAbility {
+    /// One of `bind_wound`, `sneak`, `hide`, `feign_death`, `forage`, `mend`, `taunt`, `disarm`.
+    pub ability: String,
+    /// Spawn id the ability acts on. Defaults to the current target; `bind_wound` falls back to
+    /// yourself, the others that need a target are refused without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<u32>,
+}
+
 /// `combat.memorize`: memorize a scribed spell into a gem.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -211,6 +297,25 @@ pub struct CombatMemorize {
     pub spell_id: u32,
     /// Gem index, 0 to 8.
     pub gem: u32,
+}
+
+/// `combat.delete_spell`: permanently remove the spell in a spellbook slot (#1237).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CombatDeleteSpell {
+    /// 0-based book slot, 0 to 719.
+    pub slot: u16,
+    /// Must be `true`: deleting a spell cannot be undone (the scroll is not returned).
+    #[serde(default)]
+    pub confirm: bool,
+}
+
+/// `combat.swap_spell`: exchange two spellbook slots (#1237). The second may be empty.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CombatSwapSpell {
+    pub from: u32,
+    pub to: u32,
 }
 
 /// `combat.scribe`: scribe a spell scroll into the spellbook.
@@ -233,6 +338,38 @@ pub struct InteractHail {
     /// NPC name, fuzzy-matched. Omit to hail the nearest NPC.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+}
+
+/// What a hotbutton does when pressed (#1231).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum HotAction {
+    /// Cast the spell in memorized gem `gem` (0-based).
+    Cast { gem: u8 },
+    /// Cast the clicky effect of the item in inventory wire slot `slot`.
+    CastItem { slot: u32 },
+    /// Use an ability by the name `combat.ability` takes.
+    Ability { ability: String },
+    /// Say `text` on the Say channel.
+    Say { text: String },
+}
+
+/// `hotbar.set`: bind a hotbutton. `index` is 0-9.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HotbarSet {
+    pub index: u8,
+    /// Shown in `hotbar.list`; defaults to a description of the action.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    pub action: HotAction,
+}
+
+/// `hotbar.clear` and `hotbar.press`: name one hotbutton, 0-9.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HotbarSlot {
+    pub index: u8,
 }
 
 /// `interact.say`: say text on the Say channel.
@@ -292,6 +429,73 @@ pub struct InteractRead {
     pub slot: i32,
 }
 
+/// `interact.inspect`: ask to see another player's equipment (#1235).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InteractInspect {
+    /// The player's spawn id.
+    pub id: u32,
+}
+
+/// `interact.rez`: answer the pending resurrection offer (`observe.rez_offer`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InteractRez {
+    /// `true` accepts the resurrection, `false` declines it.
+    pub accept: bool,
+}
+
+/// `interact.pickup`: pick up a ground item listed by `observe.ground`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InteractPickup {
+    /// The object's `drop_id` from `observe.ground`.
+    pub id: u32,
+}
+
+/// `social.random`: `/random` — roll a number that the server broadcasts to nearby players.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SocialRandom {
+    /// Lower bound; omit both bounds for the server's 0–100 default.
+    pub low: Option<u32>,
+    /// Upper bound.
+    pub high: Option<u32>,
+}
+
+/// `chat.emote`: `/emote` — a custom emote line shown to nearby players.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChatEmote {
+    pub text: String,
+}
+
+/// `combat.assist`: `/assist` — ask the server for the target of a mob or player.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CombatAssist {
+    /// Spawn to assist; omit to assist the spawn you currently target.
+    pub target: Option<u32>,
+}
+
+/// `social.presence`: set `/afk` and/or anonymity. At least one field is required.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SocialPresence {
+    /// `true` marks you away from keyboard, `false` clears it.
+    pub afk: Option<bool>,
+    /// `"off"`, `"anon"` or `"roleplay"`. Roleplay needs anonymity off first.
+    pub anon: Option<String>,
+}
+
+/// `tradeskill.combine`: combine the items inside a carried container.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TradeskillCombine {
+    /// General-inventory slot (23-32) of the container (bag, toolkit) holding the components.
+    pub slot: u32,
+}
+
 /// `observe.messages`: read the message log.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -308,10 +512,17 @@ pub enum EventCategory {
     Action,
     Chat,
     Combat,
+    Consent,
+    Duel,
+    Ground,
     Group,
     Loot,
     Merchant,
     Navigate,
+    Raid,
+    Rez,
+    Spellbook,
+    Tradeskill,
 }
 
 impl EventCategory {
@@ -321,10 +532,17 @@ impl EventCategory {
             EventCategory::Action => "action",
             EventCategory::Chat => "chat",
             EventCategory::Combat => "combat",
+            EventCategory::Consent => "consent",
+            EventCategory::Duel => "duel",
+            EventCategory::Ground => "ground",
             EventCategory::Group => "group",
             EventCategory::Loot => "loot",
             EventCategory::Merchant => "merchant",
             EventCategory::Navigate => "navigate",
+            EventCategory::Raid => "raid",
+            EventCategory::Rez => "rez",
+            EventCategory::Spellbook => "spellbook",
+            EventCategory::Tradeskill => "tradeskill",
         }
     }
 }
@@ -374,13 +592,19 @@ impl Op {
         matches!(
             self,
             Op::GroupInvite(_) | Op::GroupAccept | Op::GroupDecline | Op::GroupLeave | Op::GroupKick(_)
-                | Op::GroupMakeLeader(_) | Op::GuildInvite(_) | Op::GuildAccept | Op::GuildLeave
+                | Op::GroupMakeLeader(_) | Op::RaidInvite(_) | Op::RaidAccept | Op::RaidLeave | Op::RaidMakeLeader(_)
+                | Op::HotbarPress(_) | Op::GuildInvite(_) | Op::GuildAccept | Op::GuildLeave
                 | Op::GuildRemove(_) | Op::MerchantOpen(_) | Op::MerchantClose | Op::MerchantBuy(_)
                 | Op::MerchantSell(_) | Op::QuestsAccept(_) | Op::QuestsDecline | Op::QuestsCancel(_)
-                | Op::TrainerOpen(_) | Op::TrainerTrain(_) | Op::TrainerClose | Op::CombatMemorize(_)
-                | Op::CombatScribe(_) | Op::InteractHail(_) | Op::InteractSay(_) | Op::InteractLoot(_)
+                | Op::TrainerOpen(_) | Op::TrainerTrain(_) | Op::TrainerClose | Op::CombatMemorize(_) | Op::CombatAbility(_)
+                | Op::CombatScribe(_) | Op::CombatDeleteSpell(_) | Op::CombatSwapSpell(_) | Op::InteractHail(_) | Op::InteractSay(_) | Op::InteractLoot(_)
                 | Op::InteractGive(_) | Op::InteractClickDoor(_) | Op::InteractRun | Op::InteractWalk
-                | Op::InteractDialogue(_) | Op::InteractRead(_)
+                | Op::InteractDialogue(_) | Op::InteractRead(_) | Op::InteractRez(_)
+                | Op::ConsentGrant(_) | Op::ConsentDeny(_) | Op::DuelRequest(_) | Op::DuelAccept | Op::DuelDecline | Op::InteractInspect(_)
+                | Op::InteractPickup(_) | Op::InteractDrop
+                | Op::SocialRandom(_) | Op::ChatEmote(_) | Op::CombatAssist(_)
+                | Op::SocialPresence(_)
+                | Op::TradeskillCombine(_)
         )
     }
 
@@ -490,7 +714,7 @@ mod tests {
 
     #[test]
     fn every_category_reads_and_names_itself() {
-        for name in ["action", "chat", "combat", "group", "loot", "merchant", "navigate"] {
+        for name in ["action", "chat", "combat", "consent", "duel", "ground", "group", "loot", "merchant", "navigate", "raid", "rez", "spellbook", "tradeskill"] {
             let op = Op::from_wire("events.read", Some(json!({"category": name}))).unwrap();
             let Op::EventsRead(read) = op else { panic!("not events.read") };
             assert_eq!(read.category.unwrap().as_str(), name);
@@ -501,7 +725,7 @@ mod tests {
     fn every_wire_name_round_trips() {
         let names = [
             "group.roster", "guild.roster", "merchant.list", "quests.log", "observe.inventory",
-            "observe.who", "interact.run", "trainer.close",
+            "observe.who", "observe.frame", "interact.run", "trainer.close",
         ];
         for name in names {
             assert_eq!(Op::from_wire(name, None).unwrap().name(), name);

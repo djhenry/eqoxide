@@ -110,6 +110,7 @@ pub use eqoxide_net as eq_net;
 // reference either, and moving them would push an ipc dep onto the renderer that its GPU code never uses.
 pub mod camera_state;
 pub mod hud;
+pub mod keybinds;
 pub mod model;
 
 // The egui window system (registry/chrome/persist + per-window bodies, issue #162) now lives in the

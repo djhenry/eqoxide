@@ -30,6 +30,9 @@ OPTIONS:
                            Only --api-port is accepted with this mode. The preview's own
                            inspection API uses an ephemeral loopback port, printed as API_PORT=N.
     --profile              Enable the per-phase frame-timing HUD overlay.
+    --headless             Run with no window, GPU or display server. Requires --agent-socket,
+                           which is then the only interface. The same simulation runs on a fixed
+                           tick; ops that need a rendered frame (observe.frame) are unavailable.
     --api-port <N>         With --preview-glb only: bind the preview's inspection API to
                            exactly TCP port N (1-65535).
     --agent-socket <PATH>  Bind the Agent Plugin API to this Unix socket path. The API is
@@ -141,7 +144,13 @@ fn main() {
             Ok(sync) => {
                 // gamedata = string table / spells / maps; gameequip = worn-armor texture + held-
                 // weapon S3D archives. Both land in the cache so nothing is read from ~/eq_assets.
-                for set in ["gamedata", "gameequip"] {
+                // Sound is skipped when headless: nothing there plays it.
+                let sets: &[&str] = if cli.headless {
+                    &["gamedata", "gameequip"]
+                } else {
+                    &["gamedata", "gameequip", "sound/common"]
+                };
+                for &set in sets {
                     if let Err(e) = eqoxide::asset_sync::sync_set(
                         &sync, set, &cache, &mut |_| {})
                     {
@@ -179,7 +188,7 @@ fn main() {
     // `ui::Actions` bundle, and/or `App::new`. This is what preserves the cross-thread sharing that
     // used to be implicit in each individual `Arc::new(...)` being cloned by hand — see the
     // per-bundle `.clone()` calls below; nothing here is `Default`-constructed twice.
-    let camera = ipc::CameraSlots { manual_move: Arc::new(Mutex::new(None)) };
+    let camera = ipc::CameraSlots { manual_move: Arc::new(Mutex::new(None)), frame_req: Arc::new(Mutex::new(None)) };
     // #643: built via `Default` rather than field-by-field, because `Roster` has no public
     // constructor — only `eqoxide-ipc` can produce the empty roster maps, which is what makes
     // `WorldSlots::publish_entities` the sole writer. All fields are empty here either way.
@@ -212,6 +221,7 @@ fn main() {
         consider:  Arc::new(Mutex::new(None)),
         target:    Arc::new(Mutex::new(None)),
         pet_cmd:   Arc::new(Mutex::new(None)),
+        ability:   Arc::new(Mutex::new(None)),
     };
     let social = ipc::SocialSlots {
         who_req:      Arc::new(Mutex::new(None)),
@@ -247,6 +257,20 @@ fn main() {
         dialogue_click: Arc::new(Mutex::new(None)),
         // POST /v1/interact/read request slot (#288): the inventory wire slot of a book/note to read.
         read_book:      Arc::new(Mutex::new(None)),
+        // POST /v1/interact/rez request slot (#1236): accept (true) / decline (false) a rez offer.
+        rez_answer:     Arc::new(Mutex::new(None)),
+        consent_duel:   Arc::new(Mutex::new(None)),
+        spellbook:      Arc::new(Mutex::new(None)),
+        inspect:        Arc::new(Mutex::new(None)),
+        pickup:         Arc::new(Mutex::new(None)),
+        drop_item:      Arc::new(Mutex::new(None)),
+        raid:           Arc::new(Mutex::new(None)),
+        // #1233: /assist, /random, /emote request slots.
+        assist:         Arc::new(Mutex::new(None)),
+        random:         Arc::new(Mutex::new(None)),
+        emote:          Arc::new(Mutex::new(None)),
+        presence:       Arc::new(Mutex::new(None)), // #1232 /afk, /anon, /roleplay
+        combine:        Arc::new(Mutex::new(None)), // #1228 tradeskill combine
     };
     let chat = ipc::ChatSlots {
         chat_events: Arc::new(Mutex::new(Vec::new())),
@@ -479,6 +503,7 @@ fn main() {
             quest,
             group_slots,
             guild_slots,
+            frame_req: camera.frame_req.clone(),
         };
         eqoxide_agent_plugin_host::spawn_agent_plugin_host(
             op_state,
@@ -490,12 +515,12 @@ fn main() {
         );
     }
 
-    let event_loop = EventLoop::new().expect("event loop");
     let mut application = eqoxide::app::App::new(
         eqoxide::app::AppStartupConfig {
             models_path: app_cfg.models_path,
             character_name,
             testzone_mode,
+            headless: cli.headless,
             eq_ui_dir: app_cfg.eq_ui_dir,
             shutdown: shutdown.clone(),
         },
@@ -510,7 +535,13 @@ fn main() {
         },
         eqoxide::app::AssetServerConfig { asset_server_url, asset_user, asset_pass },
     );
-    event_loop.run_app(&mut application).expect("event loop run");
+    if cli.headless {
+        // No window: no event loop, no GPU, no display server needed. Returns when shutdown is requested.
+        application.run_headless();
+    } else {
+        let event_loop = EventLoop::new().expect("event loop");
+        event_loop.run_app(&mut application).expect("event loop run");
+    }
     // The event loop has now exited gracefully — either the window was closed, or a shutdown was
     // requested (POST /exit / OP_GMKick set the flag and `about_to_wait` called `event_loop.exit()`).
     // Either way winit has torn down its Wayland clipboard worker on this (main) thread, so it is now

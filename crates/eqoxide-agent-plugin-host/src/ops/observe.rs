@@ -125,6 +125,63 @@ pub(super) async fn get_item_text(s: OpState) -> OpResult {
 }
 
 
+/// `observe.characters` — the account's character-select list, as received at login. Listing only:
+/// switching or deleting a character needs a world-server session that a running client no longer
+/// holds, so those are not offered. (#1238)
+pub(super) async fn get_characters(s: OpState) -> OpResult {
+    let gs = s.game_state.load();
+    let characters = gs.characters.iter().map(|c| reply::CharacterSummary {
+        name: c.name.clone(), class: c.class, race: c.race, level: c.level, zone: c.zone,
+        gender: c.gender, deity: c.deity, last_login: c.last_login,
+    }).collect();
+    let current = gs.player_name.clone();
+    let snapshot_age_ms = s.health().snapshot_age_ms;
+    ok(reply::CharacterList { current, characters, snapshot_age_ms })
+}
+
+/// `observe.ground` — objects the server placed in this zone: items lying on the ground (`kind`
+/// `item`, takeable with `interact.pickup`), tradeskill forges and ovens (`container`) and
+/// scenery. Each carries its distance from you. `[]` means none are held right now, not that the
+/// zone has none: the list is built from the spawn packets this session received. (#1229)
+pub(super) async fn get_ground(s: OpState) -> OpResult {
+    let p = s.player();
+    let snapshot_age_ms = s.health().snapshot_age_ms;
+    let objects = p.ground_objects.iter().map(|o| reply::GroundObject {
+        id: o.drop_id,
+        name: o.name.clone(),
+        kind: super::interact::ground_kind(o.object_type).to_string(),
+        object_type: o.object_type,
+        x: o.x, y: o.y, z: o.z, heading: o.heading,
+        distance: super::interact::ground_distance(&p, o),
+    }).collect();
+    ok(reply::Ground { objects, snapshot_age_ms })
+}
+
+/// `observe.inspect` — the latest inspection answer, and the spawn still awaited. (#1235)
+pub(super) async fn get_inspect(s: OpState) -> OpResult {
+    let gs = s.game_state.load();
+    let result = gs.inspect_result.as_ref().map(|r| reply::InspectDetail {
+        id: r.target_id,
+        items: r.items.iter().map(|i| reply::InspectSlot { slot: i.slot, name: i.name.clone(), icon: i.icon }).collect(),
+        text: r.text.clone(),
+    });
+    let pending = gs.inspect_pending;
+    let snapshot_age_ms = s.health().snapshot_age_ms;
+    ok(reply::PlayerInspect { pending, result, snapshot_age_ms })
+}
+
+/// `observe.rez_offer` — the resurrection offer waiting on `interact.rez`, or `{"offer": null}`.
+/// The experience it would restore is not in the packet, so it is not reported. (#1236)
+pub(super) async fn get_rez_offer(s: OpState) -> OpResult {
+    let offer = s.player().rez_offer.map(|o| reply::RezOfferDetail {
+        rezzer: o.rezzer, corpse: o.corpse, spell_id: o.spell_id, zone_id: o.zone_id,
+        instance_id: o.instance_id, x: o.x, y: o.y, z: o.z,
+    });
+    let snapshot_age_ms = s.health().snapshot_age_ms;
+    ok(reply::RezOffer { offer, snapshot_age_ms })
+}
+
+
 /// `observe.who` — server-wide `/who all` roster of everyone currently online. Triggers an
 /// OP_WhoAllRequest and awaits the OP_WhoAllResponse (so an agent can see which fellow agents/players
 /// are online before coordinating). Returns `{online: [{name, level, class, race, zone_id, guild,
@@ -146,6 +203,21 @@ pub(super) async fn get_who(s: OpState) -> OpResult {
             ok(reply::Who { online, snapshot_age_ms })
         }
         _ => unavailable("no /who response (not connected, or server did not reply in time)",),
+    }
+}
+
+/// `observe.frame` — the next rendered frame as a base64 PNG. Stores a oneshot sender in the
+/// capture slot and awaits the render thread, which reads back the frame it presents next.
+/// Unavailable if the window does not present a frame in time.
+pub(super) async fn get_frame(s: OpState) -> OpResult {
+    let (tx, rx) = oneshot::channel::<Vec<u8>>();
+    *s.frame_req.lock().unwrap() = Some(tx);
+    match tokio::time::timeout(std::time::Duration::from_secs(10), rx).await {
+        Ok(Ok(png)) => {
+            use base64::Engine;
+            ok(reply::Frame { png_base64: base64::engine::general_purpose::STANDARD.encode(png) })
+        }
+        _ => unavailable("no frame was rendered (the client may be running --headless, which has no window, or the window did not present a frame in time)"),
     }
 }
 
@@ -491,6 +563,36 @@ mod tests {
     use eqoxide_agent_protocol::call::CallStatus;
     use crate::ops::testkit::{call, call_wire, empty_state, empty_state_wall_clock, query_args, set_gs};
     use eqoxide_agent_protocol::op::Op;
+
+    #[tokio::test]
+    async fn frame_returns_the_png_the_render_thread_sends() {
+        use base64::Engine;
+        let state = empty_state();
+        let slot = state.frame_req.clone();
+        let call_task = tokio::spawn(async move { call(&state, Op::ObserveFrame).await });
+        let tx = loop {
+            if let Some(tx) = slot.lock().unwrap().take() { break tx; }
+            tokio::task::yield_now().await;
+        };
+        tx.send(vec![0x89, b'P', b'N', b'G']).unwrap();
+        let answer = call_task.await.unwrap();
+        assert_eq!(answer.status, CallStatus::Ok);
+        let png = base64::engine::general_purpose::STANDARD
+            .decode(answer.body["png_base64"].as_str().unwrap()).unwrap();
+        assert_eq!(png, vec![0x89, b'P', b'N', b'G']);
+    }
+
+    #[tokio::test]
+    async fn frame_is_unavailable_when_the_render_thread_drops_the_request() {
+        let state = empty_state();
+        let slot = state.frame_req.clone();
+        let call_task = tokio::spawn(async move { call(&state, Op::ObserveFrame).await });
+        loop {
+            if slot.lock().unwrap().take().is_some() { break; }
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(call_task.await.unwrap().status, CallStatus::Unavailable);
+    }
 
     async fn spells_json(state: OpState) -> serde_json::Value {
         call(&state, Op::ObserveSpells).await.body
@@ -1266,3 +1368,23 @@ mod server_pushed_roster_completeness_939_1073 {
 /// the end. **Keep it last.**
 #[cfg(test)]
 pub(crate) const GUARD_REACH_SENTINEL_OBSERVE: u8 = 0;
+
+#[cfg(test)]
+mod characters_tests_1238 {
+    use crate::ops::testkit::{call_wire, empty_state, set_gs};
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn lists_the_characters_received_at_login() {
+        let state = empty_state();
+        let r = call_wire(&state, "observe.characters", None).await;
+        assert_eq!(r.body["characters"], json!([]));
+        set_gs(&state, |gs| {
+            gs.player_name = "Ann".into();
+            gs.characters = vec![eqoxide_core::game_state::CharacterEntry { name: "Ann".into(), level: 30, ..Default::default() }];
+        });
+        let r = call_wire(&state, "observe.characters", None).await;
+        assert_eq!(r.body["current"], "Ann");
+        assert_eq!(r.body["characters"][0]["level"], 30);
+    }
+}

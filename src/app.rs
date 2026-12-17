@@ -403,6 +403,8 @@ pub struct App {
     /// view→model `CommandState`), so `App` holds the slot itself rather than reaching through
     /// `self.acts.command`. The DERIVED heading it implies is computed render-side (`manual_wish`).
     manual_move:        crate::ipc::ManualMoveReq,
+    /// The pending `observe.frame` capture, serviced in `submit_frame`.
+    frame_req:          crate::ipc::FrameReq,
     camera_initialized: bool,
     /// Zone-in orchestration: the one-shot reground armed on every zone change, which settles the
     /// player onto the NEAREST floor (above or below) on the first frame with loaded collision —
@@ -487,6 +489,9 @@ pub struct App {
     /// Offline testzone mode — bypasses EQ server entirely.
     #[allow(dead_code)]
     testzone_mode: bool,
+    /// Running without a window or GPU (`--headless`). `gpu` stays `None` for the whole run, which
+    /// is a deliberate state here rather than "the renderer has not initialised yet".
+    headless: bool,
     /// Set by every shutdown path (POST /exit, OP_GMKick). Observed in `about_to_wait` to exit the
     /// winit event loop on the MAIN thread, so winit tears down its Wayland clipboard worker cleanly
     /// — instead of a background thread calling `process::exit()` and racing that teardown (SIGSEGV).
@@ -549,6 +554,19 @@ pub struct App {
     /// The window system: registry-driven windows, per-character layout
     /// persistence, icon atlases, chat state (#162).
     ui_state: crate::ui::UiState,
+    /// Zone music, positional ambience and effects (#226). `None` when `--headless`: no output
+    /// device is opened and no audio assets are read. Without a device it is a silent no-op.
+    audio: Option<eqoxide_audio::AudioSystem>,
+    /// When the audio settings last changed in the UI and have not been written to disk yet.
+    audio_dirty_since: Option<std::time::Instant>,
+    /// The newest combat/spell sound cue already played (`GameState::sound_cues`).
+    last_sound_seq: u64,
+    /// The player's own movement sounds, the loot window's last state, and the rain's thunder.
+    footsteps: eqoxide_core::footsteps::Footsteps,
+    creature_voices: eqoxide_core::creature_voice::CreatureVoices,
+    dice: eqoxide_core::creature_voice::Dice,
+    loot_was_open: bool,
+    thunder: eqoxide_core::thunder::Thunder,
     /// Asset-sync progress fraction (0.0–1.0) shown on the loading screen; None when not syncing.
     sync_progress: std::sync::Arc<std::sync::Mutex<Option<f32>>>,
     /// Set to Some(Ok(())) when the common-model sync finishes, Some(Err(LoaderFailure)) on failure
@@ -575,6 +593,8 @@ pub struct AppStartupConfig {
     pub models_path:    std::path::PathBuf,
     pub character_name: String,
     pub testzone_mode:  bool,
+    /// No window or GPU: [`App::run_headless`] drives the simulation instead of the winit loop.
+    pub headless:       bool,
     pub eq_ui_dir:      Option<String>,
     pub shutdown:       std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
@@ -614,10 +634,11 @@ impl App {
         asset_server: AssetServerConfig,
     ) -> Self {
         let AppStartupConfig {
-            models_path, character_name, testzone_mode, eq_ui_dir, shutdown,
+            models_path, character_name, testzone_mode, headless, eq_ui_dir, shutdown,
         } = config;
         let crate::ipc::CameraSlots {
             manual_move,
+            frame_req,
         } = camera;
         let crate::ipc::ControllerSlots { controller_view, pos_correction } = controller;
         let ZoneHandles { shared_collision, zone_assets } = zone;
@@ -658,6 +679,7 @@ impl App {
             last_moved_at:     std::time::Instant::now(),
             camera: CameraState::new([0.0, 0.0, 0.0], 0.0),
             manual_move,
+            frame_req,
             camera_initialized: false,
             zone_in: crate::zone_in::ZoneIn::default(),
             last_frame_time: std::time::Instant::now(),
@@ -696,7 +718,21 @@ impl App {
             vert_vel:  0.0,
             on_ground: true,
             testzone_mode,
+            headless,
             show_debug: false,
+            audio: (!headless).then(|| {
+                eqoxide_audio::AudioSystem::new(
+                    crate::asset_sync::CacheDirs::resolve().models_dir(),
+                    ui_state.audio,
+                )
+            }),
+            audio_dirty_since: None,
+            last_sound_seq: 0,
+            footsteps: Default::default(),
+            creature_voices: Default::default(),
+            dice: Default::default(),
+            loot_was_open: false,
+            thunder: Default::default(),
             ui_state,
             sync_progress: Arc::new(Mutex::new(None)),
             sync_done:     Arc::new(Mutex::new(None)),
@@ -819,7 +855,7 @@ impl App {
 
     fn reload_zone(&mut self) {
         let zone_name = self.scene.zone.clone();
-        if self.gpu.is_none() {
+        if self.gpu.is_none() && !self.headless {
             // No renderer yet, so no load will be started — and nothing else will ever move the
             // state off `Pending`. Say so terminally rather than leaving an agent to poll forever.
             *eqoxide_zone_geometry::zone_assets::lock_state(&self.zone_assets) =
@@ -865,6 +901,8 @@ impl App {
         let url  = self.asset_server_url.clone();
         let user = self.asset_user.clone();
         let pass = self.asset_pass.clone();
+        // Headless runs never play audio, so they never download it.
+        let want_audio = !self.headless;
 
         *load_status.lock().unwrap() = "Connecting to asset server…".to_string();
 
@@ -900,6 +938,14 @@ impl App {
             let loaded = (|| -> anyhow::Result<assets::ZoneAssets> {
                 // One login covers BOTH sets below.
                 let sync = crate::asset_sync::AssetSync::login(&url, &user, &pass)?;
+                // Zone music + positional ambience (#226). Best-effort and BEFORE the geometry
+                // sync, so a zone whose geometry fails to load (e.g. an EQG zone the server has
+                // not baked) still gets its sound.
+                if want_audio && eqoxide_audio::is_safe_zone_name(&zone_name) {
+                    for set in [format!("sound/{zone_name}"), format!("music/{zone_name}")] {
+                        let _ = crate::asset_sync::sync_set(&sync, &set, &cache, &mut |_| {});
+                    }
+                }
                 set_status("Verifying zone assets…");
                 let dl_status = load_status.clone();
                 crate::asset_sync::sync_set(&sync, &format!("zone/{zone_name}"), &cache, &mut |p| {
@@ -1014,6 +1060,7 @@ impl App {
             return;   // `loading` stays true: the CURRENT zone's own load is still in flight.
         }
 
+
         // Path for this zone's door/object models — from the asset-server cache ("zonedoors/<zone>"
         // set), as a pre-baked GLB. Best-effort: if absent, load_door_models falls back to boxes.
         let cache_models = crate::asset_sync::CacheDirs::resolve().models_dir();
@@ -1057,6 +1104,90 @@ impl App {
         self.zone_map  = load.zone_map;
         self.loading   = false;
         *self.load_status.lock().unwrap() = String::new();
+    }
+
+    /// Apply UI audio edits (persisted once they settle) and advance positional ambience.
+    fn update_audio(&mut self, dt: f32) {
+        let Some(audio) = &mut self.audio else { return };
+        // Sound follows the session: silent while the link is down, and a zone's music starts once
+        // that zone has finished loading (its sound sets sync ahead of the geometry reply).
+        if self.scene.disconnected {
+            audio.leave_zone();
+        } else if !self.loading && !self.current_zone.is_empty() {
+            audio.enter_zone(&self.current_zone);
+        }
+        if self.ui_state.audio != audio.settings() {
+            audio.set_settings(self.ui_state.audio);
+            self.audio_dirty_since = Some(std::time::Instant::now());
+        }
+        // A slider drag changes the value every frame; write once it has been still for a second.
+        if self.audio_dirty_since.is_some_and(|t| t.elapsed() > std::time::Duration::from_secs(1)) {
+            audio.settings().save();
+            self.audio_dirty_since = None;
+        }
+        let gs = &self.game_state_view;
+        // Night for emitter day/night slots: the same dusk/dawn window the sky uses is not
+        // exposed, so use the EQ day/night convention (dark 19:00–06:00).
+        let night = self.scene.eq_clock.as_ref().is_some_and(|c| {
+            let h = c.hour_of_day();
+            !(6.0..19.0).contains(&h)
+        });
+        let listener = [gs.player_x, gs.player_y, gs.player_z];
+        audio.tick(dt, listener, night);
+        let present = !self.loading && !self.scene.disconnected;
+        let actors: Vec<_> = gs.world.entities.values()
+            .filter(|_| present)
+            .map(eqoxide_core::creature_voice::Actor::from_entity)
+            .collect();
+        let dice = &mut self.dice;
+        let attached = self.creature_voices.update(&actors, dt, &mut || dice.roll());
+        audio.set_attached(&attached, listener);
+        for cue in eqoxide_core::sound_cue::take_new(&gs.sound_cues, &mut self.last_sound_seq) {
+            audio.play_cue(&cue, listener);
+        }
+
+        // Sounds the app derives from what it sees each frame rather than from a packet. Heard at
+        // the player (no position), so they are at full volume on the Effects bus.
+        let local = |n| eqoxide_core::sound_cue::SoundCue {
+            seq: 0,
+            sound: eqoxide_core::sound_cue::CueSound::Number(n),
+            at: None,
+        };
+        if !self.loading && !self.scene.disconnected && !gs.player_dead {
+            let body = eqoxide_core::footsteps::Body {
+                pos: self.controller.pos,
+                vel_z: self.controller.vel_z,
+                on_ground: self.on_ground,
+                in_water: self.controller.in_water,
+                climbing: self.controller.climbing,
+            };
+            use eqoxide_core::footsteps::Heard;
+            match self.footsteps.update(body, dt) {
+                Some(Heard::Number(n)) => audio.play_cue(&local(n), listener),
+                Some(Heard::Racial(kind)) => {
+                    let sound = eqoxide_core::sound_cue::CueSound::Creature {
+                        race: gs.player_race_id,
+                        female: gs.player_gender == 1,
+                        kind,
+                    };
+                    audio.play_cue(&eqoxide_core::sound_cue::SoundCue { seq: 0, sound, at: None }, listener);
+                }
+                None => {}
+            }
+        }
+        if gs.loot_session_active != self.loot_was_open {
+            self.loot_was_open = gs.loot_session_active;
+            let n = if self.loot_was_open {
+                eqoxide_core::sound_cue::number::CHEST_OPEN
+            } else {
+                eqoxide_core::sound_cue::number::CHEST_CLOSE
+            };
+            audio.play_cue(&local(n), listener);
+        }
+        let raining = gs.world.weather.kind == eqoxide_core::weather::WeatherKind::Rain && gs.world.weather.intensity > 0;
+        if let Some(n) = self.thunder.update(dt, raining) {
+            audio.play_cue(&local(n), listener);
+        }
     }
 
     /// #595 review F3 — the "stuck in `pending` forever" backstop.
@@ -1344,6 +1475,42 @@ impl App {
         }
     }
 
+    /// Simulation tick period in `--headless` mode. Matches the ~60 fps the windowed loop runs
+    /// at while anything is happening, so the controller steps with the same `dt`.
+    const HEADLESS_TICK: std::time::Duration = std::time::Duration::from_millis(16);
+
+    /// Run the client with no window, GPU or event loop (`--headless`) until shutdown is requested
+    /// (POST /exit, OP_GMKick, signals set the same flag the winit loop watches).
+    ///
+    /// This is the SAME simulation the windowed loop runs, not a second implementation: each tick
+    /// calls `poll_external`, `render_frame` and the zone-load handlers exactly as `about_to_wait` /
+    /// `RedrawRequested` do. `render_frame` has always returned right after its simulation half when
+    /// `gpu` is `None`; headless simply keeps it that way for the whole run.
+    pub fn run_headless(&mut self) {
+        assert!(self.headless, "run_headless requires AppStartupConfig::headless");
+        tracing::info!("APP: --headless, no window or GPU; ticking at {:?}", Self::HEADLESS_TICK);
+        while !self.shutdown.load(std::sync::atomic::Ordering::Relaxed) {
+            let started = std::time::Instant::now();
+            self.headless_tick();
+            if let Some(rest) = Self::HEADLESS_TICK.checked_sub(started.elapsed()) {
+                std::thread::sleep(rest);
+            }
+        }
+    }
+
+    /// One headless tick: the non-rendering half of what the winit loop does per iteration.
+    fn headless_tick(&mut self) {
+        self.poll_external();
+        self.render_frame();
+        if mem::take(&mut self.pending_reload) {
+            self.reload_zone();
+        }
+        self.maybe_finish_load();
+        // There is no frame to read back. Dropping the sender answers `observe.frame` with its typed
+        // "unavailable" at once instead of leaving the caller to wait out its 10 s timeout.
+        drop(self.frame_req.lock().unwrap().take());
+    }
+
     /// Mark the app active (render at full rate for `ACTIVE_LINGER`) and request a redraw now. Called
     /// from input handlers and whenever `poll_external` finds pending work.
     fn wake(&mut self) {
@@ -1397,6 +1564,8 @@ impl App {
 
         // Still loading a zone, or a reload is queued → keep rendering the progress screen.
         if self.loading || self.pending_reload { activity = true; }
+        // a pending capture needs a frame to read back, so keep the loop rendering until it is taken
+        if self.frame_req.lock().is_ok_and(|slot| slot.is_some()) { activity = true; }
 
         // A pending server position correction (GM #summon, knockback, spell pushback, anti-cheat
         // snap) is consumed only inside the render frame (`pos_correction` handler → controller
@@ -1454,6 +1623,7 @@ impl App {
         // Compute dt at the very top so it's available for animation before SceneState is built.
         let now = std::time::Instant::now();
         let dt  = (now - self.last_frame_time).as_secs_f32().min(0.1);
+        self.update_audio(dt);
         self.last_frame_time = now;
 
         // Wall-clock since the previous rendered frame, for the profile overlay's "frame" / fps line.
@@ -1757,12 +1927,16 @@ impl App {
         // the published view position is what the net thread streams to the server.
 
         // Determine A/D mode before the movement block so the heading block can use it.
-        let a_held = self.keys_held.contains(&KeyCode::KeyA);
-        let d_held = self.keys_held.contains(&KeyCode::KeyD);
-        let w_held = self.keys_held.contains(&KeyCode::KeyW);
-        let s_held = self.keys_held.contains(&KeyCode::KeyS);
-        let q_held = self.keys_held.contains(&KeyCode::KeyQ);
-        let e_held = self.keys_held.contains(&KeyCode::KeyE);
+        let mk = {
+            let layout = self.ui_state.layout();
+            crate::keybinds::MoveKeys::from_names(|id| layout.key_for(id))
+        };
+        let a_held = self.keys_held.contains(&mk.left);
+        let d_held = self.keys_held.contains(&mk.right);
+        let w_held = self.keys_held.contains(&mk.forward);
+        let s_held = self.keys_held.contains(&mk.back);
+        let q_held = self.keys_held.contains(&mk.strafe_left);
+        let e_held = self.keys_held.contains(&mk.strafe_right);
         // Rotate mode: LMB is up (not dragging camera). Strafe mode: LMB held.
         let rotating = !self.drag_active && (a_held || d_held);
         // Any manual movement key held. When true, the player's facing is driven by heading_target
@@ -1835,7 +2009,7 @@ impl App {
             if strafe_right { de -= right_e; dn -= right_n; }
             // Translate keys into a MoveIntent; the controller owns jump/gravity/collision/step-up.
             let wasd_active = de != 0.0 || dn != 0.0 || dz != 0.0;
-            let space = self.keys_held.contains(&KeyCode::Space);
+            let space = self.keys_held.contains(&mk.jump);
             // Manual-move / jump op escape hatch (#188): drive the controller like WASD for an
             // agent that is stuck. Active only while within its deadline; yields to
             // real keyboard input.
@@ -2116,6 +2290,7 @@ impl App {
         );
 
         let prof_render = crate::profiling::Stopwatch::start();
+        self.scene.hide_player = crate::camera_state::is_first_person(self.camera.radius);
         renderer.render_frame(&mut enc, &view, &self.scene, cam_eye, cam_target, dt);
         let dur_render = prof_render.elapsed();
 
@@ -2149,8 +2324,7 @@ impl App {
 
         // Submit — associated function avoids reborrowing self.
         let prof_submit = crate::profiling::Stopwatch::start();
-        renderer.queue.submit(std::iter::once(enc.finish()));
-        output.present();
+        Self::submit_frame(&self.frame_req, enc, output, renderer);
         let dur_submit = prof_submit.elapsed();
 
         // Record per-phase timings for the --profile HUD overlay (cheap; only blended when enabled).
@@ -2258,7 +2432,7 @@ impl App {
             if loading {
                 hud::draw_loading(ctx, current_zone, load_status, sync_progress);
             } else {
-                hud::draw_labels(ctx, scene, view_proj, screen_w, screen_h, cam_eye, collision);
+                hud::draw_labels(ctx, scene, view_proj, screen_w, screen_h, cam_eye, collision, ui_state.layout().combat_text);
                 ui_state.draw_all(ctx, screen_pts, scene, spells, acts, zone_min, zone_max, zone_map, zone_map_error, current_fps);
                 if show_debug {
                     hud::draw_debug_overlay(ctx, scene.player_pos, scene.player_heading, current_zone, corrections);
@@ -2302,6 +2476,51 @@ impl App {
             .get(&egui::ViewportId::ROOT)
             .map(|v| v.repaint_delay < std::time::Duration::from_millis(200))
             .unwrap_or(false)
+    }
+
+    /// Submits the finished frame and presents it. A pending `observe.frame` capture copies the
+    /// presented texture into a staging buffer first, then sends the PNG through the capture slot.
+    fn submit_frame(
+        frame_req: &crate::ipc::FrameReq,
+        mut encoder: wgpu::CommandEncoder,
+        output: wgpu::SurfaceTexture,
+        renderer: &mut EqRenderer,
+    ) {
+        let Some(tx) = frame_req.lock().unwrap().take() else {
+            renderer.queue.submit(std::iter::once(encoder.finish()));
+            output.present();
+            return;
+        };
+        let w = renderer.surface_config.width;
+        let h = renderer.surface_config.height;
+        let row_pitch = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT
+            * ((w * 4).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT));
+        let staging = renderer.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("frame_staging"),
+            size: (row_pitch * h) as u64,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        encoder.copy_texture_to_buffer(
+            output.texture.as_image_copy(),
+            wgpu::ImageCopyBuffer {
+                buffer: &staging,
+                layout: wgpu::ImageDataLayout {
+                    offset: 0, bytes_per_row: Some(row_pitch), rows_per_image: None,
+                },
+            },
+            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        );
+        renderer.queue.submit(std::iter::once(encoder.finish()));
+        output.present();
+        let slice = staging.slice(..);
+        slice.map_async(wgpu::MapMode::Read, |_| {});
+        renderer.device.poll(wgpu::Maintain::Wait);
+        // 1024 keeps window text readable in captures
+        let png = crate::frame_capture::encode_frame_png(
+            &slice.get_mapped_range(), w, h, row_pitch, renderer.surface_config.format, Some(1024),
+        );
+        let _ = tx.send(png);
     }
 }
 
@@ -2508,10 +2727,21 @@ impl ApplicationHandler for App {
                 if let PhysicalKey::Code(code) = event.physical_key {
                     match event.state {
                         ElementState::Pressed => {
+                            let mk = {
+                                let layout = self.ui_state.layout();
+                                crate::keybinds::MoveKeys::from_names(|id| layout.key_for(id))
+                            };
                             match code {
-                                KeyCode::KeyW | KeyCode::KeyA | KeyCode::KeyS | KeyCode::KeyD
-                                | KeyCode::KeyQ | KeyCode::KeyE | KeyCode::Space
-                                | KeyCode::ControlLeft | KeyCode::ControlRight => {
+                                // The Options window is waiting for a new movement key (#1239).
+                                _ if self.ui_state.is_capturing() => {
+                                    if code == KeyCode::Escape {
+                                        self.ui_state.capture_key("Escape");
+                                    } else if let Some(name) = crate::keybinds::bindable_name(code) {
+                                        self.ui_state.capture_key(name);
+                                    }
+                                }
+                                c if mk.is_bound(c)
+                                    || matches!(c, KeyCode::ControlLeft | KeyCode::ControlRight) => {
                                     self.keys_held.insert(code);
                                 }
                                 KeyCode::KeyR | KeyCode::F9 => {
@@ -4005,5 +4235,138 @@ mod render_loop_backoff_tests_895 {
         assert_eq!(retry.wake_interval(true), App::FRAME_INTERVAL,
             "one success must clear the whole run outright — a decrement would leave a surface that \
              alternates fail/succeed permanently backed off");
+    }
+}
+
+/// `--headless`: the simulation runs with no window, GPU or event loop.
+#[cfg(test)]
+mod headless_tests {
+    use super::*;
+    use std::sync::atomic::AtomicBool;
+
+    fn actions() -> crate::ui::Actions {
+        fn m<T>() -> Arc<Mutex<Option<T>>> { Arc::new(Mutex::new(None)) }
+        crate::ui::Actions {
+            command: eqoxide_command::CommandState::default(),
+            hail: m(), say: m(), chat_send: Arc::new(Mutex::new(Vec::new())),
+            dialogue_click: m(), sit: m(), move_item: m(), loot: m(), accept_task: m(),
+            cancel_task: m(), group_invite: m(), group_accept: m(), group_decline: m(),
+            group_leave: m(), group_kick: m(), group_make_leader: m(), camp_until: m(),
+        }
+    }
+
+    struct Rig {
+        app: App,
+        snapshot: crate::ipc::GameStateSnapshot,
+        view: crate::ipc::ControllerShared,
+        frame_req: crate::ipc::FrameReq,
+        zone_assets: eqoxide_zone_geometry::zone_assets::ZoneAssetStateShared,
+    }
+
+    /// A headless `App` whose asset server is an unreachable loopback port, so a zone load fails
+    /// fast and never touches a real network.
+    fn rig() -> Rig {
+        let snapshot: crate::ipc::GameStateSnapshot =
+            Arc::new(arc_swap::ArcSwap::from_pointee(GameState::new()));
+        let camera = crate::ipc::CameraSlots { manual_move: Default::default(), frame_req: Default::default() };
+        let controller = crate::ipc::ControllerSlots::default();
+        let (view, frame_req) = (controller.controller_view.clone(), camera.frame_req.clone());
+        let zone = ZoneHandles { shared_collision: Default::default(), zone_assets: Default::default() };
+        let zone_assets = zone.zone_assets.clone();
+        let app = App::new(
+            AppStartupConfig {
+                models_path: std::path::PathBuf::new(),
+                character_name: "Tester".into(),
+                testzone_mode: false,
+                headless: true,
+                eq_ui_dir: None,
+                shutdown: Arc::new(AtomicBool::new(false)),
+            },
+            camera,
+            controller,
+            zone,
+            SessionHandles {
+                game_state_snapshot: snapshot.clone(),
+                net_health: Arc::new(Mutex::new(crate::ipc::NetHealth::default())),
+                acts: actions(),
+                spells: Arc::new(Default::default()),
+            },
+            AssetServerConfig {
+                asset_server_url: "http://127.0.0.1:1".into(),
+                asset_user: "u".into(),
+                asset_pass: "p".into(),
+            },
+        );
+        Rig { app, snapshot, view, frame_req, zone_assets }
+    }
+
+    #[test]
+    fn a_tick_with_no_window_seeds_the_controller_from_the_spawn() {
+        let mut r = rig();
+        assert!(r.app.gpu.is_none() && r.app.window.is_none());
+        let mut gs = GameState::new();
+        gs.player_id = 7;
+        gs.player_x = 10.0;
+        gs.player_y = 20.0;
+        gs.player_z = 3.0;
+        r.snapshot.store(Arc::new(gs));
+        r.app.headless_tick();
+        assert!(r.app.camera_initialized, "the first spawn must initialise the player with no GPU");
+        let v = *r.view.lock().unwrap();
+        assert!(v.initialized, "the net streamer is gated on this");
+        assert_eq!([v.pos[0], v.pos[1]], [10.0, 20.0]);
+    }
+
+    #[test]
+    fn a_frame_request_is_answered_at_once_instead_of_timing_out() {
+        let mut r = rig();
+        let (tx, mut rx) = tokio::sync::oneshot::channel::<Vec<u8>>();
+        *r.frame_req.lock().unwrap() = Some(tx);
+        r.app.headless_tick();
+        assert!(r.frame_req.lock().unwrap().is_none(), "the slot must be drained");
+        assert!(matches!(rx.try_recv(), Err(tokio::sync::oneshot::error::TryRecvError::Closed)),
+            "the caller sees a closed channel (typed `unavailable`), not an eternal wait");
+    }
+
+    #[test]
+    fn a_zone_change_really_starts_a_load_with_no_renderer() {
+        // Windowed mode without a GPU fails the zone with "the renderer was not initialised"
+        // and starts no load. Headless is a deliberate no-GPU state: it must start one.
+        let mut r = rig();
+        let mut gs = GameState::new();
+        gs.player_id = 7;
+        gs.world.zone_name = "qeynos".into();
+        r.snapshot.store(Arc::new(gs));
+        r.app.headless_tick();
+        assert_eq!(r.app.load_gen, 1, "a loader thread must have been started");
+        // The unreachable asset server makes the load fail; wait for that verdict.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        loop {
+            r.app.headless_tick();
+            let st = eqoxide_zone_geometry::zone_assets::lock_state(&r.zone_assets).clone();
+            if let eqoxide_zone_geometry::zone_assets::ZoneAssetState::Failed { reason, .. } = st {
+                assert!(!reason.contains("renderer was not initialised"), "{reason}");
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "zone load never reported a verdict");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(!r.app.loading, "loading must clear once the verdict is in");
+    }
+
+    #[test]
+    fn headless_loads_no_audio() {
+        let mut r = rig();
+        assert!(r.app.audio.is_none(), "headless must not open an audio device or load sound");
+        // Ticking and a zone-entry path must not need it either.
+        r.app.update_audio(0.016);
+        r.app.headless_tick();
+    }
+
+    #[test]
+    fn run_headless_returns_when_shutdown_is_requested() {
+        let mut r = rig();
+        r.app.shutdown.store(true, std::sync::atomic::Ordering::Relaxed);
+        r.app.run_headless();
     }
 }

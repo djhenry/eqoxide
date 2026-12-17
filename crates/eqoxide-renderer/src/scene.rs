@@ -164,6 +164,13 @@ pub struct SceneState {
     pub player_dead: bool,
     /// Who last killed the player — shown on the HUD death overlay (#284).
     pub killed_by: String,
+    /// Own spawn id, so floating text aimed at the player can be anchored to `player_pos`.
+    pub player_id: u32,
+    /// Floating combat numbers still on screen (#1241).
+    pub floating_text: Vec<eqoxide_core::game_state::FloatingText>,
+    /// First-person view: the local character's body is not drawn (#1240). Set by the app from the
+    /// camera zoom each frame, not derived from `GameState`.
+    pub hide_player: bool,
     pub zone_id: u16,
     /// Distance fog for the current zone (eqoxide#517), `None` = no fog (respect the zone's
     /// actual OP_NewZone values — see `GameState::zone_fog`).
@@ -454,6 +461,10 @@ impl SceneState {
             loot_active: gs.loot_session_active,
             player_dead: gs.player_dead,
             killed_by: gs.killed_by.clone(),
+            player_id: gs.player_id,
+            floating_text: gs.floating_text.iter()
+                .filter(|f| f.born.elapsed() < eqoxide_core::game_state::FLOATING_TEXT_LIFETIME).cloned().collect(),
+            hide_player: false,
             zone_id: gs.world.zone_id,
             zone_fog: gs.world.zone_fog,
             eq_clock: gs.world.eq_clock,
@@ -488,6 +499,7 @@ mod tests {
         gs.strategy = "Attacking".into();
 
         gs.upsert_entity(Entity {
+            walkspeed: 0.0,
             spawn_id: 42,
             name: "a gnoll".into(),
             level: 4,
@@ -496,7 +508,7 @@ mod tests {
             hp_pct: 61.0,
             cur_hp: 61,
             max_hp: 100,
-            race: "GNL".into(),
+            race: "GNL".into(), race_id: 0,
             heading: 0.0,
             dead: false,
             equipment: [0; 9], equipment_tint: [[0; 3]; 9], gender: 0, helm: 0, showhelm: 0, is_boat: false, flymode: 0, npc_tint_index: 0, motion: eqoxide_core::entity_motion::EntityMotion::default(), untargetable: false,
@@ -600,6 +612,7 @@ mod tests {
     fn billboard_pos_coordinate_mapping() {
         let mut gs = GameState::new();
         gs.upsert_entity(Entity {
+            walkspeed: 0.0,
             spawn_id: 1,
             name: "test".into(),
             level: 1,
@@ -610,7 +623,7 @@ mod tests {
             hp_pct: 100.0,
             cur_hp: 100,
             max_hp: 100,
-            race: String::new(),
+            race: String::new(), race_id: 0,
             heading: 0.0,
             dead: false,
             equipment: [0; 9], equipment_tint: [[0; 3]; 9], gender: 0, helm: 0, showhelm: 0, is_boat: false, flymode: 0, npc_tint_index: 0, motion: eqoxide_core::entity_motion::EntityMotion::default(), untargetable: false,
@@ -641,6 +654,7 @@ mod tests {
         let mut gs = sample_state();
         // Add a second entity that is NOT the target
         gs.upsert_entity(Entity {
+            walkspeed: 0.0,
             spawn_id: 99,
             name: "bystander".into(),
             level: 2,
@@ -649,7 +663,7 @@ mod tests {
             hp_pct: 100.0,
             cur_hp: 100,
             max_hp: 100,
-            race: String::new(),
+            race: String::new(), race_id: 0,
             heading: 0.0,
             dead: false,
             equipment: [0; 9], equipment_tint: [[0; 3]; 9], gender: 0, helm: 0, showhelm: 0, is_boat: false, flymode: 0, npc_tint_index: 0, motion: eqoxide_core::entity_motion::EntityMotion::default(), untargetable: false,
@@ -671,9 +685,10 @@ mod tests {
     fn from_game_state_propagates_equipment() {
         let mut gs = GameState::new();
         let mut e = Entity {
+            walkspeed: 0.0,
             spawn_id: 5, name: "x".into(), level: 1, is_npc: true,
             x: 0.0, y: 0.0, z: 0.0, hp_pct: 100.0, cur_hp: 1, max_hp: 1,
-            race: "HUM".into(), heading: 0.0, dead: false,
+            race: "HUM".into(), race_id: 0, heading: 0.0, dead: false,
             equipment: [0; 9], equipment_tint: [[0; 3]; 9], gender: 0, helm: 0, showhelm: 0, is_boat: false, flymode: 0, npc_tint_index: 0, motion: eqoxide_core::entity_motion::EntityMotion::default(), untargetable: false,
             face: 0, hairstyle: 0, haircolor: 0,
             pose: Pose::Standing, gait: None,
@@ -691,9 +706,10 @@ mod tests {
         let mut gs = GameState::new();
         gs.player_gender = 1; // female player
         let e = Entity {
+            walkspeed: 0.0,
             spawn_id: 5, name: "x".into(), level: 1, is_npc: true,
             x: 0.0, y: 0.0, z: 0.0, hp_pct: 100.0, cur_hp: 1, max_hp: 1,
-            race: "HUM".into(), heading: 0.0, dead: false,
+            race: "HUM".into(), race_id: 0, heading: 0.0, dead: false,
             equipment: [0; 9], equipment_tint: [[0; 3]; 9], gender: 1, helm: 0, showhelm: 0, is_boat: false, flymode: 0, npc_tint_index: 0, motion: eqoxide_core::entity_motion::EntityMotion::default(), untargetable: false,
             face: 0, hairstyle: 0, haircolor: 0,
             pose: Pose::Standing, gait: None,
@@ -738,9 +754,10 @@ mod tests {
 
     fn attacker_entity(spawn_id: u32, x: f32, y: f32, heading: f32) -> Entity {
         Entity {
+            walkspeed: 0.0,
             spawn_id, name: "an_orc".into(), level: 5, is_npc: true,
             x, y, z: 0.0, hp_pct: 90.0, cur_hp: 90, max_hp: 100,
-            race: "ORC".into(), heading, dead: false,
+            race: "ORC".into(), race_id: 0, heading, dead: false,
             equipment: [0; 9], equipment_tint: [[0; 3]; 9], gender: 0, helm: 0, showhelm: 0, is_boat: false, flymode: 0, npc_tint_index: 0, motion: eqoxide_core::entity_motion::EntityMotion::default(), untargetable: false,
             face: 0, hairstyle: 0, haircolor: 0,
             pose: Pose::Standing, gait: None,

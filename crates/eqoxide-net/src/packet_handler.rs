@@ -69,10 +69,24 @@ pub fn apply_packet(gs: &mut GameState, packet: &AppPacket) {
         OP_SKILL_UPDATE         => apply_skill_update(gs, p),
         OP_GROUP_UPDATE_B       => apply_group_update_b(gs, p),
         OP_GROUP_UPDATE         => apply_group_join(gs, p),
+        OP_RAID_UPDATE          => apply_raid_update(gs, p),
         OP_GROUP_DISBAND_YOU    => apply_group_disband_you(gs, p),
         OP_GROUP_DISBAND_OTHER  => apply_group_disband_other(gs, p),
         OP_GROUP_LEADER_CHANGE  => apply_group_leader_change(gs, p),
         OP_GROUP_INVITE         => apply_group_invite(gs, p),
+        OP_REZZ_REQUEST         => apply_rez_request(gs, p),
+        OP_SEND_CHAR_INFO       => gs.characters = parse_char_list(p),
+        OP_INSPECT_ANSWER       => apply_inspect_answer(gs, p),
+        OP_GROUND_SPAWN         => apply_ground_spawn(gs, p),
+        OP_CLICK_OBJECT         => apply_click_object(gs, p),
+        OP_CONSENT_RESPONSE     => apply_consent_response(gs, p),
+        OP_REQUEST_DUEL         => apply_duel_request(gs, p),
+        OP_DUEL_ACCEPT          => apply_duel_accept(gs, p),
+        OP_BIND_WOUND           => apply_bind_wound(gs, p),
+        OP_ASSIST               => apply_assist_reply(gs, p),
+        OP_RANDOM_REPLY         => apply_random_reply(gs, p),
+        OP_TRADESKILL_COMBINE   => gs.push_event("tradeskill", "combine_done", "", false,
+            "the server finished the combine; see observe.inventory and observe.messages for the result"),
         OP_GROUP_ACKNOWLEDGE    => apply_group_acknowledge(gs, p),
         OP_CHAR_INVENTORY       => apply_char_inventory(gs, p),
         OP_ITEM_PACKET          => apply_item_packet(gs, p),
@@ -116,6 +130,8 @@ pub fn apply_packet(gs: &mut GameState, packet: &AppPacket) {
         OP_MANA_CHANGE          => apply_mana_change(gs, p),
         OP_ENDURANCE_UPDATE     => apply_endurance_update(gs, p),
         OP_MEMORIZE_SPELL       => apply_memorize_spell(gs, p),
+        OP_DELETE_SPELL         => apply_delete_spell(gs, p),
+        OP_SWAP_SPELL           => apply_swap_spell(gs, p),
         OP_INTERRUPT_CAST       => apply_interrupt_cast(gs, p),
         OP_READ_BOOK            => apply_read_book(gs, p),
         OP_GUILD_LIST           => apply_guild_list(gs, p),
@@ -180,6 +196,25 @@ fn apply_animation(gs: &mut GameState, p: &[u8]) {
     if (1..=9).contains(&action) {
         gs.combat_anims.insert(spawnid, (action, std::time::Instant::now()));
     }
+    raise_animation_sound(gs, spawnid, action);
+}
+
+/// The swing, shot or cast sound of a spawn playing server animation `code` (#226).
+fn raise_animation_sound(gs: &mut GameState, id: u32, code: u8) {
+    use eqoxide_core::creature_sound::{animation_has_sound, CreatureSound};
+    if !animation_has_sound(code) { return; }
+    let local = id != 0 && id == gs.player_id;
+    let (race, female, equipment) = if local {
+        (gs.player_race_id, gs.player_gender == 1, gs.player_equipment)
+    } else {
+        match gs.world.entities.get(&id) {
+            Some(e) if !e.dead => (e.race_id, e.gender == 1, e.equipment),
+            _ => return,
+        }
+    };
+    let at = gs.spawn_pos(id);
+    let kind = CreatureSound::Animation { code, primary: equipment[7], secondary: equipment[8], local };
+    gs.push_creature_sound(race, female, kind, at);
 }
 
 // ── Native Task-system quest log (OP_TaskDescription / OP_TaskActivity / OP_CompletedTasks) ──────
@@ -694,6 +729,50 @@ fn apply_group_join(gs: &mut GameState, p: &[u8]) {
     gs.log_msg("group", &format!("{member_name} joined the group"));
 }
 
+/// OP_RaidUpdate (#1230): raid create/add/remove/leader/disband, plus the invite. We are in the raid
+/// from the server's `Create` until our own name is removed or the raid disbands.
+fn apply_raid_update(gs: &mut GameState, p: &[u8]) {
+    use crate::protocol::RaidUpdate as U;
+    let Some(u) = crate::protocol::parse_raid_update(p) else { return };
+    match u {
+        U::Create { leader } => {
+            gs.raid_members.clear();
+            gs.raid_invite = None;
+            gs.push_event("raid", "joined", &leader, false, &format!("You joined {leader}'s raid"));
+            gs.raid_leader = leader;
+        }
+        U::Add { name, group, class, level, group_leader } => {
+            if name.is_empty() { return; }
+            let is_new = !gs.raid_members.contains_key(&name);
+            gs.raid_members.insert(name.clone(), eqoxide_core::game_state::RaidMember {
+                name: name.clone(), group, class, level, group_leader });
+            if is_new { gs.push_event("raid", "member_joined", &name, false, &format!("{name} joined the raid")); }
+        }
+        U::Remove { name } if name.eq_ignore_ascii_case(&gs.player_name) => {
+            gs.raid_members.clear();
+            gs.raid_leader.clear();
+            gs.push_event("raid", "left", "", false, "You left the raid");
+        }
+        U::Remove { name } => {
+            if gs.raid_members.remove(&name).is_some() {
+                gs.push_event("raid", "member_left", &name, false, &format!("{name} left the raid"));
+            }
+        }
+        U::Disband | U::NoRaid => {
+            if !gs.raid_members.is_empty() || !gs.raid_leader.is_empty() {
+                gs.push_event("raid", "disbanded", "", false, "The raid was disbanded");
+            }
+            gs.raid_members.clear();
+            gs.raid_leader.clear();
+        }
+        U::Invited { by } => {
+            gs.push_event("raid", "invited", &by, true, &format!("{by} invited you to a raid"));
+            gs.raid_invite = Some(by);
+        }
+        U::MakeLeader { leader } => gs.raid_leader = leader,
+    }
+}
+
 /// OP_GroupDisbandYou — the server telling US we left/were kicked/the group disbanded. 148-byte
 /// common GroupGeneric_Struct, but we don't need its fields — the opcode alone means "clear
 /// everything".
@@ -794,6 +873,45 @@ fn apply_group_invite(gs: &mut GameState, p: &[u8]) {
     gs.log_msg("group", &format!("{inviter_name} invited you to a group"));
 }
 
+/// OP_InspectAnswer (received): kept only when it answers the inspection we are waiting on, so an
+/// unsolicited or stale answer cannot masquerade as the result of the current request (#1235).
+fn apply_inspect_answer(gs: &mut GameState, p: &[u8]) {
+    let Some(r) = parse_inspect_answer(p) else { return };
+    if gs.inspect_pending != Some(r.target_id) { return; }
+    gs.inspect_pending = None;
+    gs.inspect_result = Some(r);
+}
+
+/// OP_RezzRequest (received) — someone cast a resurrection on our corpse; held until answered by
+/// `interact.rez`. A packet that is not a whole `Resurrect_Struct` is dropped: the server would
+/// reject the answer built from it.
+fn apply_rez_request(gs: &mut GameState, p: &[u8]) {
+    let Some(offer) = parse_rez_offer(p) else { return };
+    let msg = format!("{} offers to resurrect you", offer.rezzer);
+    gs.push_event("rez", "offered", &offer.rezzer, true, &msg);
+    gs.log_msg("rez", &msg);
+    gs.rez_offer = Some(offer);
+}
+
+/// OP_GroundSpawn (received) — the server placed an object: a ground item, a forge, scenery. A
+/// repeat of a known `drop_id` replaces it. A malformed packet is dropped (#1229).
+fn apply_ground_spawn(gs: &mut GameState, p: &[u8]) {
+    if let Some(obj) = parse_ground_spawn(p) {
+        gs.ground_objects.insert(obj.drop_id, obj);
+    }
+}
+
+/// OP_ClickObject (received) — the server removed an object: someone picked it up, or it decayed.
+/// A `drop_id` of 0 is a pickup the server refused and removes nothing. Only an object we knew of
+/// raises an event, so a stray removal is silent (#1229).
+fn apply_click_object(gs: &mut GameState, p: &[u8]) {
+    let Some(id) = parse_click_object_removal(p) else { return };
+    if let Some(obj) = gs.ground_objects.remove(&id) {
+        let text = format!("{} (object {id}) is gone", obj.name);
+        gs.push_event("ground", "removed", &obj.name, false, &text);
+    }
+}
+
 /// OP_GroupAcknowledge — 4-byte, no fields. Server→client only; purely a "you joined" UI trigger.
 fn apply_group_acknowledge(gs: &mut GameState, _p: &[u8]) {
     gs.push_ack(ServerAck::GroupJoined);
@@ -853,7 +971,8 @@ fn apply_char_inventory(gs: &mut GameState, p: &[u8]) {
     gs.inventory_received = true;
     if item_count == 0 { return; }
     let mut off = 4usize;
-    let mut items = Vec::with_capacity(item_count);
+    // `item_count` is an unvalidated wire u32: cap the pre-allocation (the loop breaks on short data).
+    let mut items = Vec::with_capacity(item_count.min(4096));
     for _ in 0..item_count {
         if off >= p.len() { break; }
         let Some((item, consumed)) = crate::item::parse_rof2_item(&p[off..]) else {
@@ -1015,6 +1134,7 @@ fn apply_shop_player_buy(gs: &mut GameState, p: &[u8]) {
     let msg = format!("Bought item (slot {itemslot}) x{quantity} for {price}c");
     gs.log_msg("merchant", &msg);
     gs.push_event("merchant", "bought", "", true, &msg);
+    gs.push_sound(eqoxide_core::sound_cue::number::BUY, None);
     tracing::info!("EQ: buy confirmed — itemslot={itemslot} qty={quantity} price={price}");
 
     // The server HAS taken the coin (TakeMoneyFromPP). If our local snapshot can't cover the price
@@ -1123,11 +1243,15 @@ fn apply_completed_tasks(gs: &mut GameState, p: &[u8]) {
     // Each entry is at least 9 bytes (task_id u32 + empty-title null byte + completed_time u32);
     // clamp so a malformed/truncated count can't spin the loop needlessly.
     let count = r.try_u32().unwrap_or(0).min((p.len() as u32 / 9).max(1));
+    let mut finished = false;
     for _ in 0..count {
         let Some(task_id) = r.try_u32() else { break; };
         let Some(title) = r.try_cstr() else { break; };
         let Some(completed_time) = r.try_u32() else { break; };
         if task_id == 0 { continue; }
+        // A task we knew as active that now shows as completed was just finished; the same list also
+        // arrives as history at login (no active entry, or already completed), which stays quiet.
+        finished |= gs.tasks.get(&task_id).is_some_and(|t| t.status == eqoxide_core::game_state::TaskStatus::Active);
         let task = gs.tasks.entry(task_id).or_insert_with(|| eqoxide_core::game_state::ActiveTask {
             task_id, ..Default::default()
         });
@@ -1139,6 +1263,9 @@ fn apply_completed_tasks(gs: &mut GameState, p: &[u8]) {
         } else {
             gs.completed_task_history.push(eqoxide_core::game_state::CompletedTaskEntry { task_id, title, completed_time });
         }
+    }
+    if finished {
+        gs.push_sound(eqoxide_core::sound_cue::number::QUEST_DONE, None);
     }
 }
 
@@ -1724,6 +1851,7 @@ fn apply_player_profile(gs: &mut GameState, payload: &[u8]) {
         gs.player_gender = gender;
         let race_code = eq_race_to_code(race).to_string();
         if !race_code.is_empty() { gs.player_race = race_code; }
+        gs.player_race_id = race;
         let cls = class_name(class_id);
         if !cls.is_empty() { gs.player_class = cls.to_string(); }
         if (1..=65).contains(&level) { gs.player_level = level; }
@@ -1849,6 +1977,7 @@ pub fn apply_begin_cast(gs: &mut GameState, p: &[u8]) {
         // Sets gs.casting AND pushes a `combat`/`cast_begin` event — casting used to be tracked
         // purely internally, so an agent had no way to learn the cast had even started. (eqoxide#348)
         gs.begin_cast(spell_id, cast_ms);
+        gs.push_spell_sound(spell_id, false, None);
     }
 }
 
@@ -1904,6 +2033,24 @@ pub fn apply_mana_change(gs: &mut GameState, p: &[u8]) {
     // memorized gem while the player is not casting at all — arming on those would invent a burst
     // of phantom cast outcomes. `end_cast_unexplained` no-ops when nothing is casting.
     gs.end_cast_unexplained();
+}
+
+/// OP_DeleteSpell reply (#1237): the server echoes our request with `success` set. Memorized gems
+/// are not touched by the server, so they are left alone here too.
+fn apply_delete_spell(gs: &mut GameState, p: &[u8]) {
+    let Some((slot, ok)) = parse_delete_spell(p) else { return };
+    if ok {
+        gs.push_event("spellbook", "deleted", &slot.to_string(), true, &format!("Deleted the spell in book slot {slot}"));
+    } else {
+        gs.push_event("spellbook", "delete_failed", &slot.to_string(), true, &format!("Book slot {slot} was already empty"));
+    }
+}
+
+/// OP_SwapSpell echo (#1237). The server echoes the request with no success flag, so this means
+/// "the server answered", not proof that the books were swapped.
+fn apply_swap_spell(gs: &mut GameState, p: &[u8]) {
+    let Some((from, to)) = parse_swap_spell(p) else { return };
+    gs.push_event("spellbook", "swapped", &from.to_string(), true, &format!("Swapped book slots {from} and {to}"));
 }
 
 pub fn apply_memorize_spell(gs: &mut GameState, p: &[u8]) {
@@ -1992,6 +2139,77 @@ fn cast_outcome_for_string_id(string_id: u32) -> Option<&'static str> {
     }
 }
 
+/// OP_ConsentResponse (#1234): a corpse-consent grant or revoke, for the owner and the grantee both.
+/// The server sends no text, so the message is built here.
+fn apply_consent_response(gs: &mut GameState, p: &[u8]) {
+    let Some(r) = crate::protocol::parse_consent_response(p) else { return };
+    let me = gs.player_name.clone();
+    let kind = if r.granted { "granted" } else { "revoked" };
+    let zone = if r.zone.is_empty() { String::new() } else { format!(" in {}", r.zone) };
+    let text = match (r.granted, r.owner.eq_ignore_ascii_case(&me)) {
+        (true, true) => format!("{} may now drag and loot your corpse{zone}", r.grantee),
+        (false, true) => format!("{} may no longer drag or loot your corpse{zone}", r.grantee),
+        (true, false) => format!("{} gave you permission to drag and loot their corpse{zone}", r.owner),
+        (false, false) => format!("{} withdrew your permission over their corpse{zone}", r.owner),
+    };
+    let who = if r.owner.eq_ignore_ascii_case(&me) { r.grantee } else { r.owner };
+    gs.push_event("consent", kind, &who, r.granted, &text);
+}
+
+fn entity_name(gs: &GameState, id: u32) -> String {
+    gs.world.entities.get(&id).map(|e| e.name.clone()).unwrap_or_else(|| format!("spawn {id}"))
+}
+
+/// OP_RequestDuel (#1234) arriving at us. The server forwards a challenge with both fields naming
+/// the challenger (`Handle_OP_RequestDuel` sets `duel_target = duel_initiator`), and it sends the
+/// same shape to a challenger as the preface to an accept, with both fields naming the accepter.
+/// The two are told apart by our own state: while we have an outgoing challenge to that player the
+/// packet is the accept echo, otherwise it is a challenge. A declined challenge clears
+/// `duel_outgoing` via `note_duel_declined`, so that player's own challenge then gets through.
+fn apply_duel_request(gs: &mut GameState, p: &[u8]) {
+    let Some((challenger, _)) = crate::protocol::parse_duel_pair(p) else { return };
+    if challenger == 0 || challenger == gs.player_id || gs.duel_opponent.is_some() { return; }
+    if gs.duel_outgoing == Some(challenger) { return; }
+    gs.duel_challenger = Some(challenger);
+    let name = entity_name(gs, challenger);
+    gs.push_event("duel", "challenged", &name, true, &format!("{name} challenges you to a duel"));
+}
+
+/// String id 1383 (`DUEL_DECLINE`, "%1 has declined your challenge to duel to the death."): the
+/// server's only word to a challenger that the challenge was declined.
+const DUEL_DECLINE_STRING_ID: u32 = 1383;
+
+/// Our outgoing challenge was declined: forget it and say so.
+fn note_duel_declined(gs: &mut GameState, name_arg: Option<&str>) {
+    let Some(id) = gs.duel_outgoing.take() else { return };
+    let name = match name_arg {
+        Some(n) if !n.is_empty() => n.to_string(),
+        _ => entity_name(gs, id),
+    };
+    gs.push_event("duel", "declined", &name, false, &format!("{name} declined your duel challenge"));
+}
+
+/// OP_DuelAccept (#1234): the duel is on. The opponent is whichever id is not ours.
+fn apply_duel_accept(gs: &mut GameState, p: &[u8]) {
+    let Some((a, b)) = crate::protocol::parse_duel_pair(p) else { return };
+    let opponent = if a == gs.player_id { b } else { a };
+    if opponent == 0 { return; }
+    gs.duel_challenger = None;
+    gs.duel_outgoing = None;
+    gs.duel_opponent = Some(opponent);
+    let name = entity_name(gs, opponent);
+    gs.push_event("duel", "started", &name, true, &format!("Your duel with {name} has begun"));
+}
+
+/// The server sends no duel-end packet; a duel ends when either duelist dies.
+fn end_duel_on_death(gs: &mut GameState, dead: u32) {
+    let Some(opp) = gs.duel_opponent else { return };
+    if dead != opp && dead != gs.player_id { return; }
+    let name = entity_name(gs, opp);
+    gs.duel_opponent = None;
+    gs.push_event("duel", "ended", &name, false, &format!("Your duel with {name} is over"));
+}
+
 /// RoF2 Death_Struct wire layout (eq_packet_structs.h — no ENCODE in rof2.cpp so server sends raw):
 ///   /*000*/ uint32 spawn_id     — dying entity's spawn id
 ///   /*004*/ uint32 killer_id
@@ -2004,6 +2222,10 @@ fn cast_outcome_for_string_id(string_id: u32) -> Option<&'static str> {
 /// (Note: rof2_structs.h swaps attack_skill/bindzoneid at offsets 12/20 vs eq_packet_structs.h,
 /// but since OP_Death has no encode, the wire always uses the eq_packet_structs.h ordering.)
 pub fn apply_death(gs: &mut GameState, payload: &[u8]) {
+    if payload.len() >= SIZE_DEATH {
+        let dead = unsafe { safe_read::<Death_S>(payload) }.spawn_id;
+        end_duel_on_death(gs, dead);
+    }
     if payload.len() < SIZE_DEATH { return; }
     let d = unsafe { safe_read::<Death_S>(payload) };
     let d_id = d.spawn_id;
@@ -2044,6 +2266,10 @@ pub fn apply_death(gs: &mut GameState, payload: &[u8]) {
     } else {
         let name = gs.world.entities.get(&d_id).map(|e| e.name.clone());
         if let Some(name) = name {
+            if let Some((race, female, true)) = gs.world.entities.get(&d_id).map(|e| (e.race_id, e.gender == 1, e.is_npc)) {
+                let at = gs.spawn_pos(d_id);
+                gs.push_creature_sound(race, female, eqoxide_core::creature_sound::CreatureSound::Die, at);
+            }
             if let Some(e) = gs.world.entities.get_mut(&d_id) {
                 e.dead      = true;
                 e.hp_pct    = 0.0;
@@ -2083,6 +2309,55 @@ fn apply_exp_update(gs: &mut GameState, payload: &[u8]) {
 // field as 0x0000FFFF. A bare `spellid != 0` check therefore treats every melee swing as a
 // spell cast. See ~/git/eq_kb/combat-damage-struct.md.
 const SPELL_UNKNOWN: u32 = 0xFFFF;
+/// The sound an OP_Damage makes (#226): a spell landing, a melee hit, a swing that missed, or an
+/// attack that was blocked. Other special outcomes (invulnerable, rune) are silent. Positioned at the
+/// target, except a miss, which is heard at the swinger. The melee sound follows the attack's skill,
+/// and an NPC that is hurt adds its own creature sound; the swinger's comes with its animation.
+fn raise_combat_sound(gs: &mut GameState, source_id: u32, target_id: u32, skill: u32, spellid: u32, damage: i32) {
+    use eqoxide_core::creature_sound::CreatureSound;
+    use eqoxide_core::sound_cue::{melee_hit_number, melee_miss_number, number as snd};
+    let variant = gs.next_sound_seq as usize;
+    let at_target = gs.spawn_pos(target_id);
+    let npc_race = |gs: &GameState, id: u32| gs.world.entities.get(&id).filter(|e| e.is_npc).map(|e| (e.race_id, e.gender == 1));
+    if damage > 0 {
+        if let Some((race, female)) = npc_race(gs, target_id) {
+            gs.push_creature_sound(race, female, CreatureSound::Hurt, at_target);
+        }
+    }
+    if spellid != 0 && spellid != SPELL_UNKNOWN {
+        gs.push_spell_sound(spellid, true, at_target);
+        return;
+    }
+    match damage {
+        d if d > 0 => gs.push_sound(melee_hit_number(skill, variant), at_target),
+        0 => {
+            let at = gs.spawn_pos(source_id);
+            gs.push_sound(melee_miss_number(skill), at);
+        }
+        -4..=-1 => gs.push_sound(snd::BLOCKED, at_target),
+        _ => {}
+    }
+}
+
+/// What to float over the target of an OP_Damage (#1241): the number for a hit or heal, a word for a
+/// melee miss or avoided attack, nothing for a spell that lands without a number.
+fn floating_for(is_spell: bool, beneficial: bool, damage: i32) -> Option<(String, eqoxide_core::game_state::FloatingKind)> {
+    use eqoxide_core::game_state::FloatingKind::*;
+    match damage {
+        d if d > 0 && beneficial => Some((format!("+{d}"), Heal)),
+        d if d > 0 => Some((d.to_string(), Damage)),
+        0 if is_spell => None,
+        0 => Some(("miss".into(), Miss)),
+        -1 => Some(("block".into(), Miss)),
+        -2 => Some(("parry".into(), Miss)),
+        -3 => Some(("riposte".into(), Miss)),
+        -4 => Some(("dodge".into(), Miss)),
+        -5 => Some(("immune".into(), Miss)),
+        -6 => Some(("rune".into(), Miss)),
+        _ => Some(("miss".into(), Miss)),
+    }
+}
+
 fn apply_combat_damage(gs: &mut GameState, payload: &[u8]) {
     if payload.len() < 13 { return; }
     let target_id = u16::from_le_bytes([payload[0], payload[1]]) as u32;
@@ -2091,6 +2366,7 @@ fn apply_combat_damage(gs: &mut GameState, payload: &[u8]) {
     // (heal/buff/nuke/DoT); 0 or SPELL_UNKNOWN (0xFFFF) for a melee swing.
     let spellid   = u32::from_le_bytes([payload[5], payload[6], payload[7], payload[8]]);
     let damage    = i32::from_le_bytes([payload[9], payload[10], payload[11], payload[12]]);
+    let skill     = u32::from(payload[4]);
     let target_name = gs.world.entities.get(&target_id).map(|e| e.name.clone())
         .unwrap_or_else(|| if target_id == gs.player_id { gs.player_name.clone() } else { format!("#{target_id}") });
     let source_name = gs.world.entities.get(&source_id).map(|e| e.name.clone())
@@ -2129,6 +2405,12 @@ fn apply_combat_damage(gs: &mut GameState, payload: &[u8]) {
     };
     tracing::info!("EQ: combat: {msg}");
     gs.log_msg("combat", &msg);
+    let beneficial = spellid != 0 && spellid != SPELL_UNKNOWN
+        && eqoxide_core::spells::global().is_some_and(|d| d.is_beneficial(spellid));
+    if let Some((text, kind)) = floating_for(spellid != 0 && spellid != SPELL_UNKNOWN, beneficial, damage) {
+        gs.push_floating_text(target_id, text, kind);
+    }
+    raise_combat_sound(gs, source_id, target_id, skill, spellid, damage);
 
     // #1005: NO local HP arithmetic here. The "optimistic local HP" block that used to sit at this
     // point (eqoxide#55) subtracted `damage`@9 from `gs.cur_hp` and recomputed `hp_pct` from it, to
@@ -2177,7 +2459,14 @@ fn apply_level_update(gs: &mut GameState, payload: &[u8]) {
     if payload.len() < SIZE_LEVEL_UPDATE { return; }
     let lu    = unsafe { safe_read::<LevelUpdate_S>(payload) };
     let level = lu.level;
+    let gained = gs.player_level != 0 && level > gs.player_level;
+    let lost = gs.player_level != 0 && level < gs.player_level;
     gs.player_level = level;
+    if gained {
+        gs.push_sound(eqoxide_core::sound_cue::number::LEVEL_UP, None);
+    } else if lost {
+        gs.push_sound(eqoxide_core::sound_cue::number::LEVEL_DOWN, None);
+    }
     gs.log_msg("exp", &format!("*** Level {}! ***", level));
 }
 
@@ -2340,7 +2629,7 @@ fn apply_guild_list(gs: &mut GameState, payload: &[u8]) {
     let count = u32::from_le_bytes([payload[64], payload[65], payload[66], payload[67]]) as usize;
     // VARIABLE-LENGTH: `count` (id, name) records; a short packet stops the loop — non-panicking.
     let mut r = WireReader::new(&payload[68..], "OP_GuildsList");
-    let mut names = std::collections::HashMap::with_capacity(count);
+    let mut names = std::collections::HashMap::with_capacity(count.min(4096));
     for _ in 0..count {
         let Some(id) = r.try_u32() else { break; };
         let Some(name) = r.try_cstr() else { break; };
@@ -2530,6 +2819,7 @@ fn apply_formatted_message(gs: &mut GameState, payload: &[u8]) {
         .map(|s| String::from_utf8_lossy(s).to_string())
         .collect();
     let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    if string_id == DUEL_DECLINE_STRING_ID { note_duel_declined(gs, arg_refs.first().copied()); }
     let text = eqoxide_core::eqstr::format_id(string_id, &arg_refs)
         .unwrap_or_else(|| arg_refs.join(" "));
     // Formatted quest/server text can embed item saylinks in its arguments (e.g. "You need
@@ -2547,6 +2837,31 @@ fn apply_formatted_message(gs: &mut GameState, payload: &[u8]) {
 /// OP_Emote — world/NPC emote text (some quest flavor, often with [keywords]).
 /// Emote_Struct: type(u32) + message[1024]. type 0xffffffff = animation command (no
 /// useful text); only non-empty custom text is shown, in the NPC dialogue panel.
+/// OP_Assist reply: `EntityId_Struct` naming the assistee's target (0 = none / out of range).
+/// Parked on `gs.assist_reply` — adopting it means sending OP_TargetMouse, which only the action
+/// loop can do (#1233).
+pub(crate) fn apply_assist_reply(gs: &mut GameState, payload: &[u8]) {
+    if payload.len() < 4 {
+        tracing::warn!("EQ: OP_Assist reply runt ({} bytes) — ignored", payload.len());
+        return;
+    }
+    gs.assist_reply = Some(u32::from_le_bytes([payload[0], payload[1], payload[2], payload[3]]));
+}
+
+/// OP_RandomReply: the server's broadcast of a `/random` roll (ours or a nearby player's).
+pub(crate) fn apply_random_reply(gs: &mut GameState, payload: &[u8]) {
+    let Some(r) = parse_random_reply(payload) else {
+        tracing::warn!("EQ: OP_RandomReply runt ({} bytes) — ignored", payload.len());
+        return;
+    };
+    let text = format!(
+        "**A Magic Die is rolled by {}. It could have been any number from {} to {}, but this time it turned up a {}.",
+        r.name, r.low, r.high, r.result
+    );
+    gs.log_msg("random", &text);
+    gs.push_event("chat", "random", &r.name, false, &text);
+}
+
 fn apply_emote(gs: &mut GameState, payload: &[u8]) {
     if payload.len() < 5 { return; }
     let etype = u32::from_le_bytes([payload[0], payload[1], payload[2], payload[3]]);
@@ -2570,6 +2885,7 @@ fn apply_emote(gs: &mut GameState, payload: &[u8]) {
 fn apply_simple_message(gs: &mut GameState, payload: &[u8]) {
     if payload.len() < 8 { return; }
     let string_id = u32::from_le_bytes([payload[0], payload[1], payload[2], payload[3]]);
+    if string_id == DUEL_DECLINE_STRING_ID { note_duel_declined(gs, None); }
     if let Some(kind) = cast_outcome_for_string_id(string_id) {
         let text = eqoxide_core::eqstr::format_id(string_id, &[])
             .unwrap_or_else(|| "Your spell failed.".to_string());
@@ -2999,6 +3315,19 @@ fn apply_buff_create_with(gs: &mut GameState, payload: &[u8], is_levitate: impl 
 /// SpecialMesg_Struct: header[3] + msg_type(u32) + target_spawn_id(u32) +
 /// sayer(null-terminated, variable) + unknown[12] + message(null-terminated).
 /// Logged with kind "npc" so the quest dialogue panel can pick it out.
+const ABILITY_COOLDOWN_MSG: &str = "Ability recovery time not yet met";
+
+/// `OP_Bind_Wound` reply (`BindWound_Struct`: to u16, pad u16, type u16, pad u16): the server's
+/// progress report for a Bind Wound we started. Types with no meaning to an agent (0 = unlock) are
+/// ignored. (#1227)
+fn apply_bind_wound(gs: &mut GameState, payload: &[u8]) {
+    if payload.len() < 6 { return; }
+    let kind = u16::from_le_bytes([payload[4], payload[5]]);
+    if let Some((verb, text)) = bind_wound_reply(kind) {
+        gs.push_event("combat", &format!("bind_wound_{verb}"), "", verb != "failed", text);
+    }
+}
+
 fn apply_special_message(gs: &mut GameState, payload: &[u8]) {
     if payload.len() < 12 { return; }
     // sayer is a null-terminated string starting at offset 11.
@@ -3014,6 +3343,12 @@ fn apply_special_message(gs: &mut GameState, payload: &[u8]) {
         .to_string();
     let (msg, choices, item_links) = parse_say_links(&msg);
     if msg.trim().is_empty() || is_debug_spam(&msg) { return; }
+    // The server refuses a skill ability inside its reuse window with this line (EQEmu
+    // `Handle_OP_Sneak`/`Hide`/`Mend`/…); surface it as a combat event so `combat.ability`'s
+    // "outcome unconfirmed" can be resolved (#1227).
+    if sayer.is_empty() && msg.starts_with(ABILITY_COOLDOWN_MSG) {
+        gs.push_event("combat", "ability_cooldown", "", false, &msg);
+    }
     // A new NPC line carrying clickable saylinks (e.g. a Soulbinder's "[bind your soul]") replaces
     // the current dialogue choices (#120).
     if !choices.is_empty() { gs.dialogue_choices = choices; }
@@ -3484,6 +3819,7 @@ pub fn register_spawn(gs: &mut GameState, info: SpawnInfo) {
         gs.player_heading = info.heading;
         gs.player_level   = info.level as u32;
         gs.player_race    = eq_race_to_code(info.race).to_string();
+        gs.player_race_id = info.race;
         gs.player_gender  = info.gender;
         gs.player_equipment      = info.equipment;
         gs.player_equipment_tint = info.equipment_tint;
@@ -3564,6 +3900,8 @@ pub fn register_spawn(gs: &mut GameState, info: SpawnInfo) {
         cur_hp:         if is_corpse { 0 } else { info.cur_hp as i32 },
         max_hp:         100, // RoF2 spawn has no separate max_hp; treat as percent
         race:           eq_race_to_code(info.race).to_string(),
+        race_id:        info.race,
+        walkspeed:      info.walkspeed,
         is_boat,
         flymode:        info.flymode,
         heading:        info.heading,
@@ -3593,18 +3931,52 @@ pub fn register_spawn(gs: &mut GameState, info: SpawnInfo) {
 }
 
 #[cfg(test)]
+mod floating_text_tests_1241 {
+    use super::*;
+    use eqoxide_core::game_state::FloatingKind::*;
+
+    #[test]
+    fn hits_heals_misses_and_silent_spells() {
+        assert_eq!(floating_for(false, false, 12), Some(("12".into(), Damage)));
+        assert_eq!(floating_for(true, true, 30), Some(("+30".into(), Heal)));
+        assert_eq!(floating_for(false, false, 0), Some(("miss".into(), Miss)));
+        assert_eq!(floating_for(true, false, 0), None);
+        assert_eq!(floating_for(false, false, -4), Some(("dodge".into(), Miss)));
+    }
+
+    #[test]
+    fn a_melee_hit_queues_text_over_its_target() {
+        let mut gs = GameState::new();
+        let mut b = [0u8; 13];
+        b[0..2].copy_from_slice(&7u16.to_le_bytes());
+        b[9..13].copy_from_slice(&25i32.to_le_bytes());
+        apply_combat_damage(&mut gs, &b);
+        assert_eq!(gs.floating_text.len(), 1);
+        assert_eq!((gs.floating_text[0].target_id, gs.floating_text[0].text.as_str()), (7, "25"));
+    }
+
+    #[test]
+    fn the_list_is_capped() {
+        let mut gs = GameState::new();
+        for i in 0..200 { gs.push_floating_text(1, i.to_string(), Damage); }
+        assert!(gs.floating_text.len() <= 48);
+        assert_eq!(gs.floating_text.last().unwrap().text, "199");
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use eqoxide_core::game_state::Pose;
     use super::{apply_emote, apply_death, apply_who_all, class_name, con_color, consider_message, parse_player_profile,
                 parse_begin_cast, apply_begin_cast, parse_memorize_spell, apply_char_inventory,
                 apply_money_update, apply_money_on_corpse, apply_move_item, apply_spawn_appearance, apply_buff_with, apply_buff_create_with,
-                BUFF_SPELL_NONE,
+                BUFF_SPELL_NONE, apply_bind_wound, apply_special_message,
                 extract_saylink_text, apply_task_description, apply_task_activity, apply_completed_tasks,
                 parse_task_activity, parse_task_description, TASK_DESCRIPTION_TRAILER_LEN,
                 apply_task_select_window, TASK_ACTIVITY_SHORT_LEN, TASK_ACTIVITY_LONG_MIN_LEN,
                 strip_say_links, SAY_LINK_BODY_SIZE, SIZE_DEATH, SIZE_NEW_ZONE,
                 apply_group_update_b, apply_group_join, apply_group_disband_you,
-                apply_group_disband_other, apply_group_leader_change, apply_group_invite, apply_group_acknowledge};
+                apply_group_disband_other, apply_group_leader_change, apply_group_invite, apply_group_acknowledge, apply_rez_request};
     use crate::protocol::enc_eq19;
     use crate::wire::WireReader;
     use eqoxide_core::game_state::{ActivityProgress, GameState, Entity, TaskStatus};
@@ -3732,9 +4104,10 @@ mod tests {
 
     fn test_entity(id: u32, name: &str, hp_pct: f32) -> Entity {
         Entity {
+            walkspeed: 0.0,
             spawn_id: id, name: name.to_string(), level: 1, is_npc: true,
             x: 0.0, y: 0.0, z: 0.0, hp_pct, cur_hp: 100, max_hp: 100,
-            race: String::new(), heading: 0.0, dead: false,
+            race: String::new(), race_id: 0, heading: 0.0, dead: false,
             equipment: [0; 9], equipment_tint: [[0; 3]; 9], gender: 0, helm: 0, showhelm: 0,
             face: 0, hairstyle: 0, haircolor: 0, pose: Pose::Standing, gait: None, is_boat: false, flymode: 0,
             npc_tint_index: 0, motion: eqoxide_core::entity_motion::EntityMotion::default(), untargetable: false,
@@ -4415,6 +4788,199 @@ mod tests {
         }
     }
 
+    /// #226: combat raises sound cues, positioned where the sound is made.
+    #[test]
+    fn combat_damage_raises_sound_cues() {
+        use super::apply_combat_damage;
+        use eqoxide_core::sound_cue::number as snd;
+        let pkt = |target: u16, source: u16, spellid: u32, damage: i32| -> [u8; 13] {
+            let mut b = [0u8; 13];
+            b[0..2].copy_from_slice(&target.to_le_bytes());
+            b[2..4].copy_from_slice(&source.to_le_bytes());
+            b[4] = 1; // 1H slashing: no dedicated weapon sound
+            b[5..9].copy_from_slice(&spellid.to_le_bytes());
+            b[9..13].copy_from_slice(&damage.to_le_bytes());
+            b
+        };
+        let mut gs = GameState::new();
+        gs.player_id = 7;
+        gs.player_x = 1.0; gs.player_y = 2.0; gs.player_z = 3.0;
+        let numbers = |gs: &GameState| gs.sound_cues.iter().map(|c| match c.sound { eqoxide_core::sound_cue::CueSound::Number(n) => n, _ => 0 }).collect::<Vec<_>>();
+
+        apply_combat_damage(&mut gs, &pkt(7, 99, 0xFFFF, 12)); // hit on the player
+        assert!(snd::MELEE_HIT.contains(&numbers(&gs)[0]));
+        assert_eq!(gs.sound_cues[0].at, Some([1.0, 2.0, 3.0]), "heard where the target is");
+
+        apply_combat_damage(&mut gs, &pkt(7, 99, 0xFFFF, 0)); // a miss
+        assert_eq!(numbers(&gs)[1], snd::SWING);
+        assert_eq!(gs.sound_cues[1].at, None, "an unknown swinger is not positioned");
+
+        apply_combat_damage(&mut gs, &pkt(7, 99, 0xFFFF, -2)); // parried
+        assert_eq!(numbers(&gs)[2], snd::BLOCKED);
+
+        apply_combat_damage(&mut gs, &pkt(7, 99, 0xFFFF, -5)); // invulnerable: silent
+        assert_eq!(gs.sound_cues.len(), 3);
+
+        apply_combat_damage(&mut gs, &pkt(7, 99, 300, 40)); // a spell landing
+        assert_eq!(gs.sound_cues[3].sound, eqoxide_core::sound_cue::CueSound::Spell { id: 300, land: true });
+    }
+
+    /// #226: an NPC with a known race swings, is hurt and dies audibly; melee follows the skill.
+    #[test]
+    fn creatures_and_weapon_skills_raise_their_own_cues() {
+        use super::{apply_combat_damage, apply_death};
+        use eqoxide_core::creature_sound::CreatureSound;
+        use eqoxide_core::sound_cue::{number as snd, CueSound};
+        let pkt = |target: u16, source: u16, skill: u8, damage: i32| -> [u8; 13] {
+            let mut b = [0u8; 13];
+            b[0..2].copy_from_slice(&target.to_le_bytes());
+            b[2..4].copy_from_slice(&source.to_le_bytes());
+            b[4] = skill;
+            b[5..9].copy_from_slice(&0xFFFFu32.to_le_bytes());
+            b[9..13].copy_from_slice(&damage.to_le_bytes());
+            b
+        };
+        let mut gs = GameState::new();
+        gs.player_id = 7;
+        let mut gob = test_entity(50, "a goblin", 100.0);
+        gob.race_id = 40;
+        gs.world.entities.insert(50, gob);
+        let mut other = test_entity(51, "Bystander", 100.0);
+        other.is_npc = false; // another player: no creature sounds
+        gs.world.entities.insert(51, other);
+        let sounds = |gs: &GameState| gs.sound_cues.iter().map(|c| c.sound).collect::<Vec<_>>();
+        let creature = |kind| CueSound::Creature { race: 40, female: false, kind };
+
+        apply_combat_damage(&mut gs, &pkt(7, 50, 1, 9)); // goblin hits the player
+        assert_eq!(sounds(&gs).len(), 1, "the swinger's voice comes with its animation, not the damage");
+
+        apply_combat_damage(&mut gs, &pkt(50, 7, 0, 9)); // player's blunt weapon hurts the goblin
+        assert!(sounds(&gs).contains(&creature(CreatureSound::Hurt)));
+        assert!(sounds(&gs).contains(&CueSound::Number(snd::CLUB)));
+
+        let before = gs.sound_cues.len();
+        apply_combat_damage(&mut gs, &pkt(51, 7, 36, 9)); // piercing hit on a player
+        assert_eq!(gs.sound_cues.len(), before + 1, "only the weapon sound");
+        assert_eq!(gs.sound_cues.back().unwrap().sound, CueSound::Number(snd::STAB));
+
+        let mut death = vec![0u8; SIZE_DEATH];
+        death[0..4].copy_from_slice(&50u32.to_le_bytes());
+        apply_death(&mut gs, &death);
+        assert_eq!(gs.sound_cues.back().unwrap().sound, creature(CreatureSound::Die));
+    }
+
+    /// #226: swings and casts sound from the animation packet, with what the swinger holds.
+    #[test]
+    fn animations_raise_the_swingers_sound() {
+        use super::apply_animation;
+        use eqoxide_core::creature_sound::CreatureSound;
+        use eqoxide_core::sound_cue::CueSound;
+        let mut gs = GameState::new();
+        gs.player_id = 7;
+        gs.player_race_id = 1;
+        gs.player_x = 3.0;
+        let mut gob = test_entity(50, "a goblin", 100.0);
+        gob.race_id = 40;
+        gob.equipment[7] = 5;
+        gob.equipment[8] = 210;
+        gs.world.entities.insert(50, gob);
+        let swing = |race, primary, secondary, code, local| CueSound::Creature {
+            race,
+            female: false,
+            kind: CreatureSound::Animation { code, primary, secondary, local },
+        };
+
+        apply_animation(&mut gs, &[50, 0, 5, 0]);
+        assert_eq!(gs.sound_cues.back().unwrap().sound, swing(40, 5, 210, 5, false));
+        apply_animation(&mut gs, &[7, 0, 42, 0]); // our own cast
+        let own = gs.sound_cues.back().unwrap();
+        assert_eq!((own.sound, own.at), (swing(1, 0, 0, 42, true), Some([3.0, gs.player_y, gs.player_z])));
+
+        apply_animation(&mut gs, &[50, 0, 16, 0]); // death: sounded by the death packet
+        apply_animation(&mut gs, &[99, 0, 5, 0]); // nobody we know
+        gs.world.entities.get_mut(&50).unwrap().dead = true;
+        apply_animation(&mut gs, &[50, 0, 5, 0]);
+        assert_eq!(gs.sound_cues.len(), 2);
+    }
+
+    /// #226: world and UI events raise their cues, and the same events replayed at login do not.
+    #[test]
+    fn doors_level_loss_purchases_and_finished_quests_raise_cues() {
+        use super::{apply_level_update, apply_shop_player_buy};
+        use eqoxide_core::sound_cue::{number as snd, CueSound};
+        let last = |gs: &GameState| gs.sound_cues.back().map(|c| c.sound);
+
+        // a wooden door opening sounds where the door is; a repeated packet for the same state does not
+        let mut gs = GameState::new();
+        gs.upsert_door(eqoxide_core::game_state::Door {
+            door_id: 3, name: "DOOR1".into(), x: 10.0, y: 20.0, z: 5.0, heading: 0.0, incline: 0, size: 100,
+            opentype: 5, door_param: 0, invert_state: false, is_open: false,
+        });
+        assert!(gs.sound_cues.is_empty(), "spawning a door is silent");
+        gs.set_door_open(3, true);
+        assert_eq!(last(&gs), Some(CueSound::Number(snd::DOOR_WOOD_OPEN)));
+        assert_eq!(gs.sound_cues.back().unwrap().at, Some([10.0, 20.0, 5.0]));
+        gs.set_door_open(3, true);
+        assert_eq!(gs.sound_cues.len(), 1);
+        gs.set_door_open(3, false);
+        assert_eq!(last(&gs), Some(CueSound::Number(snd::DOOR_WOOD_CLOSE)));
+
+        // an inverted door that goes to "is_open = false" is visibly open
+        let mut gs = GameState::new();
+        gs.upsert_door(eqoxide_core::game_state::Door {
+            door_id: 4, name: "DOOR1".into(), x: 0.0, y: 0.0, z: 0.0, heading: 0.0, incline: 0, size: 100,
+            opentype: 5, door_param: 0, invert_state: true, is_open: true,
+        });
+        gs.set_door_open(4, false);
+        assert_eq!(last(&gs), Some(CueSound::Number(snd::DOOR_WOOD_OPEN)));
+
+        // losing a level
+        let mut gs = GameState::new();
+        gs.player_level = 10;
+        let mut lu = vec![0u8; 12];
+        lu[0..4].copy_from_slice(&9u32.to_le_bytes());
+        apply_level_update(&mut gs, &lu);
+        assert_eq!(last(&gs), Some(CueSound::Number(snd::LEVEL_DOWN)));
+
+        // a confirmed purchase
+        let mut gs = GameState::new();
+        gs.coin = [1, 0, 0, 0];
+        apply_shop_player_buy(&mut gs, &[0u8; 32]);
+        assert_eq!(last(&gs), Some(CueSound::Number(snd::BUY)));
+
+        // a task that was active completing sounds; the history replayed at login does not
+        let mut gs = GameState::new();
+        let p = build_completed_tasks(&[(700, "Old Business", 1)]);
+        apply_completed_tasks(&mut gs, &p);
+        assert!(gs.sound_cues.is_empty(), "history at login is quiet");
+        gs.tasks.insert(701, eqoxide_core::game_state::ActiveTask {
+            task_id: 701, title: "Kill Rats".into(), status: TaskStatus::Active, ..Default::default()
+        });
+        let p = build_completed_tasks(&[(701, "Kill Rats", 2)]);
+        apply_completed_tasks(&mut gs, &p);
+        assert_eq!(last(&gs), Some(CueSound::Number(snd::QUEST_DONE)));
+    }
+
+    #[test]
+    fn own_cast_and_level_gain_raise_cues_but_a_first_level_does_not() {
+        use eqoxide_core::sound_cue::number as snd;
+        let mut gs = GameState::new();
+        gs.player_id = 7;
+        gs.player_level = 5;
+        use super::apply_level_update;
+        let mut lu = vec![0u8; 12]; // LevelUpdate_S
+        lu[0..4].copy_from_slice(&6u32.to_le_bytes());
+        apply_level_update(&mut gs, &lu);
+        assert_eq!(gs.sound_cues.back().map(|c| c.sound), Some(eqoxide_core::sound_cue::CueSound::Number(snd::LEVEL_UP)));
+
+        let n = gs.sound_cues.len();
+        let mut fresh = GameState::new(); // level 0 → the zone-in seed, not a gain
+        apply_level_update(&mut fresh, &lu);
+        assert_eq!(fresh.player_level, 6);
+        assert!(fresh.sound_cues.is_empty());
+        assert_eq!(gs.sound_cues.len(), n);
+    }
+
     #[test]
     fn apply_combat_damage_spell_is_not_a_melee_miss() {
         // #272: a spell landing via OP_Damage carries a non-zero spellid@5. A heal on a full target
@@ -4526,6 +5092,28 @@ mod tests {
         assert_eq!(gs.inventory.iter().find(|x| x.item_id == 9131).unwrap().slot, 26,
             "new loot goes to the first free general slot");
         assert_eq!(gs.inventory.len(), 4);
+    }
+
+    /// The server's ability replies become `combat` events: bind-wound completion/failure from
+    /// `OP_Bind_Wound`, and the reuse-window refusal from `OP_SpecialMesg` (#1227).
+    #[test]
+    fn ability_replies_become_combat_events_1227() {
+        let mut gs = GameState::new();
+        apply_bind_wound(&mut gs, &[0, 0, 0, 0, 1, 0, 0, 0]);
+        assert_eq!(gs.chat_events.back().unwrap().kind, "bind_wound_done");
+        apply_bind_wound(&mut gs, &[0, 0, 0, 0, 7, 0, 0, 0]);
+        assert_eq!(gs.chat_events.back().unwrap().kind, "bind_wound_failed");
+        let n = gs.chat_events.len();
+        apply_bind_wound(&mut gs, &[0, 0, 0, 0, 3, 0, 0, 0]);
+        assert_eq!(gs.chat_events.len(), n, "the unlock ack says nothing about the outcome");
+
+        // OP_SpecialMesg: 11 header bytes, empty sayer (NUL), 12 unknown bytes, then the text.
+        let mut p = vec![0u8; 11];
+        p.push(0);
+        p.extend_from_slice(&[0u8; 12]);
+        p.extend_from_slice(b"Ability recovery time not yet met.\0");
+        apply_special_message(&mut gs, &p);
+        assert_eq!(gs.chat_events.back().unwrap().kind, "ability_cooldown");
     }
 
     #[test]
@@ -5380,6 +5968,25 @@ mod tests {
         p.extend_from_slice(msg.as_bytes());
         p.push(0);
         p
+    }
+
+    #[test]
+    fn assist_and_random_replies_are_parked_and_announced_1233() {
+        let mut gs = GameState::new();
+        super::apply_assist_reply(&mut gs, &[7, 0, 0, 0]);
+        assert_eq!(gs.assist_reply, Some(7));
+        super::apply_assist_reply(&mut gs, &[7]);
+        assert_eq!(gs.assist_reply, Some(7), "a runt leaves the parked reply alone");
+
+        let mut p = vec![0u8; 76];
+        p[0] = 1;
+        p[4] = 6;
+        p[8] = 4;
+        p[12..17].copy_from_slice(b"Jimbo");
+        super::apply_random_reply(&mut gs, &p);
+        let e = gs.chat_events.back().unwrap();
+        assert_eq!((e.kind.as_str(), e.from.as_str()), ("random", "Jimbo"));
+        assert!(e.text.contains("from 1 to 6") && e.text.contains("turned up a 4"), "{}", e.text);
     }
 
     #[test]
@@ -6266,11 +6873,13 @@ mod tests {
         // NPC (caster 999) casting → ignored, no phantom cast bar.
         apply_begin_cast(&mut gs, &begin(999, 500, 3000));
         assert!(gs.casting.is_none(), "an NPC's cast must not set the player's cast bar");
+        assert!(gs.sound_cues.is_empty(), "and is not heard as the player's own cast");
         // The player's own cast (caster 42) → cast bar set with the real cast time (not garbage).
         apply_begin_cast(&mut gs, &begin(42, 700, 2500));
         let cs = gs.casting.as_ref().expect("player's own cast sets the bar");
         assert_eq!(cs.spell_id, 700);
         assert_eq!(cs.cast_ms, 2500);
+        assert_eq!(gs.sound_cues.back().map(|c| c.sound), Some(eqoxide_core::sound_cue::CueSound::Spell { id: 700, land: false }));
     }
 
     #[test]
@@ -7144,6 +7753,8 @@ mod tests {
         assert!((info.x - 150.0).abs() < 0.2, "x={}", info.x);
         assert!((info.y - (-100.0)).abs() < 0.2, "y={}", info.y);
         assert!((info.z - 5.0).abs() < 0.2, "z={}", info.z);
+
+        assert_eq!(info.walkspeed, 0.35);
 
         // 2. apply_zone_entry routes it to register_spawn → appears in entities
         let mut gs = GameState::new();
@@ -8938,9 +9549,10 @@ mod tests {
         gs.player_id = 1;
         // Register an NPC entity with id=42
         gs.world.entities.insert(42, Entity {
+            walkspeed: 0.0,
             spawn_id: 42, name: "Orc Pawn".into(),
             x: 0.0, y: 0.0, z: 0.0, heading: 0.0, pose: Pose::Standing, gait: None, is_boat: false, flymode: 0,
-            level: 5, is_npc: true, gender: 0, race: "ORC".into(),
+            level: 5, is_npc: true, gender: 0, race: "ORC".into(), race_id: 54,
             cur_hp: 50, max_hp: 100, hp_pct: 50.0,
             dead: false,
             equipment: [0; 9], equipment_tint: [[0; 3]; 9],
@@ -9030,6 +9642,32 @@ mod tests {
             p.extend_from_slice(&0u32.to_le_bytes()); // timestamp
         }
         p
+    }
+
+    #[test]
+    fn raid_updates_build_and_clear_the_roster_1230() {
+        use crate::protocol::{action, build_raid_command};
+        let mut gs = GameState::new();
+        gs.player_name = "Me".into();
+        let send = |gs: &mut GameState, a: u32, player: &str, leader: &str| {
+            super::apply_raid_update(gs, &build_raid_command(a, player, leader));
+        };
+        send(&mut gs, action::INVITED, "Me", "Boss");
+        assert_eq!(gs.raid_invite.as_deref(), Some("Boss"));
+        send(&mut gs, action::CREATE, "Boss", "Boss");
+        assert!(gs.raid_invite.is_none());
+        send(&mut gs, action::ADD, "Boss", "Boss");
+        send(&mut gs, action::ADD, "Me", "Me");
+        send(&mut gs, action::MAKE_LEADER, "Boss", "Boss");
+        assert_eq!(gs.raid_members.len(), 2);
+        assert_eq!(gs.raid_leader, "Boss");
+        send(&mut gs, action::REMOVE_2, "Boss", "Boss");
+        assert_eq!(gs.raid_members.len(), 1);
+        send(&mut gs, action::REMOVE_2, "Me", "Me");
+        assert!(gs.raid_members.is_empty() && gs.raid_leader.is_empty(), "removing ourselves clears the raid");
+        send(&mut gs, action::CREATE, "Boss", "Boss");
+        send(&mut gs, action::DISBAND, "Me", "Me");
+        assert!(gs.raid_leader.is_empty());
     }
 
     #[test]
@@ -9179,6 +9817,54 @@ mod tests {
     }
 
     #[test]
+    fn apply_rez_request_holds_the_offer_and_a_short_packet_is_ignored_1236() {
+        let mut gs = GameState::new();
+        apply_rez_request(&mut gs, &[0u8; 100]);
+        assert!(gs.rez_offer.is_none(), "a short packet cannot be answered, so it is no offer");
+
+        let mut p = vec![0u8; 236];
+        p[92..98].copy_from_slice(b"Cleric");
+        apply_rez_request(&mut gs, &p);
+        assert_eq!(gs.rez_offer.as_ref().map(|o| o.rezzer.as_str()), Some("Cleric"));
+        assert_eq!(gs.chat_events.back().unwrap().kind, "offered");
+
+        // A second offer replaces the first: only the newest can be answered.
+        p[92..98].copy_from_slice(b"Druid\0");
+        apply_rez_request(&mut gs, &p);
+        assert_eq!(gs.rez_offer.as_ref().map(|o| o.rezzer.as_str()), Some("Druid"));
+    }
+
+    /// #1229 — a ground spawn is recorded by `drop_id` and a server click removes it with an event;
+    /// a refused pickup (drop_id 0), an unknown id and a malformed spawn change nothing.
+    #[test]
+    fn ground_objects_are_recorded_and_removed_by_the_servers_click_1229() {
+        let mut spawn = Vec::new();
+        spawn.extend_from_slice(&41u32.to_le_bytes());
+        spawn.extend_from_slice(b"IT63_ACTORDEF\0");
+        spawn.extend_from_slice(&[0u8; 12]); // zone, instance, drop id, zero
+        for f in [0.0f32, 0.0, 0.0, 1.0, -2.0, 1.0, 3.0] {
+            spawn.extend_from_slice(&f.to_le_bytes());
+        }
+        spawn.extend_from_slice(&1u32.to_le_bytes());
+        let mut gs = GameState::new();
+        super::apply_ground_spawn(&mut gs, &spawn[..spawn.len() - 1]);
+        assert!(gs.ground_objects.is_empty(), "a truncated spawn is dropped");
+        super::apply_ground_spawn(&mut gs, &spawn);
+        let o = &gs.ground_objects[&41];
+        assert_eq!((o.name.as_str(), o.x, o.y, o.z, o.object_type), ("IT63_ACTORDEF", 1.0, -2.0, 3.0, 1));
+
+        let click = |id: u32| { let mut b = id.to_le_bytes().to_vec(); b.extend_from_slice(&[0; 4]); b };
+        super::apply_click_object(&mut gs, &click(0));
+        super::apply_click_object(&mut gs, &click(99));
+        assert!(gs.ground_objects.contains_key(&41), "a refusal or an unknown id removes nothing");
+        assert!(gs.chat_events.is_empty());
+        super::apply_click_object(&mut gs, &click(41));
+        assert!(gs.ground_objects.is_empty());
+        let e = gs.chat_events.back().unwrap();
+        assert_eq!((e.category.as_str(), e.kind.as_str()), ("ground", "removed"));
+    }
+
+    #[test]
     fn apply_group_acknowledge_pushes_joined_event() {
         let mut gs = GameState::new();
         apply_group_acknowledge(&mut gs, &[]);
@@ -9296,5 +9982,157 @@ mod tests {
             assert_eq!(gs.target_hp_pct, Some(37.0),
                 "spawn_id {sid}: and the targeted mob's published hp_pct with it");
         }
+    }
+
+    #[test]
+    fn hostile_wire_counts_do_not_preallocate() {
+        // A u32::MAX count with no item data must not request gigabytes (that aborts the process).
+        let mut gs = GameState::new();
+        let mut payload = u32::MAX.to_le_bytes().to_vec();
+        payload.extend_from_slice(&[0u8; 4]);
+        apply_char_inventory(&mut gs, &payload);
+        assert!(gs.inventory_received);
+
+        let mut guilds = vec![0u8; 64];
+        guilds.extend_from_slice(&u32::MAX.to_le_bytes());
+        crate::packet_handler::apply_guild_list(&mut gs, &guilds);
+        assert!(gs.guild_names.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod consent_duel_tests_1234 {
+    use super::*;
+
+    fn pair(a: u32, b: u32) -> Vec<u8> { crate::protocol::build_duel_pair(a, b) }
+
+    #[test]
+    fn a_challenge_is_held_until_answered_and_the_accept_preface_is_not_a_challenge() {
+        let mut gs = GameState::new();
+        gs.player_id = 5;
+        apply_duel_request(&mut gs, &pair(9, 9));
+        assert_eq!(gs.duel_challenger, Some(9));
+        assert_eq!(gs.chat_events.back().unwrap().kind, "challenged");
+
+        gs.duel_challenger = None;
+        gs.duel_outgoing = Some(7);
+        apply_duel_request(&mut gs, &pair(7, 7));
+        assert_eq!(gs.duel_challenger, None, "the accepter's echo is not a challenge to us");
+
+        apply_duel_accept(&mut gs, &pair(5, 7));
+        assert_eq!((gs.duel_opponent, gs.duel_outgoing), (Some(7), None));
+        apply_duel_request(&mut gs, &pair(11, 11));
+        assert_eq!(gs.duel_challenger, None, "no second challenge mid-duel");
+    }
+
+    #[test]
+    fn a_challenge_from_the_player_we_challenged_gets_through_once_they_declined() {
+        let mut gs = GameState::new();
+        gs.player_id = 5;
+        gs.duel_outgoing = Some(7);
+        // 7 declined: the server's DUEL_DECLINE string clears our outgoing challenge
+        let mut msg = vec![0u8; 12];
+        msg[4..8].copy_from_slice(&DUEL_DECLINE_STRING_ID.to_le_bytes());
+        msg.extend_from_slice(b"Bob\0");
+        apply_formatted_message(&mut gs, &msg);
+        assert_eq!(gs.duel_outgoing, None);
+        let e = gs.chat_events.back().unwrap();
+        assert_eq!((e.category.as_str(), e.kind.as_str()), ("duel", "declined"));
+        // 7 now challenges us; the server sends (challenger, challenger)
+        apply_duel_request(&mut gs, &pair(7, 7));
+        assert_eq!(gs.duel_challenger, Some(7));
+        assert_eq!(gs.chat_events.back().unwrap().kind, "challenged");
+    }
+
+    #[test]
+    fn a_decline_with_no_outgoing_challenge_is_ignored() {
+        let mut gs = GameState::new();
+        let n = gs.chat_events.len();
+        let mut msg = vec![0u8; 12];
+        msg[4..8].copy_from_slice(&DUEL_DECLINE_STRING_ID.to_le_bytes());
+        apply_formatted_message(&mut gs, &msg);
+        assert_eq!(gs.chat_events.len(), n);
+    }
+
+    #[test]
+    fn a_duel_ends_when_the_opponent_or_we_die() {
+        let mut gs = GameState::new();
+        gs.player_id = 5;
+        gs.duel_opponent = Some(7);
+        end_duel_on_death(&mut gs, 99);
+        assert_eq!(gs.duel_opponent, Some(7));
+        end_duel_on_death(&mut gs, 7);
+        assert_eq!(gs.duel_opponent, None);
+        assert_eq!(gs.chat_events.back().unwrap().kind, "ended");
+    }
+
+    #[test]
+    fn consent_responses_become_consent_events() {
+        let mut gs = GameState::new();
+        gs.player_name = "Bob".into();
+        let mut p = vec![0u8; 129];
+        p[..3].copy_from_slice(b"Ann");
+        p[64..67].copy_from_slice(b"Bob");
+        p[128] = 1;
+        apply_consent_response(&mut gs, &p);
+        let e = gs.chat_events.back().unwrap();
+        assert_eq!((e.category.as_str(), e.kind.as_str()), ("consent", "granted"));
+        p[128] = 0;
+        apply_consent_response(&mut gs, &p);
+        assert_eq!(gs.chat_events.back().unwrap().kind, "revoked");
+    }
+
+}
+
+#[cfg(test)]
+mod spellbook_tests_1237 {
+    use super::*;
+
+    #[test]
+    fn delete_reply_reports_success_and_failure() {
+        let mut gs = GameState::new();
+        let mut p = build_delete_spell(7);
+        apply_delete_spell(&mut gs, &p);
+        assert_eq!(gs.chat_events.back().unwrap().kind, "delete_failed");
+        p[4] = 1;
+        apply_delete_spell(&mut gs, &p);
+        assert_eq!(gs.chat_events.back().unwrap().kind, "deleted");
+        let n = gs.chat_events.len();
+        apply_delete_spell(&mut gs, &p[..3]);
+        assert_eq!(gs.chat_events.len(), n);
+    }
+
+    #[test]
+    fn swap_echo_is_an_event() {
+        let mut gs = GameState::new();
+        apply_swap_spell(&mut gs, &build_swap_spell(2, 9));
+        assert_eq!(gs.chat_events.back().unwrap().kind, "swapped");
+    }
+}
+
+#[cfg(test)]
+mod inspect_tests_1235 {
+    use super::*;
+
+    fn answer(player: u32) -> Vec<u8> {
+        let mut p = vec![0u8; crate::protocol::INSPECT_ANSWER_LEN];
+        p[4..8].copy_from_slice(&player.to_le_bytes());
+        p[8..13].copy_from_slice(b"Sword");
+        p
+    }
+
+    #[test]
+    fn only_the_awaited_answer_is_kept() {
+        let mut gs = GameState::new();
+        apply_inspect_answer(&mut gs, &answer(9));
+        assert!(gs.inspect_result.is_none(), "unsolicited");
+        gs.inspect_pending = Some(9);
+        apply_inspect_answer(&mut gs, &answer(7));
+        assert!(gs.inspect_result.is_none() && gs.inspect_pending == Some(9), "wrong player");
+        apply_inspect_answer(&mut gs, &answer(9)[..50]);
+        assert!(gs.inspect_result.is_none(), "truncated");
+        apply_inspect_answer(&mut gs, &answer(9));
+        assert_eq!(gs.inspect_pending, None);
+        assert_eq!(gs.inspect_result.unwrap().items[0].name, "Sword");
     }
 }

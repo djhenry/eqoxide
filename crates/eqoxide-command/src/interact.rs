@@ -99,7 +99,86 @@ impl CommandState {
         self.enqueue(&self.interact.read_book, slot, false, Action::InteractReadBook)
     }
 
+    /// Answer the held resurrection offer (POST /v1/interact/rez): `true` accepts, `false`
+    /// declines. The drain sends OP_RezzAnswer. (#1236)
+    pub fn request_rez(&self, accept: bool) -> bool {
+        self.enqueue(&self.interact.rez_answer, accept, false, Action::InteractRez)
+    }
+
+    /// Queue one consent or duel command. One slot serves all of them, so a second before the
+    /// drain is refused rather than replacing the first. (#1234)
+    pub fn request_consent_duel(&self, cmd: eqoxide_ipc::ConsentDuelCmd) -> bool {
+        self.enqueue(&self.interact.consent_duel, cmd, false, Action::ConsentDuel)
+    }
+
+    /// Edit the spellbook (combat.delete_spell / combat.swap_spell). The drain sends the packet. (#1237)
+    pub fn request_spellbook(&self, cmd: eqoxide_ipc::SpellbookCmd) -> bool {
+        self.enqueue(&self.interact.spellbook, cmd, false, Action::CombatSpellbook)
+    }
+
+    /// Inspect player spawn `id` (POST interact.inspect). The drain sends OP_InspectRequest. (#1235)
+    pub fn request_inspect(&self, id: u32) -> bool {
+        self.enqueue(&self.interact.inspect, id, false, Action::InteractInspect)
+    }
+
+    /// Pick up the ground object with this `drop_id` (POST /v1/interact/pickup). (#1229)
+    pub fn request_pickup(&self, drop_id: u32) -> bool {
+        self.enqueue(&self.interact.pickup, drop_id, false, Action::InteractPickup)
+    }
+
+    /// Drop the item on the cursor onto the ground (POST /v1/interact/drop). (#1229)
+    pub fn request_drop(&self) -> bool {
+        self.enqueue(&self.interact.drop_item, true, false, Action::InteractDrop)
+    }
+
+    /// Queue one raid command (`raid.invite|accept|leave|makeleader`). One slot serves all four,
+    /// so a second raid command before the drain is refused rather than replacing the first. (#1230)
+    pub fn request_raid(&self, cmd: eqoxide_ipc::RaidCmd) -> bool {
+        self.enqueue(&self.interact.raid, cmd, false, Action::RaidCommand)
+    }
+
+    /// Take the target of spawn `id` (POST combat.assist). The drain sends OP_Assist. (#1233)
+    pub fn request_assist(&self, id: u32) -> bool {
+        self.enqueue(&self.interact.assist, id, false, Action::CombatAssist)
+    }
+
+    /// Roll `/random low high` (social.random); `(0, 0)` is the server's 0–100 default. (#1233)
+    pub fn request_random(&self, low: u32, high: u32) -> bool {
+        self.enqueue(&self.interact.random, (low, high), false, Action::SocialRandom)
+    }
+
+    /// Send a custom `/emote` (chat.emote). (#1233)
+    pub fn request_emote(&self, text: String) -> bool {
+        self.enqueue(&self.interact.emote, text, false, Action::ChatEmote)
+    }
+
+    /// Set `/afk` and/or `/anon`/`/roleplay` (social.presence): `anon` is 0 off, 1 anon, 2 roleplay. (#1232)
+    pub fn request_presence(&self, afk: Option<bool>, anon: Option<u8>) -> bool {
+        self.enqueue(&self.interact.presence, (afk, anon), false, Action::SocialPresence)
+    }
+
+    /// Combine the items inside the carried container at general slot `slot` (tradeskill.combine). (#1228)
+    pub fn request_combine(&self, slot: u32) -> bool {
+        self.enqueue(&self.interact.combine, slot, false, Action::TradeskillCombine)
+    }
+
     // ── take_* : the MODEL (`ActionLoop`'s drains) drains these once per tick ─────────────────────
+
+    pub fn take_assist(&self) -> Option<u32> {
+        self.dequeue(&self.interact.assist)
+    }
+
+    pub fn take_random(&self) -> Option<(u32, u32)> {
+        self.dequeue(&self.interact.random)
+    }
+
+    pub fn take_emote(&self) -> Option<String> {
+        self.dequeue(&self.interact.emote)
+    }
+
+    pub fn take_presence(&self) -> Option<(Option<bool>, Option<u8>)> {
+        self.dequeue(&self.interact.presence)
+    }
 
     /// Drain a pending hail request as `(display_name, spawn_id)`.
     pub fn take_hail(&self) -> Option<(String, Option<u32>)> {
@@ -153,6 +232,44 @@ impl CommandState {
     /// Drain a pending read-book request (inventory wire slot).
     pub fn take_read_book(&self) -> Option<i32> {
         self.dequeue(&self.interact.read_book)
+    }
+
+    /// Drain a pending consent or duel command.
+    pub fn take_consent_duel(&self) -> Option<eqoxide_ipc::ConsentDuelCmd> {
+        self.dequeue(&self.interact.consent_duel)
+    }
+
+    /// Drain a pending spellbook edit.
+    pub fn take_spellbook(&self) -> Option<eqoxide_ipc::SpellbookCmd> {
+        self.dequeue(&self.interact.spellbook)
+    }
+
+    /// Drain a pending inspection request.
+    pub fn take_inspect(&self) -> Option<u32> {
+        self.dequeue(&self.interact.inspect)
+    }
+
+    /// Drain a pending raid command.
+    pub fn take_raid(&self) -> Option<eqoxide_ipc::RaidCmd> {
+        self.dequeue(&self.interact.raid)
+    }
+
+    /// Drain a pending combine request (the container's general slot).
+    pub fn take_combine(&self) -> Option<u32> {
+        self.dequeue(&self.interact.combine)
+    }
+
+    /// Drain a pending resurrection answer (`true` = accept).
+    pub fn take_rez(&self) -> Option<bool> {
+        self.dequeue(&self.interact.rez_answer)
+    }
+
+    pub fn take_pickup(&self) -> Option<u32> {
+        self.dequeue(&self.interact.pickup)
+    }
+
+    pub fn take_drop(&self) -> Option<bool> {
+        self.dequeue(&self.interact.drop_item)
     }
 }
 
