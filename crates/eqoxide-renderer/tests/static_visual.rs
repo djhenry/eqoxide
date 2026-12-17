@@ -1723,3 +1723,130 @@ fn gpu_pbr_emission_factor_uses_white_without_a_texture() {
         2,
     );
 }
+
+fn normal_triangle(
+    mapped: bool,
+    mirrored: bool,
+    scale: f32,
+    share_color: bool,
+    rotation: Mat4,
+) -> Vec<u8> {
+    let color = [204u8, 154, 222, 255];
+    let artifact = scene(
+        &TRIANGLE,
+        &[(vec![0, 1, 2], 0, Some([0.85, 0.8, 0.75, 1.]))],
+        vec![material(
+            [0.7, 0.6, 0.5, 1.],
+            "OPAQUE",
+            None,
+            false,
+            share_color,
+        )],
+        &[[0.; 3]],
+        [0.; 2],
+        Some(png8(&color, 1, 1)),
+    );
+    let (mut doc, mut bin) = parts(&artifact);
+    doc["extras"]["eqoxideAsset"]["requirements"]["capabilities"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("pbr-metallic-roughness-factors-v1"));
+    let attrs = &doc["meshes"][0]["primitives"][0]["attributes"];
+    let uv = attrs["TEXCOORD_0"].as_u64().unwrap() as usize;
+    let normal = attrs["NORMAL"].as_u64().unwrap() as usize;
+    let start = |i| {
+        let vi = doc["accessors"][i]["bufferView"].as_u64().unwrap() as usize;
+        doc["bufferViews"][vi]["byteOffset"].as_u64().unwrap() as usize
+    };
+    let uv_start = start(uv);
+    let normal_start = start(normal);
+    let [left, right] = if mirrored { [1., 0.] } else { [0., 1.] };
+    bin[uv_start..uv_start + 24].copy_from_slice(&floats([left, 0., right, 0., 0.5, 1.]));
+    if mapped {
+        doc["extras"]["eqoxideAsset"]["requirements"]["capabilities"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("pbr-normal-texture-v1"));
+        doc["materials"][0]["normalTexture"] = json!({"index": 0, "scale": scale});
+    } else {
+        // The same lighting result with an independently calculated geometric
+        // normal. The triangle has +V along +Y and mirrored U reverses +X only.
+        let channel = |value: u8| 2. * f64::from(value) / 255. - 1.;
+        let sign = if mirrored { -1. } else { 1. };
+        let n = glam::DVec3::new(
+            sign * channel(color[0]) * f64::from(scale),
+            channel(color[1]) * f64::from(scale),
+            channel(color[2]),
+        )
+        .normalize()
+        .as_vec3();
+        bin[normal_start..normal_start + 36].copy_from_slice(&floats([n.x, n.z, -n.y].repeat(3)));
+    }
+    let asset = Mat4::from_rotation_x(-std::f32::consts::FRAC_PI_2);
+    doc["nodes"][0]["matrix"] = json!((asset * rotation * asset.inverse()).to_cols_array());
+    glb(doc, bin)
+}
+
+#[test]
+fn normal_texture_accounts_for_distinct_linear_and_color_views() {
+    let decode = |share| {
+        PreparedStaticVisual::decode(
+            &normal_triangle(true, false, 1., share, Mat4::IDENTITY),
+            &DecodeLimits::default(),
+            &UploadLimits::default(),
+        )
+        .unwrap()
+        .stats()
+    };
+    let linear = decode(false);
+    let shared = decode(true);
+    assert_eq!(
+        (
+            shared.image_count,
+            shared.texture_count,
+            shared.index_buffers
+        ),
+        (1, 1, 0)
+    );
+    assert_eq!(shared.gpu_bytes, linear.gpu_bytes + 16);
+    assert!(PreparedStaticVisual::decode(
+        &normal_triangle(true, false, 1., true, Mat4::IDENTITY),
+        &DecodeLimits::default(),
+        &UploadLimits {
+            max_gpu_bytes: shared.gpu_bytes - 1,
+            ..UploadLimits::default()
+        },
+    )
+    .is_err());
+}
+
+#[test]
+#[ignore = "requires explicit actual GPU acceptance run"]
+fn gpu_pbr_normal_texture_matches_analytic_normals_under_mirroring_and_rotation() {
+    let gpu = Gpu::new(None);
+    let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+    let light = eqoxide_renderer::static_visual::ReferenceLighting {
+        direction_to_light: [0.6, 0.4, 1.],
+        ..axial_light()
+    };
+    for (mirrored, scale, share, rotation) in [
+        (false, 0.65, true, Mat4::IDENTITY),
+        (true, 0.65, true, Mat4::IDENTITY),
+        (true, -0.5, false, Mat4::from_rotation_y(0.4)),
+        (false, 0., false, Mat4::from_rotation_x(0.4)),
+        (false, f32::MAX, true, Mat4::IDENTITY),
+    ] {
+        let bytes = |mapped| normal_triangle(mapped, mirrored, scale, share, rotation);
+        let mut actual = upload_pbr(&gpu, &bytes(true), light);
+        let mut reference = upload_pbr(&gpu, &bytes(false), light);
+        let mapped = gpu.render(&mut actual, front_view(), format);
+        let expected = gpu.render(&mut reference, front_view(), format);
+        assert_eq!(pixel(&expected, 32, 32)[3], 255);
+        near(
+            "linear normal texture",
+            pixel(&mapped, 32, 32),
+            pixel(&expected, 32, 32),
+            2,
+        );
+    }
+}

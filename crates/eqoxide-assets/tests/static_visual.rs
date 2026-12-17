@@ -1162,3 +1162,53 @@ fn pbr_emission_refuses_missing_capabilities_bad_bounds_and_incompatible_texture
         .to_string()
         .contains("emissive fields require a lit PBR material"));
 }
+
+#[test]
+fn normal_texture_requires_the_capability_lit_material_and_primary_uvs() {
+    use eqoxide_assets::static_visual::{StaticNormalTexture, PBR_NORMAL_TEXTURE_CAPABILITY};
+
+    let normal = |value: Value| {
+        modern(|doc| {
+            doc["extras"]["eqoxideAsset"]["requirements"]["capabilities"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!(PBR_NORMAL_TEXTURE_CAPABILITY));
+            doc["materials"][0]["normalTexture"] = value;
+        })
+    };
+    for (info, scale) in [
+        (json!({"index": 0}), 1.),
+        (json!({"index": 0, "texCoord": 0, "scale": -0.5}), -0.5),
+    ] {
+        let scene = decode_static_visual(&normal(info), &DecodeLimits::default()).unwrap();
+        assert_eq!(
+            scene.materials[0].normal_texture,
+            Some(StaticNormalTexture {
+                texture_index: 0,
+                scale
+            })
+        );
+        assert_eq!(scene.materials[1].normal_texture, None);
+    }
+    for invalid in [
+        json!(null),
+        json!({"index": 2}),
+        json!({"index": 0, "texCoord": 1}),
+        json!({"index": 0, "scale": "1"}),
+        json!({"index": 0, "scale": 1e100}),
+        json!({"index": 0, "extensions": {}}),
+    ] {
+        rejected(&normal(invalid));
+    }
+    let (mut doc, bin) = parts(&normal(json!({"index": 0})));
+    doc["extensionsUsed"] = json!(["KHR_materials_unlit"]);
+    doc["extensionsRequired"] = json!(["KHR_materials_unlit"]);
+    doc["materials"][0]["extensions"] = json!({"KHR_materials_unlit": {}});
+    rejected(&glb(doc, bin));
+    rejected(&edited(|doc| {
+        doc["extras"]["eqoxideAsset"]["requirements"]["capabilities"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!(PBR_NORMAL_TEXTURE_CAPABILITY));
+    }));
+}

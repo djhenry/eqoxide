@@ -116,7 +116,12 @@ impl GpuHdrStaticVisual {
             16 <= upload_limits.max_texture_bytes,
             "white fallback exceeds HDR explicit texture payload limit"
         );
-        for image in &prepared.images {
+        for image in prepared
+            .images
+            .iter()
+            .flat_map(|i| [&i.color, &i.normal])
+            .flatten()
+        {
             let bytes = product(image.pixels.len(), std::mem::size_of::<f32>())?;
             ensure!(
                 bytes <= upload_limits.max_texture_bytes,
