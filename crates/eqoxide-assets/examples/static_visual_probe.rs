@@ -69,6 +69,12 @@ fn main() -> Result<()> {
                     "texture_index": material.emission.texture_index
                 });
             }
+            if let Some(normal) = material.normal_texture {
+                detail["normal_texture"] = serde_json::json!({
+                    "texture_index": normal.texture_index,
+                    "scale": normal.scale
+                });
+            }
             detail
         })
         .collect();

@@ -106,6 +106,8 @@ pub const PBR_FACTORS_CAPABILITY: &str = "pbr-metallic-roughness-factors-v1";
 pub const PBR_BLEND_CAPABILITY: &str = "pbr-metallic-roughness-blend-v1";
 /// Standard glTF emissive factors and primary-UV emissive textures on lit materials.
 pub const PBR_EMISSION_CAPABILITY: &str = "pbr-emission-v1";
+/// Standard glTF tangent-space normal textures on primary UVs.
+pub const PBR_NORMAL_TEXTURE_CAPABILITY: &str = "pbr-normal-texture-v1";
 /// Display semantics selected by the validated artifact, independent of source family.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StaticRenderProfile {
@@ -157,6 +159,12 @@ pub struct StaticMaterial {
     pub double_sided: bool,
     pub surface: StaticSurfaceModel,
     pub emission: StaticEmission,
+    pub normal_texture: Option<StaticNormalTexture>,
+}
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StaticNormalTexture {
+    pub texture_index: usize,
+    pub scale: f32,
 }
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct StaticEmission {
@@ -289,6 +297,7 @@ fn header(root: &Map<String, Value>) -> Result<VisualHeader> {
                 PBR_FACTORS_CAPABILITY,
                 PBR_BLEND_CAPABILITY,
                 PBR_EMISSION_CAPABILITY,
+                PBR_NORMAL_TEXTURE_CAPABILITY,
             ]
             .contains(&c),
             "unsupported required capability {c}"
@@ -308,6 +317,13 @@ fn header(root: &Map<String, Value>) -> Result<VisualHeader> {
         !capabilities.iter().any(|s| s == PBR_EMISSION_CAPABILITY)
             || capabilities.iter().any(|s| s == PBR_FACTORS_CAPABILITY),
         "PBR emission requires scalar PBR factor capability"
+    );
+    ensure!(
+        !capabilities
+            .iter()
+            .any(|s| s == PBR_NORMAL_TEXTURE_CAPABILITY)
+            || capabilities.iter().any(|s| s == PBR_FACTORS_CAPABILITY),
+        "PBR normal textures require scalar PBR factor capability"
     );
     ensure!(
         capabilities.iter().any(|s| s == "static-visual-v1"),
@@ -570,15 +586,18 @@ fn material_texture(
     value
         .map(|value| {
             let info = object(value, &["index", "texCoord"], label)?;
-            ensure!(
-                optional_idx(info, "texCoord", 0)? == 0,
-                "only primary UVs are supported"
-            );
-            let index = idx(info, "index")?;
-            ensure!(index < texture_count, "material texture out of bounds");
-            Ok(index)
+            material_texture_index(info, texture_count)
         })
         .transpose()
+}
+fn material_texture_index(info: &Map<String, Value>, texture_count: usize) -> Result<usize> {
+    ensure!(
+        optional_idx(info, "texCoord", 0)? == 0,
+        "only primary UVs are supported"
+    );
+    let index = idx(info, "index")?;
+    ensure!(index < texture_count, "material texture out of bounds");
+    Ok(index)
 }
 fn materials(
     root: &Map<String, Value>,
@@ -586,6 +605,7 @@ fn materials(
     modern: bool,
     hdr_blend: bool,
     pbr_emission: bool,
+    pbr_normal_texture: bool,
     limits: &DecodeLimits,
 ) -> Result<Vec<StaticMaterial>> {
     array(root, "materials", limits)?
@@ -603,6 +623,7 @@ fn materials(
                     "extensions",
                     "emissiveFactor",
                     "emissiveTexture",
+                    "normalTexture",
                 ],
                 "material",
             )?;
@@ -697,6 +718,25 @@ fn materials(
                     texture_count,
                 )?,
             };
+            let normal_texture = m
+                .get("normalTexture")
+                .map(|value| {
+                    ensure!(
+                        pbr_normal_texture,
+                        "normalTexture requires PBR normal texture capability"
+                    );
+                    ensure!(!unlit, "normalTexture requires a lit PBR material");
+                    let info = object(value, &["index", "texCoord", "scale"], "normalTexture")?;
+                    Ok(StaticNormalTexture {
+                        texture_index: material_texture_index(info, texture_count)?,
+                        scale: info
+                            .get("scale")
+                            .map(|v| number(v, "normalTexture.scale"))
+                            .transpose()?
+                            .unwrap_or(1.),
+                    })
+                })
+                .transpose()?;
             let mode = m
                 .get("alphaMode")
                 .map(|v| string(v, "alphaMode"))
@@ -748,6 +788,7 @@ fn materials(
                 double_sided,
                 surface,
                 emission,
+                normal_texture,
             })
         })
         .collect()
@@ -1123,6 +1164,11 @@ fn decode(bytes: &[u8], limits: &DecodeLimits) -> Result<StaticVisual> {
         .capabilities
         .iter()
         .any(|c| c == PBR_EMISSION_CAPABILITY);
+    let pbr_normal_texture = h
+        .requirements
+        .capabilities
+        .iter()
+        .any(|c| c == PBR_NORMAL_TEXTURE_CAPABILITY);
     if modern {
         array(root, "materials", limits)?;
         exact_factor_bounds(json_bytes, pbr_emission)?;
@@ -1155,6 +1201,7 @@ fn decode(bytes: &[u8], limits: &DecodeLimits) -> Result<StaticVisual> {
         modern,
         hdr_blend,
         pbr_emission,
+        pbr_normal_texture,
         limits,
     )?;
     validate_unlit_declarations(root, modern, limits)?;

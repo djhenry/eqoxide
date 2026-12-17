@@ -17,6 +17,7 @@ use std::{
 use wgpu::util::DeviceExt;
 
 mod hdr;
+mod normal;
 pub use hdr::{GpuHdrStaticVisual, HdrFrameLimits, HdrGpuStats};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -154,6 +155,12 @@ struct Vertex {
 }
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
+struct NormalVertex {
+    vertex: Vertex,
+    tangent: [f32; 4],
+}
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
 struct MaterialUniform {
     factor: [f32; 4],
     cutoff: f32,
@@ -168,11 +175,16 @@ struct FloatImage {
     height: u32,
     pixels: Vec<f32>,
 }
+struct PreparedImage {
+    color: Option<FloatImage>,
+    normal: Option<FloatImage>,
+}
 /// Validated scene: the only constructor calls the bounded common CPU decoder.
 /// Private fields prevent uploading externally fabricated, unchecked scene data.
 pub struct PreparedStaticVisual {
     scene: StaticVisual,
-    images: Vec<FloatImage>,
+    images: Vec<PreparedImage>,
+    tangents: Vec<Vec<Option<Vec<[f32; 4]>>>>,
     stats: VisualGpuStats,
     buffer_sizes: Vec<usize>,
 }
@@ -204,7 +216,7 @@ impl PreparedStaticVisual {
             .collect();
         let mut stats = VisualGpuStats {
             mesh_count: scene.meshes.len(),
-            shared_vertex_buffers: scene.meshes.len(),
+            shared_vertex_buffers: 0,
             index_buffers: 0,
             color_buffers: 0,
             instance_records: scene.instances.len(),
@@ -223,14 +235,12 @@ impl PreparedStaticVisual {
             std::mem::size_of::<CameraUniform>(),
             std::mem::size_of::<LightingUniform>(),
         ];
+        let mut mapped_corners = 0;
         for (m, mesh) in scene.meshes.iter().enumerate() {
-            buffer_sizes.push(product(
-                mesh.positions.len(),
-                std::mem::size_of::<Vertex>(),
-            )?);
+            let mut shared_vertices = false;
+            let mut shared_white = false;
             for primitive in &mesh.primitives {
                 stats.primitive_count += 1;
-                stats.index_buffers += 1;
                 add(
                     &mut stats.scene_triangle_instances,
                     product(primitive.indices.len() / 3, instance_counts[m])?,
@@ -255,13 +265,39 @@ impl PreparedStaticVisual {
                     u32::try_from(primitive.indices.len()).is_ok(),
                     "primitive index count exceeds GPU draw range"
                 );
-                buffer_sizes.push(product(primitive.indices.len(), 4)?);
-                if primitive.colors.is_some() {
+                if scene.materials[primitive.material_index]
+                    .normal_texture
+                    .is_some()
+                {
+                    let corners = primitive.indices.len();
+                    add(&mut mapped_corners, corners)?;
+                    ensure!(
+                        mapped_corners <= normal::MAX_MAPPED_CORNERS,
+                        "normal texture tangent work exceeds corner limit"
+                    );
+                    buffer_sizes.push(product(corners, std::mem::size_of::<NormalVertex>())?);
+                    buffer_sizes.push(product(corners, 16)?);
                     stats.color_buffers += 1;
-                    buffer_sizes.push(product(mesh.positions.len(), 16)?);
+                } else {
+                    shared_vertices = true;
+                    stats.index_buffers += 1;
+                    buffer_sizes.push(product(primitive.indices.len(), 4)?);
+                    if primitive.colors.is_some() {
+                        stats.color_buffers += 1;
+                        buffer_sizes.push(product(mesh.positions.len(), 16)?);
+                    } else {
+                        shared_white = true;
+                    }
                 }
             }
-            if mesh.primitives.iter().any(|p| p.colors.is_none()) {
+            if shared_vertices {
+                stats.shared_vertex_buffers += 1;
+                buffer_sizes.push(product(
+                    mesh.positions.len(),
+                    std::mem::size_of::<Vertex>(),
+                )?);
+            }
+            if shared_white {
                 stats.color_buffers += 1;
                 buffer_sizes.push(product(mesh.positions.len(), 16)?);
             }
@@ -274,8 +310,11 @@ impl PreparedStaticVisual {
             // wgpu requires nonempty buffers even for unused meshes.
             buffer_sizes.push(product(n.max(1), 64)?);
         }
-        for _ in &scene.materials {
+        for material in &scene.materials {
             buffer_sizes.push(std::mem::size_of::<MaterialUniform>());
+            if material.normal_texture.is_some() {
+                buffer_sizes.push(16);
+            }
         }
         for &n in &buffer_sizes {
             add(&mut stats.gpu_bytes, n)?;
@@ -285,13 +324,17 @@ impl PreparedStaticVisual {
             "white fallback exceeds texture payload limit"
         );
         add(&mut stats.gpu_bytes, 16)?;
-        for image in &scene.images {
+        let roles = image_roles(&scene);
+        for (image, &(color, normal)) in scene.images.iter().zip(&roles) {
             let n = product(product(image.width as usize, image.height as usize)?, 16)?;
             ensure!(
                 n <= upload.max_texture_bytes,
                 "float image exceeds texture payload limit"
             );
-            add(&mut stats.gpu_bytes, n)?;
+            add(
+                &mut stats.gpu_bytes,
+                product(n, usize::from(color) + usize::from(normal))?,
+            )?;
         }
         ensure!(
             stats.gpu_bytes <= upload.max_gpu_bytes,
@@ -320,11 +363,12 @@ impl PreparedStaticVisual {
         }
         // Budget preflight precedes float image allocation. The bounded decoder has already
         // validated exact PNG bytes; enforce its decoder limits again while decoding pixels.
-        let images = catch_unwind(AssertUnwindSafe(|| -> Result<Vec<FloatImage>> {
+        let images = catch_unwind(AssertUnwindSafe(|| -> Result<Vec<PreparedImage>> {
             scene
                 .images
                 .iter()
-                .map(|source| {
+                .zip(roles)
+                .map(|(source, (color, normal))| {
                     let mut reader = image::ImageReader::with_format(
                         Cursor::new(&source.png_bytes),
                         image::ImageFormat::Png,
@@ -343,24 +387,56 @@ impl PreparedStaticVisual {
                         "PNG dimensions changed after validation"
                     );
                     let mut pixels = decoded.into_raw();
-                    // Reuse the owned float image instead of keeping a second full float copy.
-                    for pixel in pixels.chunks_exact_mut(4) {
-                        for channel in &mut pixel[..3] {
-                            *channel = srgb_to_linear(*channel);
-                        }
-                    }
-                    Ok(FloatImage {
+                    let image = |pixels| FloatImage {
                         width: source.width,
                         height: source.height,
                         pixels,
-                    })
+                    };
+                    let normal = normal.then(|| {
+                        image(if color {
+                            pixels.clone()
+                        } else {
+                            std::mem::take(&mut pixels)
+                        })
+                    });
+                    let color = color.then(|| {
+                        for pixel in pixels.chunks_exact_mut(4) {
+                            for channel in &mut pixel[..3] {
+                                *channel = srgb_to_linear(*channel);
+                            }
+                        }
+                        image(pixels)
+                    });
+                    Ok(PreparedImage { color, normal })
                 })
                 .collect()
         }))
         .map_err(|_| anyhow::anyhow!("PNG dependency panicked during float preparation"))??;
+        let tangents = catch_unwind(AssertUnwindSafe(|| {
+            scene
+                .meshes
+                .iter()
+                .map(|mesh| {
+                    mesh.primitives
+                        .iter()
+                        .map(|primitive| {
+                            scene.materials[primitive.material_index]
+                                .normal_texture
+                                .map(|_| normal::tangents(mesh, &primitive.indices))
+                                .transpose()
+                                .with_context(|| format!("normal texture on mesh {:?}", mesh.name))
+                        })
+                        .collect::<Result<Vec<_>>>()
+                })
+                .collect::<Result<Vec<_>>>()
+        }))
+        .map_err(|_| {
+            anyhow::anyhow!("MikkTSpace dependency panicked during tangent preparation")
+        })??;
         Ok(Self {
             scene,
             images,
+            tangents,
             stats,
             buffer_sizes,
         })
@@ -388,6 +464,25 @@ impl PreparedStaticVisual {
         self.stats
     }
 }
+fn image_roles(scene: &StaticVisual) -> Vec<(bool, bool)> {
+    let mut roles = vec![(false, false); scene.images.len()];
+    for material in &scene.materials {
+        for texture in [material.texture_index, material.emission.texture_index]
+            .into_iter()
+            .flatten()
+        {
+            roles[scene.textures[texture].image_index].0 = true;
+        }
+        if let Some(normal) = material.normal_texture {
+            roles[scene.textures[normal.texture_index].image_index].1 = true;
+        }
+    }
+    // Keep the legacy allocation for unreferenced images.
+    for (color, normal) in &mut roles {
+        *color |= !*normal;
+    }
+    roles
+}
 fn srgb_to_linear(v: f32) -> f32 {
     if v <= 0.04045 {
         v / 12.92
@@ -395,15 +490,24 @@ fn srgb_to_linear(v: f32) -> f32 {
         ((v + 0.055) / 1.055).powf(2.4)
     }
 }
+enum GpuGeometry {
+    Indexed {
+        indices: wgpu::Buffer,
+        colors: Option<wgpu::Buffer>,
+    },
+    NormalMapped {
+        vertices: wgpu::Buffer,
+        colors: wgpu::Buffer,
+    },
+}
 struct GpuPrimitive {
-    indices: wgpu::Buffer,
+    geometry: GpuGeometry,
     count: u32,
-    colors: Option<wgpu::Buffer>,
     material: usize,
     center: DVec3,
 }
 struct GpuMesh {
-    vertices: wgpu::Buffer,
+    vertices: Option<wgpu::Buffer>,
     white: Option<wgpu::Buffer>,
     instances: wgpu::Buffer,
     matrices: Vec<DMat4>,
@@ -509,17 +613,23 @@ impl GpuStaticVisual {
             "display inspection requires RGBA8/BGRA8 sRGB output, or the private HDR target"
         );
         let limits = device.limits();
+        let normal_mapped = scene
+            .scene
+            .materials
+            .iter()
+            .any(|m| m.normal_texture.is_some());
         ensure!(
             limits.max_vertex_buffers >= 3
-                && limits.max_vertex_attributes >= 8
+                && limits.max_vertex_attributes >= if normal_mapped { 9 } else { 8 }
                 && limits.max_vertex_buffer_array_stride >= 64,
             "device vertex limits cannot represent shared static instances"
         );
         ensure!(
             limits.max_uniform_buffer_binding_size >= 96
-                && limits.max_uniform_buffers_per_shader_stage >= 3
+                && limits.max_uniform_buffers_per_shader_stage >= if normal_mapped { 4 } else { 3 }
                 && limits.max_bind_groups >= 2
-                && limits.max_sampled_textures_per_shader_stage >= 2,
+                && limits.max_sampled_textures_per_shader_stage
+                    >= if normal_mapped { 3 } else { 2 },
             "device binding limits cannot represent static materials"
         );
         for &n in &scene.buffer_sizes {
@@ -528,7 +638,7 @@ impl GpuStaticVisual {
                 "static buffer exceeds device max_buffer_size"
             );
         }
-        for image in &scene.images {
+        for image in &scene.scene.images {
             ensure!(
                 image.width <= limits.max_texture_dimension_2d
                     && image.height <= limits.max_texture_dimension_2d,
@@ -571,6 +681,7 @@ impl GpuStaticVisual {
         let PreparedStaticVisual {
             scene,
             images,
+            tangents,
             stats,
             ..
         } = prepared;
@@ -609,9 +720,8 @@ impl GpuStaticVisual {
             },
             count: None,
         };
-        let material_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("static visual material layout"),
-            entries: &[
+        let material_layout = |normal_mapped: bool| {
+            let mut entries = vec![
                 wgpu::BindGroupLayoutEntry {
                     binding: 0,
                     visibility: wgpu::ShaderStages::FRAGMENT,
@@ -626,8 +736,31 @@ impl GpuStaticVisual {
                 },
                 material_texture_binding(1),
                 material_texture_binding(2),
-            ],
-        });
+            ];
+            if normal_mapped {
+                entries.push(material_texture_binding(3));
+                entries.push(wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: wgpu::BufferSize::new(16),
+                    },
+                    count: None,
+                });
+            }
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("static visual material layout"),
+                entries: &entries,
+            })
+        };
+        let plain_layout = material_layout(false);
+        let normal_layout = scene
+            .materials
+            .iter()
+            .any(|m| m.normal_texture.is_some())
+            .then(|| material_layout(true));
         let camera = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("static visual camera"),
             contents: bytemuck::bytes_of(&CameraUniform {
@@ -660,19 +793,27 @@ impl GpuStaticVisual {
             label: Some("shared static visual"),
             source: wgpu::ShaderSource::Wgsl(include_str!("shaders/static_visual.wgsl").into()),
         });
-        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("static visual pipeline"),
-            bind_group_layouts: &[&camera_layout, &material_layout],
-            push_constant_ranges: &[],
-        });
         let mut pipelines = Vec::new();
-        for blend in [false, true] {
-            for double_sided in [false, true] {
+        for (normal_mapped, material_layout) in std::iter::once((false, &plain_layout))
+            .chain(normal_layout.as_ref().map(|layout| (true, layout)))
+        {
+            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("static visual pipeline"),
+                bind_group_layouts: &[&camera_layout, material_layout],
+                push_constant_ranges: &[],
+            });
+            for (blend, double_sided) in
+                [(false, false), (false, true), (true, false), (true, true)]
+            {
                 let buffers = [
                     wgpu::VertexBufferLayout {
-                        array_stride: 32,
+                        array_stride: if normal_mapped { 48 } else { 32 },
                         step_mode: wgpu::VertexStepMode::Vertex,
-                        attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2, 7 => Float32x3],
+                        attributes: if normal_mapped {
+                            &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2, 7 => Float32x3, 8 => Float32x4]
+                        } else {
+                            &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2, 7 => Float32x3]
+                        },
                     },
                     wgpu::VertexBufferLayout {
                         array_stride: 16,
@@ -691,16 +832,21 @@ impl GpuStaticVisual {
                         layout: Some(&layout),
                         vertex: wgpu::VertexState {
                             module: &shader,
-                            entry_point: "vs_main",
+                            entry_point: if normal_mapped {
+                                "vs_normal"
+                            } else {
+                                "vs_main"
+                            },
                             buffers: &buffers,
                             compilation_options: Default::default(),
                         },
                         fragment: Some(wgpu::FragmentState {
                             module: &shader,
-                            entry_point: if output == RenderOutput::Hdr {
-                                "fs_hdr_main"
-                            } else {
-                                "fs_main"
+                            entry_point: match (normal_mapped, output) {
+                                (true, RenderOutput::Hdr) => "fs_hdr_normal",
+                                (true, RenderOutput::Display) => "fs_normal",
+                                (false, RenderOutput::Hdr) => "fs_hdr_main",
+                                (false, RenderOutput::Display) => "fs_main",
                             },
                             compilation_options: Default::default(),
                             targets: &[Some(wgpu::ColorTargetState {
@@ -739,7 +885,7 @@ impl GpuStaticVisual {
                 );
             }
         }
-        let texture_view = |image: &FloatImage| {
+        let texture_view = |image: FloatImage| {
             let extent = wgpu::Extent3d {
                 width: image.width,
                 height: image.height,
@@ -772,15 +918,28 @@ impl GpuStaticVisual {
             );
             texture.create_view(&Default::default())
         };
-        let image_views: Vec<_> = images.iter().map(texture_view).collect();
-        let white_view = texture_view(&FloatImage {
+        let image_views: Vec<_> = images
+            .into_iter()
+            .map(|image| {
+                (
+                    image.color.map(texture_view),
+                    image.normal.map(texture_view),
+                )
+            })
+            .collect();
+        let white_view = texture_view(FloatImage {
             width: 1,
             height: 1,
             pixels: vec![1.; 4],
         });
         let material_view = |index: Option<usize>| {
             index
-                .map(|t| &image_views[scene.textures[t].image_index])
+                .map(|t| {
+                    image_views[scene.textures[t].image_index]
+                        .0
+                        .as_ref()
+                        .expect("prepared color image")
+                })
                 .unwrap_or(&white_view)
         };
         let materials: Vec<_> = scene
@@ -813,31 +972,57 @@ impl GpuStaticVisual {
                     contents: bytemuck::bytes_of(&uniform),
                     usage: wgpu::BufferUsages::UNIFORM,
                 });
+                let mut entries = vec![
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: buffer.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(material_view(
+                            material.texture_index,
+                        )),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::TextureView(material_view(
+                            material.emission.texture_index,
+                        )),
+                    },
+                ];
+                let normal_uniform;
+                let layout = if let Some(normal) = material.normal_texture {
+                    let view = image_views[scene.textures[normal.texture_index].image_index]
+                        .1
+                        .as_ref()
+                        .expect("prepared normal image");
+                    normal_uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: Some("static normal scale"),
+                        contents: bytemuck::bytes_of(&[normal.scale, 0., 0., 0.]),
+                        usage: wgpu::BufferUsages::UNIFORM,
+                    });
+                    entries.push(wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::TextureView(view),
+                    });
+                    entries.push(wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: normal_uniform.as_entire_binding(),
+                    });
+                    normal_layout.as_ref().expect("prepared normal layout")
+                } else {
+                    &plain_layout
+                };
                 let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("static material"),
-                    layout: &material_layout,
-                    entries: &[
-                        wgpu::BindGroupEntry {
-                            binding: 0,
-                            resource: buffer.as_entire_binding(),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 1,
-                            resource: wgpu::BindingResource::TextureView(material_view(
-                                material.texture_index,
-                            )),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 2,
-                            resource: wgpu::BindingResource::TextureView(material_view(
-                                material.emission.texture_index,
-                            )),
-                        },
-                    ],
+                    layout,
+                    entries: &entries,
                 });
                 GpuMaterial {
                     group,
-                    pipeline: usize::from(mode == 2) * 2 + usize::from(material.double_sided),
+                    pipeline: usize::from(material.normal_texture.is_some()) * 4
+                        + usize::from(mode == 2) * 2
+                        + usize::from(material.double_sided),
                     blend: mode == 2,
                 }
             })
@@ -854,18 +1039,16 @@ impl GpuStaticVisual {
             placements[instance.mesh_index].push(Mat4::from_cols_array_2d(&instance.matrix));
         }
         let mut meshes = Vec::new();
-        for (mesh, matrices) in scene.meshes.iter().zip(placements) {
-            let vertices: Vec<_> = mesh
-                .positions
-                .iter()
-                .zip(&mesh.uvs)
-                .zip(&mesh.normals)
-                .map(|((&position, &uv), &normal)| Vertex {
-                    position,
-                    uv,
-                    normal,
-                })
-                .collect();
+        for ((mesh, tangents), matrices) in scene.meshes.iter().zip(tangents).zip(placements) {
+            let vertex = |index: usize| Vertex {
+                position: mesh.positions[index],
+                uv: mesh.uvs[index],
+                normal: mesh.normals[index],
+            };
+            let vertices = tangents.iter().any(Option::is_none).then(|| {
+                let vertices: Vec<_> = (0..mesh.positions.len()).map(vertex).collect();
+                create_vertex("static shared vertex pool", bytemuck::cast_slice(&vertices))
+            });
             let packed: Vec<_> = matrices.iter().map(Mat4::to_cols_array_2d).collect();
             let identity = [Mat4::IDENTITY.to_cols_array_2d()];
             let instances = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -877,16 +1060,22 @@ impl GpuStaticVisual {
                 }),
                 usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             });
-            let white = mesh.primitives.iter().any(|p| p.colors.is_none()).then(|| {
-                create_vertex(
-                    "static white vertex RGBA",
-                    bytemuck::cast_slice(&vec![[1f32; 4]; vertices.len()]),
-                )
-            });
+            let white = mesh
+                .primitives
+                .iter()
+                .zip(&tangents)
+                .any(|(p, tangents)| tangents.is_none() && p.colors.is_none())
+                .then(|| {
+                    create_vertex(
+                        "static white vertex RGBA",
+                        bytemuck::cast_slice(&vec![[1f32; 4]; mesh.positions.len()]),
+                    )
+                });
             let primitives = mesh
                 .primitives
                 .iter()
-                .map(|p| {
+                .zip(tangents)
+                .map(|(p, tangents)| {
                     let mut min = DVec3::splat(f64::INFINITY);
                     let mut max = DVec3::splat(f64::NEG_INFINITY);
                     for &i in &p.indices {
@@ -894,26 +1083,55 @@ impl GpuStaticVisual {
                         min = min.min(v);
                         max = max.max(v);
                     }
+                    let geometry = if let Some(tangents) = tangents {
+                        // An indexed vertex can have different tangent signs at
+                        // different corners of mirrored UV islands.
+                        let vertices: Vec<_> = p
+                            .indices
+                            .iter()
+                            .zip(tangents)
+                            .map(|(&index, tangent)| NormalVertex {
+                                vertex: vertex(index as usize),
+                                tangent,
+                            })
+                            .collect();
+                        let colors: Vec<_> = p
+                            .indices
+                            .iter()
+                            .map(|&index| p.colors.as_ref().map_or([1.; 4], |c| c[index as usize]))
+                            .collect();
+                        GpuGeometry::NormalMapped {
+                            vertices: create_vertex(
+                                "static mapped corners",
+                                bytemuck::cast_slice(&vertices),
+                            ),
+                            colors: create_vertex(
+                                "static mapped corner RGBA",
+                                bytemuck::cast_slice(&colors),
+                            ),
+                        }
+                    } else {
+                        GpuGeometry::Indexed {
+                            indices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                                label: Some("static primitive indices"),
+                                contents: bytemuck::cast_slice(&p.indices),
+                                usage: wgpu::BufferUsages::INDEX,
+                            }),
+                            colors: p.colors.as_ref().map(|c| {
+                                create_vertex("static primitive RGBA", bytemuck::cast_slice(c))
+                            }),
+                        }
+                    };
                     GpuPrimitive {
-                        indices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                            label: Some("static primitive indices"),
-                            contents: bytemuck::cast_slice(&p.indices),
-                            usage: wgpu::BufferUsages::INDEX,
-                        }),
+                        geometry,
                         count: p.indices.len() as u32,
-                        colors: p.colors.as_ref().map(|c| {
-                            create_vertex("static primitive RGBA", bytemuck::cast_slice(c))
-                        }),
                         material: p.material_index,
                         center: (min + max) * 0.5,
                     }
                 })
                 .collect();
             meshes.push(GpuMesh {
-                vertices: create_vertex(
-                    "static shared vertex pool",
-                    bytemuck::cast_slice(&vertices),
-                ),
+                vertices,
                 white,
                 instances,
                 matrices: matrices.iter().map(|m| m.as_dmat4()).collect(),
@@ -1113,19 +1331,33 @@ impl GpuStaticVisual {
         let material = &self.materials[primitive.material];
         pass.set_pipeline(&self.pipelines[material.pipeline]);
         pass.set_bind_group(1, &material.group, &[]);
-        pass.set_vertex_buffer(0, mesh.vertices.slice(..));
-        pass.set_vertex_buffer(
-            1,
-            primitive
-                .colors
-                .as_ref()
-                .or(mesh.white.as_ref())
-                .expect("prepared primitive RGBA")
-                .slice(..),
-        );
         pass.set_vertex_buffer(2, mesh.instances.slice(..));
-        pass.set_index_buffer(primitive.indices.slice(..), wgpu::IndexFormat::Uint32);
-        pass.draw_indexed(0..primitive.count, 0, instances);
+        match &primitive.geometry {
+            GpuGeometry::Indexed { indices, colors } => {
+                pass.set_vertex_buffer(
+                    0,
+                    mesh.vertices
+                        .as_ref()
+                        .expect("prepared vertex pool")
+                        .slice(..),
+                );
+                pass.set_vertex_buffer(
+                    1,
+                    colors
+                        .as_ref()
+                        .or(mesh.white.as_ref())
+                        .expect("prepared primitive RGBA")
+                        .slice(..),
+                );
+                pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..primitive.count, 0, instances);
+            }
+            GpuGeometry::NormalMapped { vertices, colors } => {
+                pass.set_vertex_buffer(0, vertices.slice(..));
+                pass.set_vertex_buffer(1, colors.slice(..));
+                pass.draw(0..primitive.count, instances);
+            }
+        }
     }
     pub fn bounds(&self) -> &Bounds {
         &self.bounds

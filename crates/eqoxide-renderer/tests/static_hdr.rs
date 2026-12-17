@@ -719,8 +719,19 @@ fn emissive_layer(mode: &'static str, alpha: f32, factor: [f32; 3]) -> Vec<u8> {
     let json_length = u32::from_le_bytes(source[12..16].try_into().unwrap()) as usize;
     let mut doc: Value = serde_json::from_slice(&source[20..20 + json_length]).unwrap();
     let mut bin = source[28 + json_length..].to_vec();
+    embed_png(&mut doc, &mut bin, [128, 255, 0, 0]);
+    doc["extras"]["eqoxideAsset"]["requirements"]["capabilities"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("pbr-emission-v1"));
+    doc["materials"][0]["emissiveFactor"] = json!(factor);
+    doc["materials"][0]["emissiveTexture"] = json!({"index": 0});
+    encode_glb(&doc, &bin)
+}
+
+fn embed_png(doc: &mut Value, bin: &mut Vec<u8>, color: [u8; 4]) {
     let mut png = std::io::Cursor::new(Vec::new());
-    image::RgbaImage::from_pixel(1, 1, image::Rgba([128, 255, 0, 0]))
+    image::RgbaImage::from_pixel(1, 1, image::Rgba(color))
         .write_to(&mut png, image::ImageFormat::Png)
         .unwrap();
     let png = png.into_inner();
@@ -730,19 +741,12 @@ fn emissive_layer(mode: &'static str, alpha: f32, factor: [f32; 3]) -> Vec<u8> {
         .unwrap()
         .push(json!({"buffer": 0, "byteOffset": bin.len(), "byteLength": png.len()}));
     bin.extend(png);
-    doc["buffers"] = json!([{"byteLength": bin.len()}]);
     while !bin.len().is_multiple_of(4) {
         bin.push(0);
     }
+    doc["buffers"] = json!([{"byteLength": bin.len()}]);
     doc["images"] = json!([{"bufferView": view, "mimeType": "image/png"}]);
     doc["textures"] = json!([{"source": 0}]);
-    doc["extras"]["eqoxideAsset"]["requirements"]["capabilities"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!("pbr-emission-v1"));
-    doc["materials"][0]["emissiveFactor"] = json!(factor);
-    doc["materials"][0]["emissiveTexture"] = json!({"index": 0});
-    encode_glb(&doc, &bin)
 }
 
 #[test]
@@ -785,4 +789,72 @@ fn emissive_texture_in_hdr_ignores_rgb_tint_and_emissive_alpha_and_obeys_coverag
             );
         }
     }
+}
+
+#[test]
+#[ignore = "requires explicit actual GPU acceptance run"]
+fn hdr_lit_transparency_uses_the_mapped_normal_before_applying_coverage() {
+    let source = fixture(
+        &[Layer::new([0.7, 0.3, 0.4], 0.5, 0., "BLEND", false)],
+        true,
+    );
+    let size = u32::from_le_bytes(source[12..16].try_into().unwrap()) as usize;
+    let doc: Value = serde_json::from_slice(&source[20..20 + size]).unwrap();
+    let mut bin = source[28 + size..].to_vec();
+    let attribute_start = |name: &str| {
+        let attributes = &doc["meshes"][0]["primitives"][0]["attributes"];
+        let accessor = attributes[name].as_u64().unwrap() as usize;
+        let view = doc["accessors"][accessor]["bufferView"].as_u64().unwrap() as usize;
+        doc["bufferViews"][view]["byteOffset"].as_u64().unwrap() as usize
+    };
+    let uv = attribute_start("TEXCOORD_0");
+    let normal = attribute_start("NORMAL");
+    let floats = |values: &[f32]| {
+        values
+            .iter()
+            .copied()
+            .flat_map(f32::to_le_bytes)
+            .collect::<Vec<_>>()
+    };
+    bin[uv..uv + 24].copy_from_slice(&floats(&[0., 0., 1., 0., 0.5, 1.]));
+    let mut mapped_doc = doc.clone();
+    let mut mapped_bin = bin.clone();
+    let sample = [204, 154, 222, 0];
+    embed_png(&mut mapped_doc, &mut mapped_bin, sample);
+    mapped_doc["extras"]["eqoxideAsset"]["requirements"]["capabilities"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("pbr-normal-texture-v1"));
+    mapped_doc["materials"][0]["normalTexture"] = json!({"index": 0});
+
+    let channel = |v: u8| 2. * f32::from(v) / 255. - 1.;
+    // UV V increases toward server +Y, so glTF green tilts toward server -Y.
+    // Server -Y becomes glTF +Z.
+    let normal_in_asset_axes =
+        Vec3::new(channel(sample[0]), channel(sample[2]), channel(sample[1])).normalize();
+    bin[normal..normal + 36].copy_from_slice(&floats(&normal_in_asset_axes.to_array().repeat(3)));
+
+    let gpu = Gpu::new();
+    let light = ReferenceLighting {
+        direction_to_light: [2., -1., 1.],
+        directional_radiance: [3.; 3],
+        ambient_radiance: [0.; 3],
+        exposure: 1.,
+    };
+    let render = |bytes: &[u8]| {
+        let mut preview = gpu.hdr(
+            bytes,
+            light,
+            UploadLimits::default(),
+            HdrFrameLimits::default(),
+        );
+        gpu.render(&mut preview, 32, 32, [0.04; 3])[16 * 32 + 16]
+    };
+    let reference = render(&encode_glb(&doc, &bin));
+    let flat = render(&source);
+    assert!(
+        reference[0].abs_diff(flat[0]) >= 3,
+        "test needs a tilted-light response"
+    );
+    near(render(&encode_glb(&mapped_doc, &mapped_bin)), reference, 2);
 }

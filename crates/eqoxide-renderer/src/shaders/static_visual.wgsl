@@ -15,6 +15,8 @@ struct Lighting { direction:vec4<f32>, direct:vec4<f32>, ambient:vec4<f32>, expo
 @group(1) @binding(0) var<uniform> material: Material;
 @group(1) @binding(1) var color_texture: texture_2d<f32>;
 @group(1) @binding(2) var emissive_texture: texture_2d<f32>;
+@group(1) @binding(3) var normal_texture: texture_2d<f32>;
+@group(1) @binding(4) var<uniform> normal_parameters: vec4<f32>;
 struct VertexInput {
     @location(0) position: vec3<f32>,
     @location(1) uv: vec2<f32>,
@@ -31,6 +33,8 @@ struct VertexOutput {
     @location(1) color: vec4<f32>,
     @location(2) relative_position:vec3<f32>,
     @location(3) normal:vec3<f32>,
+    @location(4) tangent:vec3<f32>,
+    @location(5) bitangent:vec3<f32>,
 }
 // Scaling before length avoids overflow/underflow; zero vectors use an explicit finite direction.
 fn safe_direction(value:vec3<f32>, fallback:vec3<f32>) -> vec3<f32> {
@@ -67,7 +71,7 @@ fn pbr_response(base:vec3<f32>,n:vec3<f32>,v:vec3<f32>,metal:f32,rough:f32) -> v
     }
     return result;
 }
-@vertex fn vs_main(v: VertexInput) -> VertexOutput {
+fn static_vertex(v: VertexInput, tangent: vec4<f32>) -> VertexOutput {
     var out: VertexOutput;
     let model=mat4x4<f32>(v.c0,v.c1,v.c2,v.c3);
     // Instance translation and camera share a camera-relative origin in world axes.
@@ -78,9 +82,17 @@ fn pbr_response(base:vec3<f32>,n:vec3<f32>,v:vec3<f32>,metal:f32,rough:f32) -> v
     // so huge scales cannot overflow otherwise valid normal directions.
     let rotation=mat3x3<f32>(safe_direction(v.c0.xyz,vec3<f32>(1.0,0.0,0.0)),safe_direction(v.c1.xyz,vec3<f32>(0.0,1.0,0.0)),safe_direction(v.c2.xyz,vec3<f32>(0.0,0.0,1.0)));
     out.normal=rotation*v.normal;
+    out.tangent=rotation*tangent.xyz;
+    out.bitangent=cross(out.normal,out.tangent)*tangent.w;
     out.uv = v.uv;
     out.color = v.color;
     return out;
+}
+@vertex fn vs_main(v: VertexInput) -> VertexOutput {
+    return static_vertex(v,vec4<f32>(0.0));
+}
+@vertex fn vs_normal(v: VertexInput, @location(8) tangent: vec4<f32>) -> VertexOutput {
+    return static_vertex(v,tangent);
 }
 fn repeat_coord(p: vec2<i32>, size: vec2<i32>) -> vec2<i32> { return ((p % size) + size) % size; }
 fn repeat_bilinear(tex: texture_2d<f32>, uv: vec2<f32>) -> vec4<f32> {
@@ -101,12 +113,22 @@ fn material_emission(uv: vec2<f32>) -> vec3<f32> {
     }
     return repeat_bilinear(emissive_texture, uv).rgb * material.emissive_factor;
 }
-@fragment fn fs_main(v: VertexOutput, @builtin(front_facing) front:bool) -> @location(0) vec4<f32> {
+fn mapped_normal(v: VertexOutput) -> vec3<f32> {
+    let sampled=repeat_bilinear(normal_texture,v.uv).rgb*2.0-vec3<f32>(1.0);
+    let scale=normal_parameters.x;
+    // A common divisor preserves direction and prevents extreme finite scales
+    // from overflowing before the lighting normal is normalized.
+    let divisor=max(abs(scale),1.0);
+    let xy=sampled.xy*clamp(scale,-1.0,1.0);
+    let candidate=v.tangent*xy.x+v.bitangent*xy.y+v.normal*(sampled.z/divisor);
+    return safe_direction(candidate,v.normal);
+}
+fn shade_display(v: VertexOutput, front:bool, normal:vec3<f32>) -> vec4<f32> {
     var color = repeat_bilinear(color_texture, v.uv) * material.factor * v.color;
     if material.alpha_mode == 1u && color.a < material.cutoff { discard; }
     if material.alpha_mode != 2u { color.a = 1.0; }
     if material.lit == 1u {
-        var n=safe_direction(v.normal,vec3<f32>(0.0,0.0,1.0));
+        var n=safe_direction(normal,vec3<f32>(0.0,0.0,1.0));
         if !front { n = -n; }
         var to_eye=camera.toward_eye.xyz;
         if camera.eye_projection.w == 1.0 { to_eye=safe_direction(camera.eye_projection.xyz-v.relative_position,to_eye); }
@@ -117,17 +139,23 @@ fn material_emission(uv: vec2<f32>) -> vec3<f32> {
     }
     return color;
 }
+@fragment fn fs_main(v: VertexOutput, @builtin(front_facing) front:bool) -> @location(0) vec4<f32> {
+    return shade_display(v,front,v.normal);
+}
+@fragment fn fs_normal(v: VertexOutput, @builtin(front_facing) front:bool) -> @location(0) vec4<f32> {
+    return shade_display(v,front,mapped_normal(v));
+}
 
 // The opt-in HDR profile stores finite straight radiance before coverage
 // premultiplication. Exposure and display mapping occur after all alpha-over draws.
-@fragment fn fs_hdr_main(v: VertexOutput, @builtin(front_facing) front:bool) -> @location(0) vec4<f32> {
+fn shade_hdr(v: VertexOutput, front:bool, normal:vec3<f32>) -> vec4<f32> {
     var color = repeat_bilinear(color_texture, v.uv) * material.factor * v.color;
     if material.alpha_mode == 1u && color.a < material.cutoff { discard; }
     // OPAQUE and surviving MASK fragments cover fully, even when their raw alpha is zero.
     if material.alpha_mode != 2u { color.a = 1.0; }
     var radiance = color.rgb;
     if material.lit == 1u {
-        var n=safe_direction(v.normal,vec3<f32>(0.0,0.0,1.0));
+        var n=safe_direction(normal,vec3<f32>(0.0,0.0,1.0));
         if !front { n = -n; }
         var to_eye=camera.toward_eye.xyz;
         if camera.eye_projection.w == 1.0 { to_eye=safe_direction(camera.eye_projection.xyz-v.relative_position,to_eye); }
@@ -136,4 +164,10 @@ fn material_emission(uv: vec2<f32>) -> vec3<f32> {
     }
     let stored = clamp(radiance,vec3<f32>(0.0),vec3<f32>(65504.0));
     return vec4<f32>(stored * color.a,color.a);
+}
+@fragment fn fs_hdr_main(v: VertexOutput, @builtin(front_facing) front:bool) -> @location(0) vec4<f32> {
+    return shade_hdr(v,front,v.normal);
+}
+@fragment fn fs_hdr_normal(v: VertexOutput, @builtin(front_facing) front:bool) -> @location(0) vec4<f32> {
+    return shade_hdr(v,front,mapped_normal(v));
 }
