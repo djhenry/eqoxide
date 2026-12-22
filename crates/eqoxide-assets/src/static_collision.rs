@@ -9,6 +9,8 @@ use std::{
     panic::{catch_unwind, AssertUnwindSafe},
 };
 
+mod local_triangles;
+
 /// Logical payload and validation work limits, not allocator overhead or total RSS.
 #[derive(Debug, Clone)]
 pub struct CollisionDecodeLimits {
@@ -58,6 +60,14 @@ pub const SOURCE_QUERY_FRAMES_PRESERVED_CAPABILITY: &str =
 /// Earlier spelling of [`SOURCE_QUERY_FRAMES_PRESERVED_CAPABILITY`]. Readers accept it
 /// as the same declaration; producers emit only the current spelling.
 pub const LEGACY_QUERY_UNIT_FRAMES_CAPABILITY: &str = "static-collision-query-unit-frames-v1";
+pub const LOCAL_TRIANGLES_CAPABILITY: &str = "static-collision-local-triangles-v1";
+
+/// Validation applied to the encoded local triangles and transformed bounds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CollisionGeometryProfile {
+    WorldF32,
+    LocalTriangles,
+}
 
 /// Eqoxide producer assertion that supplied source collision query frames are preserved.
 /// Terrain uses decoded world query units; models retain decoded local units with
@@ -90,6 +100,7 @@ pub struct CollisionHeader {
     pub bake_revision: String,
     pub requirements: CollisionReaderRequirements,
     pub query_unit_frames: QueryUnitFrames,
+    pub geometry_profile: CollisionGeometryProfile,
     pub collision_version: u32,
     pub scope: String,
 }
@@ -123,7 +134,8 @@ pub struct StaticCollision {
     pub query_policy: InspectionQueryPolicy,
     pub meshes: Vec<CollisionMesh>,
     pub instances: Vec<CollisionInstance>,
-    /// Indexed transformed surfaces only; absent for the explicit known-empty dataset.
+    /// Indexed transformed surfaces only. The local-triangle profile rounds these
+    /// bounds outward. The known-empty dataset has no bounds.
     pub bounds: Option<CollisionBounds>,
 }
 /// Decode a collision component without activating it or advertising query support.
@@ -199,7 +211,7 @@ fn header(
     )?;
     let caps = array(r, "capabilities", limits.max_resources)?;
     ensure!(
-        (1..=2).contains(&caps.len()),
+        (1..=3).contains(&caps.len()),
         "unsupported collision requirements"
     );
     let capabilities: BTreeSet<_> = caps
@@ -214,9 +226,12 @@ fn header(
                     "static-collision-triangles-v1",
                     SOURCE_QUERY_FRAMES_PRESERVED_CAPABILITY,
                     LEGACY_QUERY_UNIT_FRAMES_CAPABILITY,
+                    LOCAL_TRIANGLES_CAPABILITY,
                 ]
                 .contains(cap)
-            }),
+            })
+            && !(capabilities.contains(SOURCE_QUERY_FRAMES_PRESERVED_CAPABILITY)
+                && capabilities.contains(LEGACY_QUERY_UNIT_FRAMES_CAPABILITY)),
         "unsupported collision requirements"
     );
     let query_unit_frames = if capabilities.contains(SOURCE_QUERY_FRAMES_PRESERVED_CAPABILITY)
@@ -225,6 +240,11 @@ fn header(
         QueryUnitFrames::DeclaredSourceQueryFramesPreserved
     } else {
         QueryUnitFrames::Unspecified
+    };
+    let geometry_profile = if capabilities.contains(LOCAL_TRIANGLES_CAPABILITY) {
+        CollisionGeometryProfile::LocalTriangles
+    } else {
+        CollisionGeometryProfile::WorldF32
     };
     let c = object(
         req(extras, "eqoxideCollision")?,
@@ -264,6 +284,7 @@ fn header(
                 capabilities: capabilities.into_iter().map(str::to_owned).collect(),
             },
             query_unit_frames,
+            geometry_profile,
             collision_version: 1,
             scope: "declared-static-triangle-candidates-v1".into(),
         },
@@ -428,7 +449,7 @@ fn nondegenerate(points: [[f32; 3]; 3], label: &str) -> Result<()> {
     );
     Ok(())
 }
-fn local_triangles(specs: &[MeshSpec<'_>]) -> Result<()> {
+fn local_triangles(specs: &[MeshSpec<'_>], profile: CollisionGeometryProfile) -> Result<()> {
     for m in specs {
         for a in &m.indices {
             for start in (0..a.count()).step_by(3) {
@@ -441,7 +462,13 @@ fn local_triangles(specs: &[MeshSpec<'_>]) -> Result<()> {
                     );
                     *p = m.positions.float(i)?;
                 }
-                nondegenerate(points, "local")?;
+                match profile {
+                    CollisionGeometryProfile::WorldF32 => nondegenerate(points, "local")?,
+                    CollisionGeometryProfile::LocalTriangles => ensure!(
+                        local_triangles::nonzero_area(points),
+                        "degenerate local triangle"
+                    ),
+                }
             }
         }
     }
@@ -636,8 +663,13 @@ fn decode(bytes: &[u8], limits: &CollisionDecodeLimits) -> Result<StaticCollisio
     )?;
     let specs = meshes(root, &a, limits)?;
     let instances = instances(root, &specs, limits)?;
-    local_triangles(&specs)?;
-    let bounds = world_bounds(&specs, &instances)?;
+    local_triangles(&specs, header.geometry_profile)?;
+    let bounds = match header.geometry_profile {
+        CollisionGeometryProfile::WorldF32 => world_bounds(&specs, &instances)?,
+        CollisionGeometryProfile::LocalTriangles => {
+            local_triangles::world_bounds(&specs, &instances)?
+        }
+    };
     // Retained geometry copies follow complete descriptor, budget, local and world validation.
     let meshes = specs
         .into_iter()
