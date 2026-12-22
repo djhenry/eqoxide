@@ -4,7 +4,7 @@ The `eqoxide-assets::static_collision` module decodes the source-independent col
 
 `decode_static_collision(bytes, &CollisionDecodeLimits)` returns owned server-axis position pools, indexed triangle primitives and flat instances with stable opaque owner identities. Each mesh retains one shared position pool. Indices preserve counterclockwise orientation. The decoder applies the inverse proper asset rotation `(x,y,z) -> (x,-z,y)` and conjugates instance matrices without reversing winding or adding an actor height offset.
 
-The returned `CollisionHeader` requires artifact schema 1, collision metadata version 1, reader contract 2 and mandatory `static-collision-triangles-v1`. It additionally accepts `eqoxide-source-query-frames-preserved-v1`; no other collision capabilities, duplicates or missing geometry capability are accepted. `CollisionAvailability` distinguishes `Available` from `AvailableEmpty`; it cannot represent missing or unsupported data as known-empty. `InspectionQueryPolicy` records recognized front-face or both-face segment inspection metadata. This module implements no query operation, movement, navigation, regions or dynamic actor behavior. A recognized policy is not operation support, and this change adds no online capability advertisement.
+The returned `CollisionHeader` requires artifact schema 1, collision metadata version 1, reader contract 2 and mandatory `static-collision-triangles-v1`. The optional capabilities are `eqoxide-source-query-frames-preserved-v1`, its earlier spelling, and `static-collision-local-triangles-v1`. Each capability must appear once at most, and the source-frame declaration may use only one spelling. `CollisionAvailability` distinguishes `Available` from `AvailableEmpty`. Missing or unsupported data is an error. `InspectionQueryPolicy` records front-face or both-face segment inspection metadata. It describes the file's declared policy and adds no runtime query support.
 
 `CollisionHeader::query_unit_frames` is `QueryUnitFrames::DeclaredSourceQueryFramesPreserved` only when the explicit required capability `eqoxide-source-query-frames-preserved-v1` is present. Otherwise it is `Unspecified`, including older packages with scaled instances. Capability ordering does not change the declaration. The decoder preserves the supported capability set in the header and continues to apply the resource limit to it, even for known-empty geometry.
 
@@ -14,7 +14,25 @@ Available geometry requires embedded FLOAT VEC3 positions with truthful min/max,
 
 Known-empty components use a JSON-only GLB with `scenes: [{}]`, omitted core geometry arrays and no BIN chunk. This legal core scene representation does not need a dummy triangle. Its decoded bounds are absent; it certifies only an empty declared triangle candidate dataset, not an empty world.
 
-Local triangles and instanced asset/server triangles must have nonzero cross products widened from f32 positions to f64. World transforms use f32 operations before that check, so triangles that collapse through placement rounding are refused. Near-degenerate nonzero triangles remain representable without a promise of robust contact arithmetic. Bounds use indexed transformed surfaces only. Unreferenced positions are finite-validated locally and included in accessor min/max, but do not enlarge surface bounds or undergo per-instance world transforms. The visual decoder keeps its existing framing rule, which includes unreferenced vertices.
+The default `CollisionHeader::geometry_profile` is `CollisionGeometryProfile::WorldF32`.
+That profile requires nonzero cross products widened from f32 positions to f64
+for local triangles and for instanced triangles evaluated in f32 world coordinates.
+
+The [local-triangle profile](https://github.com/djhenry/eqoxide_asset_server/blob/main/docs/static-collision-local-triangles.md)
+selects `CollisionGeometryProfile::LocalTriangles` through its required capability.
+The decoder tests the represented local triangles for exact zero area and retains
+their position pools and instance matrices. The finite affine transform checks
+ensure each represented linear map is invertible and preserves orientation.
+Each indexed world coordinate is enclosed using exact f32 products in f64 and
+outward-rounded sums. The resulting server bounds round outward to finite f32.
+Values outside the finite f32 bounds range are refused. Earlier decoders refuse
+the required capability. The GLB layout uses the same positions and node
+transforms, and the source-unit declaration is independent.
+
+Both profiles use indexed transformed surfaces for world bounds. Unreferenced
+positions still require finite local coordinates and enter accessor min/max.
+The visual decoder retains its existing framing rule, which includes
+unreferenced vertices.
 
 Private shared helpers handle bounded GLB chunks, original fixed-number tokens, dense accessor layouts and coordinate mechanics. Validated accessor handles contain their borrowed BIN and private descriptors; read methods check type, width and index instead of accepting substitute bytes. Visual and collision APIs retain distinct role validation, output types and limits. The visual profile still requires BIN, materials and its existing attribute formats.
 

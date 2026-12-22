@@ -1,6 +1,6 @@
 use eqoxide_assets::static_collision::{
-    decode_static_collision, CollisionAvailability, CollisionDecodeLimits, InspectionQueryPolicy,
-    QueryUnitFrames,
+    decode_static_collision, CollisionAvailability, CollisionDecodeLimits, CollisionGeometryProfile,
+    InspectionQueryPolicy, QueryUnitFrames,
 };
 use serde_json::{json, Value};
 fn glb(j: Value, bin: Option<Vec<u8>>) -> Vec<u8> {
@@ -314,6 +314,186 @@ fn near_degenerate_nonzero_triangles_use_widened_cross_products() {
     let s = decode_static_collision(&b, &CollisionDecodeLimits::default()).unwrap();
     assert!(s.bounds.unwrap().max[0] > 0.);
 }
+
+fn local_triangle_fixture(points: &[[f32; 3]], translation: [f32; 3], scale: f32) -> Vec<u8> {
+    edited(&positions_fixture(points), |j, _| {
+        j["nodes"].as_array_mut().unwrap().truncate(1);
+        j["scenes"][0]["nodes"] = json!([0]);
+        j["extras"]["eqoxideCollision"]["selectedNodes"] = json!([0]);
+        let trs = glam::Mat4::from_scale_rotation_translation(
+            glam::Vec3::splat(scale),
+            glam::Quat::IDENTITY,
+            glam::Vec3::from_array(translation),
+        );
+        j["nodes"][0]["matrix"] = json!(trs.to_cols_array());
+        j["extras"]["eqoxideAsset"]["requirements"]["capabilities"] = json!([
+            "static-collision-triangles-v1",
+            "static-collision-local-triangles-v1",
+            "eqoxide-source-query-frames-preserved-v1"
+        ]);
+    })
+}
+
+fn local_quad(width: f32) -> [[f32; 3]; 4] {
+    [
+        [0., 0., 0.],
+        [width, 0., 0.],
+        [0., 0., -1.],
+        [width, 0., -1.],
+    ]
+}
+
+#[test]
+fn local_triangle_profile_preserves_edges_and_rounds_bounds_outward() {
+    for origin in [4096.0_f32, 2.0_f32.powi(100)] {
+        for sign in [-1.0, 1.0] {
+            let local_edge = sign * 2.0_f32.powi(-20);
+            let offset = sign * origin;
+            let b = local_triangle_fixture(&local_quad(local_edge), [offset, 7., -2.], 1.);
+            let legacy = edited(&b, |j, _| {
+                j["extras"]["eqoxideAsset"]["requirements"]["capabilities"] =
+                    json!(["static-collision-triangles-v1"]);
+            });
+            let limits = CollisionDecodeLimits::default();
+            assert!(decode_static_collision(&legacy, &limits)
+                .unwrap_err()
+                .to_string()
+                .contains("degenerate asset world triangle"));
+            let decoded = decode_static_collision(&b, &limits).unwrap();
+            assert_eq!(
+                decoded.header.geometry_profile,
+                CollisionGeometryProfile::LocalTriangles
+            );
+            assert_eq!(
+                decoded.header.query_unit_frames,
+                QueryUnitFrames::DeclaredSourceQueryFramesPreserved
+            );
+            assert_eq!(decoded.meshes[0].positions[1], [local_edge, 0., 0.]);
+            assert_eq!(decoded.meshes[0].primitives[0].indices, [0, 1, 2, 1, 3, 2]);
+            assert_eq!(decoded.instances[0].matrix[3], [offset, 2., 7., 1.]);
+            let adjacent = sign * origin.next_up();
+            let bounds = decoded.bounds.unwrap();
+            assert_eq!(bounds.min, [offset.min(adjacent), 2., 7.]);
+            assert_eq!(bounds.max, [offset.max(adjacent), 3., 7.]);
+        }
+    }
+}
+
+#[test]
+fn local_triangle_profile_certifies_edges_before_projecting_world_bounds() {
+    let limits = CollisionDecodeLimits::default();
+    let huge = 2.0_f32.powi(100);
+    let tiny = f32::from_bits(1);
+    for (points, shift, scale) in [
+        (local_quad(-1.), [f32::MAX, 0., 0.], 1.),
+        (local_quad(1.), [0., 0., 0.], tiny),
+        (
+            [[huge, huge, 0.], [1., 0., 0.], [0., 1., 0.], [0., 0., 0.]],
+            [0.; 3],
+            1.,
+        ),
+    ] {
+        let b = local_triangle_fixture(&points, shift, scale);
+        let decoded = decode_static_collision(&b, &limits).unwrap();
+        let bounds = decoded.bounds.unwrap();
+        assert!(bounds.min.into_iter().chain(bounds.max).all(f32::is_finite));
+    }
+    // The exact coordinate exceeds the API range even though binary32
+    // round-to-nearest still returns MAX.
+    let outside = local_triangle_fixture(&local_quad(1.), [f32::MAX, 0., 0.], 1.);
+    assert!(format!(
+        "{:#}",
+        decode_static_collision(&outside, &limits).unwrap_err()
+    )
+    .contains("finite world bound"));
+    let collinear = local_triangle_fixture(
+        &[[0., 0., 0.], [1., 1., 0.], [2., 2., 0.], [3., 3., 0.]],
+        [0.; 3],
+        1.,
+    );
+    assert!(decode_static_collision(&collinear, &limits)
+        .unwrap_err()
+        .to_string()
+        .contains("degenerate local triangle"));
+
+    let mut unused = local_quad(1.).to_vec();
+    unused.push([f32::MAX, 0., 0.]);
+    let decoded =
+        decode_static_collision(&local_triangle_fixture(&unused, [4., 0., 0.], 2.), &limits)
+            .unwrap();
+    assert_eq!(decoded.meshes[0].positions.len(), 5);
+    assert_eq!(decoded.bounds.unwrap().max, [6., 2., 0.]);
+
+    let mut permuted = local_quad(1.);
+    for point in &mut permuted {
+        point[2] *= -2.0_f32.powi(-20);
+    }
+    let decoded = decode_static_collision(
+        &local_triangle_fixture(&permuted, [0., 0., 4096.], 1.),
+        &limits,
+    )
+    .unwrap();
+    let bounds = decoded.bounds.unwrap();
+    assert_eq!(bounds.min[1], -4096.0_f32.next_up());
+    assert_eq!(bounds.max[1], -4096.);
+}
+
+#[test]
+fn local_triangle_capability_is_independent_and_obeys_existing_limits() {
+    let bytes = edited(EMPTY, |j, _| {
+        j["extras"]["eqoxideAsset"]["requirements"]["capabilities"] = json!([
+            "static-collision-triangles-v1",
+            "static-collision-local-triangles-v1"
+        ]);
+    });
+    let limits = CollisionDecodeLimits::default();
+    let empty = decode_static_collision(&bytes, &limits).unwrap();
+    assert_eq!(
+        empty.header.geometry_profile,
+        CollisionGeometryProfile::LocalTriangles
+    );
+    assert_eq!(empty.header.query_unit_frames, QueryUnitFrames::Unspecified);
+    assert!(empty.bounds.is_none());
+    assert_eq!(
+        decode_static_collision(EMPTY, &limits)
+            .unwrap()
+            .header
+            .geometry_profile,
+        CollisionGeometryProfile::WorldF32
+    );
+    for incompatible in [
+        json!(["static-collision-local-triangles-v1"]),
+        json!([
+            "static-collision-triangles-v1",
+            "static-collision-local-triangles-v1",
+            "static-collision-local-triangles-v1"
+        ]),
+        json!([
+            "static-collision-triangles-v1",
+            "static-collision-query-unit-frames-v1",
+            "eqoxide-source-query-frames-preserved-v1"
+        ]),
+    ] {
+        rejected(&edited(&bytes, |j, _| {
+            j["extras"]["eqoxideAsset"]["requirements"]["capabilities"] = incompatible
+        }));
+    }
+    let tight = CollisionDecodeLimits {
+        max_resources: 1,
+        ..limits.clone()
+    };
+    assert!(decode_static_collision(&bytes, &tight).is_err());
+    let triangle = local_triangle_fixture(&local_quad(1.), [0.; 3], 1.);
+    let tight = CollisionDecodeLimits {
+        max_world_vertices: 5,
+        ..limits
+    };
+    assert!(decode_static_collision(&triangle, &tight)
+        .unwrap_err()
+        .to_string()
+        .contains("world"));
+}
+
 fn raw_json_glb(bytes: &[u8], from: &str, to: &str) -> Vec<u8> {
     let n = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
     let raw = std::str::from_utf8(&bytes[20..20 + n])

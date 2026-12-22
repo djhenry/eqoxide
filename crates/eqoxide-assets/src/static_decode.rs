@@ -687,6 +687,11 @@ pub(super) fn matrix(v: Option<&Value>) -> Result<[[f32; 4]; 4]> {
     } else {
         Mat4::IDENTITY.to_cols_array_2d()
     };
+    validate_matrix(out)?;
+    Ok(out)
+}
+
+pub(super) fn validate_matrix(out: [[f32; 4]; 4]) -> Result<()> {
     ensure!(
         out[0][3] == 0. && out[1][3] == 0. && out[2][3] == 0. && out[3][3] == 1.,
         "projective node transform"
@@ -718,7 +723,7 @@ pub(super) fn matrix(v: Option<&Value>) -> Result<[[f32; 4]; 4]> {
         axes[0].cross(axes[1]).dot(axes[2]) > 0.,
         "reflected node transform"
     );
-    Ok(out)
+    Ok(())
 }
 
 #[cfg(test)]
