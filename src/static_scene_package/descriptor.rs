@@ -183,6 +183,11 @@ fn component_union(
     components: &SceneComponents,
     limits: &PackageDecodeLimits,
 ) -> Result<Vec<String>> {
+    use eqoxide_assets::static_visual::{
+        PBR_BLEND_CAPABILITY, PBR_EMISSION_CAPABILITY, PBR_FACTORS_CAPABILITY,
+        PBR_NORMAL_TEXTURE_CAPABILITY,
+    };
+
     if let VisualComponent::Available {
         scope,
         requirements,
@@ -199,9 +204,26 @@ fn component_union(
             &[
                 "static-visual-v1",
                 "vertex-rgba-v1",
-                "pbr-metallic-roughness-factors-v1",
+                PBR_FACTORS_CAPABILITY,
+                PBR_BLEND_CAPABILITY,
+                PBR_EMISSION_CAPABILITY,
+                PBR_NORMAL_TEXTURE_CAPABILITY,
             ],
         )?;
+        ensure!(
+            !requirements.capabilities.iter().any(|cap| {
+                [
+                    PBR_BLEND_CAPABILITY,
+                    PBR_EMISSION_CAPABILITY,
+                    PBR_NORMAL_TEXTURE_CAPABILITY,
+                ]
+                .contains(&cap.as_str())
+            }) || requirements
+                .capabilities
+                .iter()
+                .any(|cap| cap == PBR_FACTORS_CAPABILITY),
+            "advanced PBR material capabilities require scalar PBR factors"
+        );
     }
     if let CollisionComponent::Available {
         scope,
@@ -225,6 +247,7 @@ fn component_union(
                 "static-collision-triangles-v1",
                 eqoxide_assets::static_collision::SOURCE_QUERY_FRAMES_PRESERVED_CAPABILITY,
                 eqoxide_assets::static_collision::LEGACY_QUERY_UNIT_FRAMES_CAPABILITY,
+                eqoxide_assets::static_collision::LOCAL_TRIANGLES_CAPABILITY,
             ],
         )?;
     }
