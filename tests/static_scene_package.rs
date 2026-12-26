@@ -888,6 +888,55 @@ fn pbr_visual_requirements_are_bound_through_descriptor_and_manifest() {
 }
 
 #[test]
+fn package_binds_pbr_blend_and_local_triangle_profiles() {
+    use eqoxide_assets::{
+        static_collision::{CollisionGeometryProfile, LOCAL_TRIANGLES_CAPABILITY},
+        static_visual::{StaticAlphaMode, PBR_BLEND_CAPABILITY, PBR_FACTORS_CAPABILITY},
+    };
+
+    let mut bundle = Bundle::fixture();
+    let mut descriptor = bundle.descriptor();
+    let (mut visual, bin) = parts(VISUAL);
+    let mut caps = visual["extras"]["eqoxideAsset"]["requirements"]["capabilities"].clone();
+    caps.as_array_mut()
+        .unwrap()
+        .extend([json!(PBR_FACTORS_CAPABILITY), json!(PBR_BLEND_CAPABILITY)]);
+    visual["extras"]["eqoxideAsset"]["requirements"]["capabilities"] = caps.clone();
+    descriptor["components"]["visual"]["requirements"]["capabilities"] = caps;
+    let material = visual["materials"][0].as_object_mut().unwrap();
+    material.remove("alphaCutoff");
+    material.insert("alphaMode".into(), json!("BLEND"));
+    bundle.files[1].1 = glb(visual, bin);
+
+    let (mut collision, bin) = parts(COLLISION);
+    let mut caps = collision["extras"]["eqoxideAsset"]["requirements"]["capabilities"].clone();
+    caps.as_array_mut()
+        .unwrap()
+        .push(json!(LOCAL_TRIANGLES_CAPABILITY));
+    collision["extras"]["eqoxideAsset"]["requirements"]["capabilities"] = caps.clone();
+    descriptor["components"]["collision"]["requirements"]["capabilities"] = caps;
+    bundle.files[2].1 = glb(collision, bin);
+    let bundle = refresh(bundle, descriptor);
+    let package = bundle.decode().unwrap();
+    assert_eq!(
+        package.visual().unwrap().materials[0].alpha_mode,
+        StaticAlphaMode::Blend
+    );
+    assert_eq!(
+        package.collision().unwrap().header.geometry_profile,
+        CollisionGeometryProfile::LocalTriangles
+    );
+
+    let mut descriptor = bundle.descriptor();
+    descriptor["components"]["visual"]["requirements"]["capabilities"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|cap| cap != PBR_FACTORS_CAPABILITY);
+    let error = refresh(bundle, descriptor).decode().unwrap_err();
+    assert!(format!("{error:#}").contains("PBR material capabilities require scalar"));
+}
+
+#[test]
 fn source_query_frames_legacy_capability_decodes_as_the_same_declaration() {
     for empty in [false, true] {
         let b = source_query_frames_bundle(empty, LEGACY_CAP);
