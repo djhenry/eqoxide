@@ -120,6 +120,42 @@ fn fixture_store(bundle: &mut Bundle) -> tempfile::TempDir {
 }
 
 #[test]
+fn package_preview_prepares_the_verified_visual_before_binding() {
+    use eqoxide::preview::{run_package, PreviewOptions};
+    use std::net::{Ipv4Addr, TcpListener};
+
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let mut bundle = Bundle::fixture();
+    let root = fixture_store(&mut bundle);
+    let error = run_package(
+        root.path(),
+        "authored",
+        &bundle.manifest.revision,
+        PreviewOptions {
+            api_port: Some(port),
+        },
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("bind exact preview API port"));
+
+    let mut bundle = configured("unsupported", "available", "inspection-segment-front-v1");
+    let root = fixture_store(&mut bundle);
+    let error = run_package(
+        root.path(),
+        "authored",
+        &bundle.manifest.revision,
+        PreviewOptions {
+            api_port: Some(port),
+        },
+    )
+    .unwrap_err();
+    assert!(error
+        .to_string()
+        .contains("package has no available visual component"));
+}
+
+#[test]
 fn local_store_resolves_requested_revision_and_verifies_chunk_boundaries() {
     let mut bundle = Bundle::fixture();
     let root = fixture_store(&mut bundle);

@@ -2,6 +2,7 @@
 mod camera;
 mod http;
 mod state;
+use crate::static_scene_package::{load_static_scene_package_from_store, PackageDecodeLimits};
 use anyhow::{ensure, Context, Result};
 use camera::Camera;
 use eqoxide_assets::static_visual::{DecodeLimits, StaticRenderProfile};
@@ -15,7 +16,7 @@ use state::{CaptureRequest, Failure, Model, Phase, RawFrame, Submission, CAPTURE
 use std::{
     io::Read,
     net::TcpListener,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{mpsc, Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -32,10 +33,7 @@ pub struct PreviewOptions {
 }
 /// Run the common static visual inspector without configuration or a game session.
 pub fn run(path: PathBuf, options: PreviewOptions) -> Result<()> {
-    ensure!(
-        options.api_port != Some(0),
-        "explicit preview API port must be between 1 and 65535"
-    );
+    validate_options(&options)?;
     let limits = DecodeLimits::default();
     let mut file = std::fs::File::open(&path).context("open preview GLB")?;
     ensure!(
@@ -51,6 +49,68 @@ pub fn run(path: PathBuf, options: PreviewOptions) -> Result<()> {
         "preview GLB grew beyond encoded byte limit"
     );
     let prepared = PreparedStaticVisual::decode(&bytes, &limits, &UploadLimits::default())?;
+    let source = path
+        .file_name()
+        .context("preview input has no filename")?
+        .to_string_lossy();
+    run_prepared(prepared, &source, None, options)
+}
+
+/// Open an immutable local package in the standalone offline visual inspector.
+pub fn run_package(
+    store: &Path,
+    zone: &str,
+    revision: &str,
+    options: PreviewOptions,
+) -> Result<()> {
+    validate_options(&options)?;
+    let package = load_static_scene_package_from_store(
+        store,
+        zone,
+        revision,
+        &PackageDecodeLimits::default(),
+    )?;
+    let source = package.set().to_owned();
+    let collision = package.collision().map(|scene| {
+        json!({
+            "mesh_count": scene.meshes.len(),
+            "instance_count": scene.instances.len(),
+            "bounds": scene.bounds.as_ref().map(|bounds| json!({"min": bounds.min, "max": bounds.max})),
+            "query_unit_frames": scene.header.query_unit_frames.identifier(),
+        })
+    });
+    let inspection = json!({
+        "zone": package.zone(),
+        "set": package.set(),
+        "manifest_revision": package.manifest_revision(),
+        "bake_revision": package.bake_revision(),
+        "descriptor_blake3": package.descriptor_blake3(),
+        "visual_blake3": package.visual_blake3(),
+        "collision_blake3": package.collision_blake3(),
+        "collision_availability": package.collision_availability(),
+        "collision": collision,
+    });
+    let visual = package
+        .into_visual()
+        .context("package has no available visual component")?;
+    let prepared = PreparedStaticVisual::from_validated(visual, &UploadLimits::default())?;
+    run_prepared(prepared, &source, Some(inspection), options)
+}
+
+fn validate_options(options: &PreviewOptions) -> Result<()> {
+    ensure!(
+        options.api_port != Some(0),
+        "explicit preview API port must be between 1 and 65535"
+    );
+    Ok(())
+}
+
+fn run_prepared(
+    prepared: PreparedStaticVisual,
+    source: &str,
+    package: Option<serde_json::Value>,
+    options: PreviewOptions,
+) -> Result<()> {
     let camera = Camera::frame(prepared.bounds())?;
     let min = glam::DVec3::from_array(prepared.bounds().min.map(f64::from));
     let max = glam::DVec3::from_array(prepared.bounds().max.map(f64::from));
@@ -58,10 +118,13 @@ pub fn run(path: PathBuf, options: PreviewOptions) -> Result<()> {
     camera.matrices(4. / 3., radius)?;
     let h = prepared.header();
     let s = prepared.stats();
-    let inspection = json!({"rendering":{"profile":prepared.render_profile(),"reference_light_applied":prepared.has_pbr_materials()},"source":path.file_name().context("preview input has no filename")?.to_string_lossy(),
+    let mut inspection = json!({"rendering":{"profile":prepared.render_profile(),"reference_light_applied":prepared.has_pbr_materials()},"source":source,
         "header":{"schema_version":h.schema_version,"role":h.role,"coordinate_profile":h.coordinate_profile,"unit_scale":h.unit_scale,"bake_revision":h.bake_revision,"requirements":{"reader_version":h.requirements.reader_version,"capabilities":h.requirements.capabilities}},
         "bounds":{"min":prepared.bounds().min,"max":prepared.bounds().max},
         "stats":{"mesh_count":s.mesh_count,"shared_vertex_buffers":s.shared_vertex_buffers,"index_buffers":s.index_buffers,"color_buffers":s.color_buffers,"instance_records":s.instance_records,"primitive_count":s.primitive_count,"image_count":s.image_count,"texture_count":s.texture_count,"gpu_bytes":s.gpu_bytes,"draw_commands":s.draw_commands,"scene_triangle_instances":s.scene_triangle_instances}});
+    if let Some(package) = package {
+        inspection["package"] = package;
+    }
     let listener =
         TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, options.api_port.unwrap_or(0)))
             .context("bind exact preview API port")?;
