@@ -92,6 +92,87 @@ fn actual_producer_pair_returns_owned_identity_and_role_geometry() {
     assert_eq!(c.meshes[0].positions[1], [2., 0., 0.]);
     assert_eq!(c.header.query_unit_frames, QueryUnitFrames::Unspecified);
 }
+
+fn fixture_store(bundle: &mut Bundle) -> tempfile::TempDir {
+    let root = tempfile::tempdir().unwrap();
+    let cas = root.path().join("cas");
+    std::fs::create_dir(&cas).unwrap();
+    for (entry, (_, bytes)) in bundle.manifest.files.iter_mut().zip(&bundle.files) {
+        entry.chunks = bytes
+            .chunks(256)
+            .map(|chunk| {
+                let hash = blake3_hex(chunk);
+                std::fs::write(cas.join(&hash), chunk).unwrap();
+                hash
+            })
+            .collect();
+    }
+    bundle.manifest.revision = asset_compatibility::revision(&bundle.manifest);
+    let manifests = root.path().join("manifests/zone/authored");
+    std::fs::create_dir_all(&manifests).unwrap();
+    std::fs::write(
+        manifests.join(format!("{}.json", bundle.manifest.revision)),
+        serde_json::to_vec(&bundle.manifest).unwrap(),
+    )
+    .unwrap();
+    std::fs::write(manifests.join("latest"), "f".repeat(64)).unwrap();
+    root
+}
+
+#[test]
+fn local_store_resolves_requested_revision_and_verifies_chunk_boundaries() {
+    let mut bundle = Bundle::fixture();
+    let root = fixture_store(&mut bundle);
+    let limits = PackageDecodeLimits::default();
+    let load = || {
+        load_static_scene_package_from_store(
+            root.path(),
+            "authored",
+            &bundle.manifest.revision,
+            &limits,
+        )
+    };
+    let package = load().unwrap();
+    assert_eq!(package.manifest_revision(), bundle.manifest.revision);
+    assert_eq!(package.visual_blake3(), Some(blake3_hex(VISUAL).as_str()));
+    assert_eq!(
+        package.collision_blake3(),
+        Some(blake3_hex(COLLISION).as_str())
+    );
+    assert!(!root.path().join("models").exists());
+
+    // Preserve the bytes of the whole visual while moving one byte across a chunk
+    // boundary. Whole-file verification alone cannot detect this change.
+    let entries = &bundle.manifest.files[1].chunks;
+    let cas = root.path().join("cas");
+    std::fs::write(cas.join(&entries[0]), &VISUAL[..255]).unwrap();
+    std::fs::write(cas.join(&entries[1]), &VISUAL[255..512]).unwrap();
+    let error = load().unwrap_err();
+    assert!(format!("{error:#}").contains("chunk content identity mismatch"));
+    std::fs::remove_file(cas.join(&entries[0])).unwrap();
+    let error = load().unwrap_err();
+    assert!(format!("{error:#}").contains("read chunk"));
+}
+
+#[test]
+fn local_store_checks_declared_work_before_reading_chunks() {
+    let mut bundle = Bundle::fixture();
+    let root = fixture_store(&mut bundle);
+    let limits = PackageDecodeLimits {
+        max_assembled_bytes: 1,
+        ..Default::default()
+    };
+    std::fs::remove_dir_all(root.path().join("cas")).unwrap();
+    let error = load_static_scene_package_from_store(
+        root.path(),
+        "authored",
+        &bundle.manifest.revision,
+        &limits,
+    )
+    .unwrap_err();
+    assert!(format!("{error:#}").contains("assembled byte limit exceeded"));
+}
+
 #[test]
 fn both_unavailable_returns_honest_metadata_without_fake_decoded_components() {
     let mut b = Bundle::fixture();

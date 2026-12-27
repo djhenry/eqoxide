@@ -101,12 +101,14 @@ impl StaticScenePackage {
     }
 }
 mod descriptor;
+mod local_store;
 use crate::{
     asset_compatibility::{valid_hash, valid_path, valid_token, validate_integrity},
     asset_sync::blake3_hex,
 };
 use anyhow::{ensure, Context};
 use descriptor::{CollisionComponent, SceneDescriptor, VisualComponent};
+pub use local_store::load_static_scene_package_from_store;
 use std::collections::BTreeSet;
 fn charge(total: &mut usize, count: usize, limit: usize, label: &str) -> Result<()> {
     *total = total
@@ -135,21 +137,26 @@ fn collision_state(c: &CollisionComponent) -> ComponentAvailability {
         CollisionComponent::AvailableEmpty { .. } => ComponentAvailability::AvailableEmpty,
     }
 }
-/// Decode a complete owned inspection package from explicitly supplied assembled bytes.
-/// This verifies whole files, not individual CAS chunks or active-world generation.
-pub fn decode_static_scene_package(
-    expected_zone: &str,
-    expected_revision: &str,
+fn requested_set(expected_zone: &str, expected_revision: &str) -> Result<String> {
+    ensure!(valid_token(expected_zone), "invalid expected zone");
+    ensure!(
+        valid_hash(expected_revision),
+        "invalid expected manifest revision"
+    );
+    Ok(format!("zone/{expected_zone}"))
+}
+
+fn validate_manifest_work(
     manifest: &Manifest,
-    files: &[PackageFile<'_>],
+    supplied_file_count: usize,
     limits: &PackageDecodeLimits,
-) -> Result<StaticScenePackage> {
+) -> Result<()> {
     ensure!(
         manifest.files.len() <= limits.max_manifest_files,
         "manifest file work limit exceeded"
     );
     ensure!(
-        files.len() <= limits.max_supplied_files,
+        supplied_file_count <= limits.max_supplied_files,
         "supplied file limit exceeded"
     );
     let mut chunks = 0;
@@ -161,6 +168,50 @@ pub fn decode_static_scene_package(
             "chunk reference",
         )?;
     }
+    Ok(())
+}
+
+fn validate_manifest_identity(
+    manifest: &Manifest,
+    set: &str,
+    expected_revision: &str,
+) -> Result<()> {
+    validate_integrity(manifest, set)?;
+    ensure!(
+        manifest.revision == expected_revision,
+        "expected manifest revision mismatch"
+    );
+    Ok(())
+}
+
+fn package_file_limit(path: &str, limits: &PackageDecodeLimits) -> usize {
+    if path == "scene.json" {
+        limits.max_descriptor_bytes
+    } else {
+        limits.max_component_bytes
+    }
+}
+
+/// Decode a complete owned inspection package from explicitly supplied assembled bytes.
+/// This verifies whole files, not individual CAS chunks or active-world generation.
+pub fn decode_static_scene_package(
+    expected_zone: &str,
+    expected_revision: &str,
+    manifest: &Manifest,
+    files: &[PackageFile<'_>],
+    limits: &PackageDecodeLimits,
+) -> Result<StaticScenePackage> {
+    validate_manifest_work(manifest, files.len(), limits)?;
+    let supplied_paths = validate_supplied_files(files, limits)?;
+    let set = requested_set(expected_zone, expected_revision)?;
+    validate_manifest_identity(manifest, &set, expected_revision)?;
+    decode_package_files(expected_zone, &set, manifest, files, supplied_paths, limits)
+}
+
+fn validate_supplied_files<'a>(
+    files: &[PackageFile<'a>],
+    limits: &PackageDecodeLimits,
+) -> Result<BTreeSet<&'a str>> {
     let mut supplied_paths = BTreeSet::new();
     let mut bytes = 0;
     for file in files {
@@ -174,27 +225,22 @@ pub fn decode_static_scene_package(
             limits.max_assembled_bytes,
             "assembled byte",
         )?;
-        let limit = if file.path == "scene.json" {
-            limits.max_descriptor_bytes
-        } else {
-            limits.max_component_bytes
-        };
         ensure!(
-            file.bytes.len() <= limit,
+            file.bytes.len() <= package_file_limit(file.path, limits),
             "supplied file byte limit exceeded"
         );
     }
-    ensure!(valid_token(expected_zone), "invalid expected zone");
-    ensure!(
-        valid_hash(expected_revision),
-        "invalid expected manifest revision"
-    );
-    let set = format!("zone/{expected_zone}");
-    validate_integrity(manifest, &set)?;
-    ensure!(
-        manifest.revision == expected_revision,
-        "expected manifest revision mismatch"
-    );
+    Ok(supplied_paths)
+}
+
+fn decode_package_files(
+    expected_zone: &str,
+    set: &str,
+    manifest: &Manifest,
+    files: &[PackageFile<'_>],
+    supplied_paths: BTreeSet<&str>,
+    limits: &PackageDecodeLimits,
+) -> Result<StaticScenePackage> {
     let scene = files
         .iter()
         .find(|f| f.path == "scene.json")

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Regenerate the pinned authored package and decode its assembled bytes offline.
+# Regenerate the pinned authored package and compare both offline input paths.
 set -euo pipefail
 if [[ $# != 2 || ! -d "$1" || ! -d "$2" ]]; then
     echo "usage: check-static-scene-package.sh CLIENT_CHECKOUT PRODUCER_CHECKOUT" >&2
@@ -50,5 +50,13 @@ CARGO_TARGET_DIR="${STATIC_PACKAGE_CLIENT_TARGET_DIR:-${CARGO_TARGET_DIR:-$clien
     "$manifest" authored "$revision" \
     --file scene.json "$scratch/scene.json" \
     --file visual.glb "$scratch/visual.glb" \
-    --file collision.glb "$scratch/collision.glb"
+    --file collision.glb "$scratch/collision.glb" > "$scratch/assembled-probe.json"
+CARGO_TARGET_DIR="${STATIC_PACKAGE_CLIENT_TARGET_DIR:-${CARGO_TARGET_DIR:-$client/target}}" \
+    cargo run --manifest-path "$client/Cargo.toml" --locked --offline \
+    -p eqoxide --example static_scene_package_probe -- \
+    --store "$scratch" authored "$revision" > "$scratch/store-probe.json"
+grep -Fq '"individual_cas_chunks_verified": true' "$scratch/store-probe.json"
+sed 's/"individual_cas_chunks_verified": true/"individual_cas_chunks_verified": false/' \
+    "$scratch/store-probe.json" | cmp -- "$scratch/assembled-probe.json" -
+cat "$scratch/store-probe.json"
 echo "Static inspection package producer/consumer check passed."
