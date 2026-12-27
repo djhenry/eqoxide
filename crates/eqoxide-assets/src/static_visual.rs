@@ -80,6 +80,30 @@ pub struct StaticVisual {
     /// Unreferenced vertices are included; these are not indexed-surface or collision bounds.
     pub bounds: Bounds,
 }
+
+/// An owned decoder result that has not been modified since validation.
+#[derive(Debug)]
+pub struct ValidatedStaticVisual {
+    scene: StaticVisual,
+    limits: DecodeLimits,
+}
+
+impl ValidatedStaticVisual {
+    pub fn decode(bytes: &[u8], limits: &DecodeLimits) -> Result<Self> {
+        Ok(Self {
+            scene: decode_static_visual(bytes, limits)?,
+            limits: limits.clone(),
+        })
+    }
+
+    pub fn scene(&self) -> &StaticVisual {
+        &self.scene
+    }
+
+    pub fn into_parts(self) -> (StaticVisual, DecodeLimits) {
+        (self.scene, self.limits)
+    }
+}
 #[derive(Debug, Clone)]
 pub struct Bounds {
     pub min: [f32; 3],

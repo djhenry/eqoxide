@@ -3,8 +3,8 @@
 use anyhow::{ensure, Context, Result};
 use bytemuck::{Pod, Zeroable};
 use eqoxide_assets::static_visual::{
-    decode_static_visual, Bounds, DecodeLimits, StaticAlphaMode, StaticRenderProfile,
-    StaticSurfaceModel, StaticVisual, VisualHeader,
+    Bounds, DecodeLimits, StaticAlphaMode, StaticRenderProfile, StaticSurfaceModel, StaticVisual,
+    ValidatedStaticVisual, VisualHeader,
 };
 use glam::{DMat4, DVec3, Mat4};
 use std::{
@@ -179,7 +179,7 @@ struct PreparedImage {
     color: Option<FloatImage>,
     normal: Option<FloatImage>,
 }
-/// Validated scene: the only constructor calls the bounded common CPU decoder.
+/// Render resources prepared from the bounded common CPU decoder's result.
 /// Private fields prevent uploading externally fabricated, unchecked scene data.
 pub struct PreparedStaticVisual {
     scene: StaticVisual,
@@ -200,7 +200,14 @@ fn add(total: &mut usize, bytes: usize) -> Result<()> {
 }
 impl PreparedStaticVisual {
     pub fn decode(bytes: &[u8], limits: &DecodeLimits, upload: &UploadLimits) -> Result<Self> {
-        let scene = decode_static_visual(bytes, limits).context("static visual CPU decode")?;
+        let scene =
+            ValidatedStaticVisual::decode(bytes, limits).context("static visual CPU decode")?;
+        Self::from_validated(scene, upload)
+    }
+
+    /// Prepare an existing decoder result under the normal upload budgets.
+    pub fn from_validated(scene: ValidatedStaticVisual, upload: &UploadLimits) -> Result<Self> {
+        let (scene, limits) = scene.into_parts();
         // Cache material classification per mesh, before instance-expanded work.
         let mesh_has_pbr: Vec<_> = scene
             .meshes

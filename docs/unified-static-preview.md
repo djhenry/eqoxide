@@ -12,6 +12,22 @@ cargo run --release --bin eqoxide -- \
 
 The input must use the normalized static visual contract documented in `docs/unified-static-reader.md`. Legacy zone GLBs and earlier source-specific staging previews are rejected. Source importers must normalize them through the common writer before this viewer can consume them.
 
+To open a versioned bake from a local inspection store, use the standalone example:
+
+```sh
+cargo run --locked --example static_scene_package_preview -- \
+  LOCAL_INSPECTION_STORE EXPECTED_ZONE EXPECTED_REVISION [--api-port PORT]
+```
+
+Use the immutable manifest revision reported by the asset server bake. The
+viewer verifies the CAS chunks, manifest and both available components before
+opening the window. It renders the visual component through the same static
+renderer and requires that component to be available. The existing
+`GET /v1/observe/debug` response includes a `package` object with the manifest
+and bake revisions, component digests and collision availability, bounds and
+counts. The collision data is decoded for inspection. Gameplay activation and
+collision queries remain separate.
+
 `--preview-glb=INPUT.glb` is also supported. Preview rejects `--testzone`, `--config`, `--profile`, `--nav-debug` and `--agent-socket`. With no `--api-port`, it binds an ephemeral port on `127.0.0.1` and prints `API_PORT=N`. An explicit port must bind exactly or startup fails. A malformed, missing, unsupported or over-limit GLB fails before window/server startup; there is no fallback terrain.
 
 The window frames validated server-world bounds. Left drag orbits around the target; scroll zooms. Geometry and camera coordinates are server X/Y/Z with Z up, using a right-handed view. Texture/factor/full vertex RGBA, actual mask cutoff, alpha mode and sidedness share the same implementation regardless of source family.

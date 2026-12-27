@@ -1,7 +1,10 @@
 //! Verified owned CPU inspection data; no runtime activation or query operation.
 use crate::asset_sync::Manifest;
 use anyhow::Result;
-use eqoxide_assets::{CollisionDecodeLimits, DecodeLimits, StaticCollision, StaticVisual};
+use eqoxide_assets::{
+    static_visual::ValidatedStaticVisual, CollisionDecodeLimits, DecodeLimits, StaticCollision,
+    StaticVisual,
+};
 #[derive(Debug, Clone)]
 pub struct PackageDecodeLimits {
     pub max_descriptor_bytes: usize,
@@ -62,7 +65,7 @@ pub struct StaticScenePackage {
     collision_blake3: Option<String>,
     visual_availability: ComponentAvailability,
     collision_availability: ComponentAvailability,
-    visual: Option<StaticVisual>,
+    visual: Option<ValidatedStaticVisual>,
     collision: Option<StaticCollision>,
 }
 impl StaticScenePackage {
@@ -94,7 +97,10 @@ impl StaticScenePackage {
         self.collision_availability
     }
     pub fn visual(&self) -> Option<&StaticVisual> {
-        self.visual.as_ref()
+        self.visual.as_ref().map(ValidatedStaticVisual::scene)
+    }
+    pub(crate) fn into_visual(self) -> Option<ValidatedStaticVisual> {
+        self.visual
     }
     pub fn collision(&self) -> Option<&StaticCollision> {
         self.collision.as_ref()
@@ -330,8 +336,9 @@ fn decode_package_files(
             .find(|f| f.path == file.path)
             .context("visual bytes missing")?
             .bytes;
-        let v = eqoxide_assets::decode_static_visual(bytes, &limits.visual)
+        let visual = ValidatedStaticVisual::decode(bytes, &limits.visual)
             .context("decode package visual")?;
+        let v = visual.scene();
         ensure!(
             v.header.schema_version == d.schema_version
                 && v.header.role == "visual"
@@ -352,7 +359,7 @@ fn decode_package_files(
             "visual header requirements mismatch"
         );
         visual_blake3 = Some(file.blake3.clone());
-        Some(v)
+        Some(visual)
     } else {
         None
     };
