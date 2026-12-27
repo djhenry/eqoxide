@@ -1,7 +1,8 @@
-//! Inspect explicitly supplied assembled static-package files without activation.
+//! Inspect a static package from assembled files or a local asset store.
 use anyhow::{ensure, Context, Result};
 use eqoxide::{asset_sync::Manifest, static_scene_package::*};
 use std::{
+    ffi::OsString,
     io::Read,
     path::{Path, PathBuf},
 };
@@ -30,21 +31,18 @@ fn bounded_regular_file(path: &Path, maximum: usize) -> Result<Vec<u8>> {
     );
     Ok(bytes)
 }
-fn main() -> Result<()> {
-    let mut args = std::env::args_os().skip(1);
-    let usage="usage: static_scene_package_probe MANIFEST_FILE EXPECTED_ZONE EXPECTED_REVISION [--file LOGICAL_PATH DISK_PATH]";
-    let manifest_path = PathBuf::from(args.next().context(usage)?);
-    let zone = args
-        .next()
-        .context(usage)?
-        .into_string()
-        .map_err(|_| anyhow::anyhow!("zone must be UTF-8"))?;
-    let revision = args
-        .next()
-        .context(usage)?
-        .into_string()
-        .map_err(|_| anyhow::anyhow!("revision must be UTF-8"))?;
-    let limits = PackageDecodeLimits::default();
+const FILES_USAGE: &str = "usage: static_scene_package_probe MANIFEST_FILE EXPECTED_ZONE EXPECTED_REVISION [--file LOGICAL_PATH DISK_PATH]";
+const STORE_USAGE: &str =
+    "usage: static_scene_package_probe --store LOCAL_STORE EXPECTED_ZONE EXPECTED_REVISION";
+
+fn load_assembled_files(
+    mut args: impl Iterator<Item = OsString>,
+    manifest_path: PathBuf,
+    zone: &str,
+    revision: &str,
+    limits: &PackageDecodeLimits,
+) -> Result<StaticScenePackage> {
+    let usage = FILES_USAGE;
     let mut paths = Vec::new();
     while let Some(flag) = args.next() {
         ensure!(flag == "--file", "expected explicit --file pair");
@@ -85,7 +83,38 @@ fn main() -> Result<()> {
         .iter()
         .map(|(p, b)| PackageFile { path: p, bytes: b })
         .collect();
-    let package = decode_static_scene_package(&zone, &revision, &manifest, &borrowed, &limits)?;
+    decode_static_scene_package(zone, revision, &manifest, &borrowed, limits)
+}
+
+fn main() -> Result<()> {
+    let mut args = std::env::args_os().skip(1);
+    let first = args.next().context(FILES_USAGE)?;
+    let from_store = first == "--store";
+    let (path, usage) = if from_store {
+        (
+            PathBuf::from(args.next().context(STORE_USAGE)?),
+            STORE_USAGE,
+        )
+    } else {
+        (PathBuf::from(first), FILES_USAGE)
+    };
+    let zone = args
+        .next()
+        .context(usage)?
+        .into_string()
+        .map_err(|_| anyhow::anyhow!("zone must be UTF-8"))?;
+    let revision = args
+        .next()
+        .context(usage)?
+        .into_string()
+        .map_err(|_| anyhow::anyhow!("revision must be UTF-8"))?;
+    let limits = PackageDecodeLimits::default();
+    let package = if from_store {
+        ensure!(args.next().is_none(), "{STORE_USAGE}");
+        load_static_scene_package_from_store(&path, &zone, &revision, &limits)?
+    } else {
+        load_assembled_files(args, path, &zone, &revision, &limits)?
+    };
     let visual = package.visual().map(|v| {
         serde_json::json!({"meshes":v.meshes.len(),"instances":v.instances.len(),
         "bounds":{"min":v.bounds.min,"max":v.bounds.max}})
@@ -103,7 +132,7 @@ fn main() -> Result<()> {
             "component_digests":{"visual":package.visual_blake3(),"collision":package.collision_blake3()},
             "availability":{"visual":package.visual_availability(),"collision":package.collision_availability()},
             "visual":visual,"collision":collision,"assembled_file_content_verified":true,
-            "individual_cas_chunks_verified":false,"runtime_activation":false,"segment_queries":false
+            "individual_cas_chunks_verified":from_store,"runtime_activation":false,"segment_queries":false
         }))?
     );
     Ok(())

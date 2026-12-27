@@ -4,7 +4,7 @@
 
 The pure API takes an expected zone and manifest revision, the existing typed `Manifest`, explicit `PackageFile { path, bytes }` pairs and `PackageDecodeLimits`. Supply `scene.json` plus exactly its available visual/collision references. No filenames establish role authority, and the reader never discovers files, reads a cache, appends visual geometry as collision or falls back to a previous package.
 
-The reader bounds file/chunk metadata work and supplied bytes before canonical hashing. It reuses existing manifest integrity validation, canonical revision and whole-file BLAKE3. It requires the exact expected set/zone/revision, hashes the actual descriptor bytes, strictly decodes its typed schema, checks closed membership and requirement/reference agreement, and verifies **all** supplied files' actual size/hash before invoking either existing GLB decoder. Only after both available role decoders and their header associations succeed can a `StaticScenePackage` be constructed. A failure returns an error and creates no partial package.
+The reader bounds manifest file/chunk metadata work before canonical hashing and checks supplied byte limits before hashing the assembled files. It reuses existing manifest integrity validation, canonical revision and whole-file BLAKE3. It requires the exact expected set/zone/revision, hashes the actual descriptor bytes, strictly decodes its typed schema, checks closed membership and requirement/reference agreement, and verifies **all** supplied files' actual size/hash before invoking either existing GLB decoder. Only after both available role decoders and their header associations succeed can a `StaticScenePackage` be constructed. A failure returns an error and creates no partial package.
 
 This API verifies assembled whole files. Ordered chunk identifiers participate in manifest identity and bounded encoding checks, but individual CAS chunks are not read or verified and their concatenation is not proved here. Existing online transport remains on reader `1`/`legacy-assets-v1`; the compatibility helper's integrity extraction does not enable reader `2` online. Production chunk transport, transactional activation and query leases remain separate work.
 
@@ -44,3 +44,21 @@ cargo run --locked --offline --example static_scene_package_probe -- \
 Omit unavailable-role file pairs; logical paths must exactly match declared references. The JSON summary reports immutable identity, availability, decoded counts/bounds, collision `query_unit_frames` (`unspecified` or `declared-source-query-frames-preserved`) and `assembled_file_content_verified: true`, with `individual_cas_chunks_verified`, `runtime_activation` and `segment_queries` explicitly false. It needs no GPU, game session or network.
 
 The fixture in `tests/fixtures/static-scene-package` comes from the actual pinned producer example; its README records revision/source/output hashes. `scripts/check-static-scene-package.sh CLIENT_CHECKOUT PRODUCER_CHECKOUT` regenerates that producer package, compares all four fixture files and invokes the actual consumer probe. Optional `STATIC_PACKAGE_PRODUCER_TARGET_DIR` and `STATIC_PACKAGE_CLIENT_TARGET_DIR` select independent build caches. This establishes authored producer-to-owned-CPU inspection, not native/real-zone completeness, game integration or gameplay readiness.
+
+## Inspect a local bake store
+
+```sh
+cargo run --locked --offline --example static_scene_package_probe -- \
+  --store LOCAL_INSPECTION_STORE EXPECTED_ZONE EXPECTED_REVISION
+```
+
+Use the store and manifest revision reported by the asset server's offline
+package bake. The probe opens the named immutable manifest, verifies each CAS
+chunk as it assembles the files in manifest order, and then checks the assembled
+file identities and both GLB headers. The report sets
+`individual_cas_chunks_verified` to true for this mode.
+
+The loader checks manifest and declared byte limits before reading chunks. It
+takes the explicit revision even if the store's `latest` pointer names another
+revision. This path uses stable regular files in a local store, reads no network
+assets and writes no files.
