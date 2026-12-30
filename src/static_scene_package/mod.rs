@@ -108,6 +108,7 @@ impl StaticScenePackage {
 }
 mod descriptor;
 mod local_store;
+mod remote;
 use crate::{
     asset_compatibility::{valid_hash, valid_path, valid_token, validate_integrity},
     asset_sync::blake3_hex,
@@ -115,6 +116,7 @@ use crate::{
 use anyhow::{ensure, Context};
 use descriptor::{CollisionComponent, SceneDescriptor, VisualComponent};
 pub use local_store::load_static_scene_package_from_store;
+pub use remote::fetch_static_scene_package;
 use std::collections::BTreeSet;
 fn charge(total: &mut usize, count: usize, limit: usize, label: &str) -> Result<()> {
     *total = total
