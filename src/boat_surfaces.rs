@@ -1,14 +1,14 @@
-//! Collision surfaces for the decks of ships such as the Freeport ferry, and the carry that moves a
-//! rider with the ship under their feet.
+//! Collision surfaces for ships such as the Freeport ferry, and the carry that moves a rider, and
+//! turns them, with the ship under their feet.
 //!
-//! The deck triangles come from the same glb the renderer draws and are placed with the renderer's
-//! own matrix, so the drawn deck and the deck a character stands on never differ.
+//! The collision triangles come from the same glb the renderer draws and are placed with the
+//! renderer's own matrix, so the drawn ship and the ship a character collides with never differ.
 
 use std::collections::HashMap;
 use std::path::Path;
 
 use anyhow::Result;
-use eqoxide_assets::MeshData;
+use eqoxide_assets::{MeshData, RenderMode};
 use eqoxide_renderer::camera::entity_model_matrix_static;
 use eqoxide_renderer::models::{archetype_correction, static_placement, ModelAsset, ModelBounds};
 use eqoxide_zone_geometry::surface::{Surface, SurfaceId, SurfaceKind};
@@ -16,17 +16,11 @@ use eqoxide_zone_geometry::surface::{Surface, SurfaceId, SurfaceKind};
 /// The archetype of the ship model, whose glb the deck triangles come from.
 pub const SHIP_ARCHETYPE: &str = "ship";
 
-/// A vertex normal this far up (`y` in the glb's Y-up space) makes a triangle a floor.
-const MIN_UP_NORMAL: f32 = 0.7;
-
-/// Model heights of the walkable decks: below [`MIN_DECK_Y`] is the hull interior and above
-/// [`MAX_DECK_Y`] are the crow's nests and yards, which the native collision hull leaves out.
-const MIN_DECK_Y: f32 = 20.0;
-const MAX_DECK_Y: f32 = 60.0;
-
-/// A deck triangle is flat: its corners are within this many model units of one height, so a ramp
-/// or a rail that merely faces up does not count as floor.
-const MAX_PLANK_SLOPE_Y: f32 = 1.0;
+/// Model height above which the mesh is rigging (masts, yards, sails, the crow's nest), which the
+/// native collision hull leaves out. Everything below it is the hull, the decks, the rails and the
+/// cabins, solid in every orientation, as the native client collides against the actor's own
+/// triangles.
+const MAX_SOLID_Y: f32 = 60.0;
 
 /// A ship that moves farther than this in one frame was moved by the server, not by sailing, so
 /// its riders are not carried along.
@@ -78,28 +72,24 @@ impl ShipDeck {
         Ok(Self::from_meshes(&asset.meshes, bounds))
     }
 
-    /// Returns the deck of `meshes`: the upward-facing triangles between [`MIN_DECK_Y`] and
-    /// [`MAX_DECK_Y`].
+    /// Returns the collider of `meshes`: every opaque triangle below [`MAX_SOLID_Y`], whichever way
+    /// it faces, so that the hull and the rails block a rider and the decks hold one.
     pub fn from_meshes(meshes: &[MeshData], bounds: ModelBounds) -> Self {
         let mut tris = Vec::new();
         for mesh in meshes {
+            if !matches!(mesh.render_mode, RenderMode::Opaque | RenderMode::Masked) { continue; }
             for idx in mesh.indices.chunks_exact(3) {
-                let corners = |src: &[[f32; 3]]| -> Option<[[f32; 3]; 3]> {
-                    Some([*src.get(idx[0] as usize)?, *src.get(idx[1] as usize)?, *src.get(idx[2] as usize)?])
-                };
-                let (Some(v), Some(n)) = (corners(&mesh.positions), corners(&mesh.normals)) else { continue };
-                let up = (n[0][1] + n[1][1] + n[2][1]) / 3.0;
-                let y = (v[0][1] + v[1][1] + v[2][1]) / 3.0;
-                let flat = v.iter().all(|p| (p[1] - y).abs() <= MAX_PLANK_SLOPE_Y);
-                if flat && up >= MIN_UP_NORMAL && (MIN_DECK_Y..=MAX_DECK_Y).contains(&y) {
-                    tris.push(v);
+                let corner = |i: u32| mesh.positions.get(i as usize).copied();
+                let (Some(a), Some(b), Some(c)) = (corner(idx[0]), corner(idx[1]), corner(idx[2])) else { continue };
+                if a[1].max(b[1]).max(c[1]) <= MAX_SOLID_Y {
+                    tris.push([a, b, c]);
                 }
             }
         }
         Self { tris, bounds }
     }
 
-    /// Returns the number of deck triangles.
+    /// Returns the number of collision triangles.
     pub fn len(&self) -> usize {
         self.tris.len()
     }
@@ -158,6 +148,16 @@ impl BoatCarry {
             .collect();
         out.sort_by_key(|s| s.id);
         out
+    }
+
+    /// Returns how many degrees of heading the ship `standing_on` turned between its previous pose
+    /// and its current one, which is how far its rider turns with it. Zero when the rider is not on
+    /// a ship, or the ship was moved by the server.
+    pub fn turn(&self, standing_on: Option<SurfaceId>) -> f32 {
+        let Some(id) = standing_on else { return 0.0 };
+        let (Some(prev), Some(cur)) = (self.before.get(&id), self.now.get(&id)) else { return 0.0 };
+        if (cur.pos[0] - prev.pos[0]).hypot(cur.pos[1] - prev.pos[1]) > MAX_CARRY_SHIFT { return 0.0; }
+        (cur.heading - prev.heading + 180.0).rem_euclid(360.0) - 180.0
     }
 
     /// Returns where a rider at `rider` ends up when the ship they stand on, `standing_on`, moved
@@ -226,14 +226,28 @@ mod tests {
     }
 
     #[test]
-    fn the_deck_keeps_only_upward_triangles_between_the_hull_and_the_rigging() {
+    fn the_collider_is_the_whole_solid_mesh_below_the_rigging() {
         let meshes = [
             tri_at(25.0, 1.0),   // main deck
-            tri_at(25.0, -1.0),  // its underside
+            tri_at(25.0, -1.0),  // its underside: the hull is solid from below too
             tri_at(5.0, 1.0),    // hull interior
-            tri_at(91.0, 1.0),   // crow's nest
+            tri_at(91.0, 1.0),   // crow's nest: rigging, not collision
         ];
-        assert_eq!(ShipDeck::from_meshes(&meshes, bounds()).len(), 1);
+        assert_eq!(ShipDeck::from_meshes(&meshes, bounds()).len(), 3);
+    }
+
+    #[test]
+    fn a_wall_is_collision() {
+        let mut wall = tri_at(30.0, 0.0);
+        wall.positions = vec![[10.0, 20.0, 4.0], [10.0, 40.0, 4.0], [10.0, 20.0, 9.0]];
+        assert_eq!(ShipDeck::from_meshes(&[wall], bounds()).len(), 1);
+    }
+
+    #[test]
+    fn a_see_through_surface_is_not_collision() {
+        let mut sail = tri_at(30.0, 1.0);
+        sail.render_mode = RenderMode::Blend;
+        assert_eq!(ShipDeck::from_meshes(&[sail], bounds()).len(), 0);
     }
 
     #[test]
@@ -295,6 +309,16 @@ mod tests {
         let c = sailed(pose(7, [100.0, 100.0, 0.0], 0.0), pose(7, [100.0, 100.0, 0.0], 90.0));
         let p = c.carry(Some(SurfaceId(BOAT_ID_BASE + 7)), [110.0, 100.0, 3.0]);
         assert!((p[0] - 100.0).abs() < 1e-3 && (p[1] - 110.0).abs() < 1e-3, "{p:?}");
+    }
+
+    #[test]
+    fn a_rider_turns_with_the_ship_by_the_ships_turn() {
+        let c = sailed(pose(7, [0.0; 3], 350.0), pose(7, [1.0, 0.0, 0.0], 10.0));
+        let id = Some(SurfaceId(BOAT_ID_BASE + 7));
+        assert!((c.turn(id) - 20.0).abs() < 1e-4, "across the wrap: {}", c.turn(id));
+        assert_eq!(c.turn(None), 0.0);
+        let moved = sailed(pose(7, [0.0; 3], 0.0), pose(7, [400.0, 0.0, 0.0], 90.0));
+        assert_eq!(moved.turn(id), 0.0, "a ship the server moved turns nobody");
     }
 
     #[test]
@@ -361,13 +385,19 @@ mod tests {
     fn the_real_ship_deck_meets_the_pier() {
         let dir = std::env::var("EQOXIDE_ZONE_ASSETS").expect("EQOXIDE_ZONE_ASSETS");
         let deck = ShipDeck::load(&Path::new(&dir).join("ship.glb")).unwrap();
-        assert!(deck.len() > 20, "{} deck triangles", deck.len());
+        assert!(deck.len() > 500, "{} collision triangles", deck.len());
         let s = deck.surface(&pose(7, [0.0, 0.0, 0.0], 0.0), [0.0; 3]);
         let (lo, hi) = s.tris.iter().flatten()
             .fold((f32::MAX, f32::MIN), |(lo, hi), v| (lo.min(v[2]), hi.max(v[2])));
-        println!("deck {} tris, world z {lo:.2}..{hi:.2}, center {:?}", s.tris.len(), s.center());
-        assert!((lo - 28.0).abs() <= 5.0, "lowest deck {lo} against a pier 28 above the origin");
-        assert!(hi < 50.0, "highest deck {hi}");
+        println!("collider {} tris, world z {lo:.2}..{hi:.2}, center {:?}", s.tris.len(), s.center());
+        // A floor at the height of the pier, which is 28 above the ship origin.
+        let floor_at_pier = s.tris.iter().any(|t| {
+            let z = (t[0][2] + t[1][2] + t[2][2]) / 3.0;
+            (z - 28.0).abs() <= 5.0 && t.iter().all(|v| (v[2] - z).abs() < 1.0)
+        });
+        assert!(floor_at_pier, "no flat floor near the pier height");
+        assert!(lo < 0.0, "the hull reaches below the waterline: {lo}");
+        assert!(hi < 70.0, "the rigging is left out: {hi}");
         let at_dock = deck.surface(&pose(7, [-1084.0, -32.0, -84.0], 168.57), [0.0; 3]);
         let ext = |i: usize| at_dock.tris.iter().flatten()
             .fold((f32::MAX, f32::MIN), |(lo, hi), v| (lo.min(v[i]), hi.max(v[i])));

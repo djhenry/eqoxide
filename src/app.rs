@@ -2122,6 +2122,11 @@ impl App {
                     self.controller.set_levitating(self.game_state_view.player_levitating());
                     // a rider on a ship deck sails with it before the controller grounds on the deck
                     self.controller.pos = self.boat_carry.carry(self.boat_rider, self.controller.pos);
+                    let turn = self.boat_carry.turn(self.boat_rider);
+                    if turn != 0.0 {
+                        self.heading_target = (self.heading_target + turn).rem_euclid(360.0);
+                        self.visual_heading = (self.visual_heading + turn).rem_euclid(360.0);
+                    }
                     self.controller.step(intent, dt, c);
                     self.boat_rider = self.controller.standing_on(c);
                     // The controller has now been stepped against THIS zone — the necessary
