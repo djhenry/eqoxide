@@ -188,6 +188,10 @@ pub enum Op {
     #[serde(rename = "observe.frame")]
     ObserveFrame,
 
+    #[serde(rename = "session.save_server")]
+    SessionSaveServer(SaveServer),
+    #[serde(rename = "session.remove_server")]
+    SessionRemoveServer(Named),
     #[serde(rename = "session.connect")]
     SessionConnect(SessionConnect),
     #[serde(rename = "session.pick_world")]
@@ -242,6 +246,20 @@ pub struct SessionConnect {
     /// Omit to select the server without a login.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub password: Option<Password>,
+}
+
+/// `session.save_server`: store one server in `servers.yaml`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SaveServer {
+    pub name: String,
+    pub login_host: String,
+    pub login_port: u16,
+    pub world_port: u16,
+    pub asset_server_url: String,
+    /// Defaults to the last user name that the entry stores.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_username: Option<String>,
 }
 
 /// `session.pick_world`: enter one world of the server list.
