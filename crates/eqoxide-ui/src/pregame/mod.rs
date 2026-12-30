@@ -180,6 +180,8 @@ fn placed(
         .resizable(false)
         .anchor(align, egui::Vec2::ZERO)
         .default_width(360.0)
+        // the default height of an egui window cuts the content short
+        .default_height(screen.y)
         .show(ctx, |ui| {
             egui::ScrollArea::vertical().max_height((screen.y - 60.0).max(100.0)).show(ui, |ui| {
                 ui.set_width(360.0_f32.min(screen.x - 40.0));

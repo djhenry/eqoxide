@@ -414,6 +414,8 @@ pub struct EqRenderer {
     /// Race keys already requested from the sync worker, so each is fetched at most once.
     model_sync_requested:    std::collections::HashSet<&'static str>,
     pub anim_states:         std::collections::HashMap<u32, EntityAnimState>,
+    /// The model that the last preview drew.
+    pub(crate) preview_model: Option<(&'static str, u8)>,
     pub last_view_proj:      [[f32; 4]; 4],
     pub last_cam_pos:        [f32; 3],
     pub depth_view:          wgpu::TextureView,
@@ -659,6 +661,7 @@ impl EqRenderer {
             model_sync_tx:        None,
             model_sync_requested: std::collections::HashSet::new(),
             anim_states:     std::collections::HashMap::new(),
+            preview_model:   None,
             last_view_proj: [
                 [1.0, 0.0, 0.0, 0.0],
                 [0.0, 1.0, 0.0, 0.0],

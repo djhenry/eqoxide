@@ -100,6 +100,7 @@ impl PregameView {
             player_equipment: equipment,
             player_equipment_tint: tint,
             player_heading: heading,
+            player_action: "standing".into(),
             ..Default::default()
         };
         Some((scene, close_up))
@@ -109,6 +110,14 @@ impl PregameView {
     pub fn set_face_variants(&mut self, faces: Vec<u8>) {
         self.screens.set_face_variants(faces);
     }
+}
+
+/// Draws the `status` of the asset sync at the bottom of a pre-game screen.
+pub fn draw_sync_status(ctx: &egui::Context, status: &str) {
+    egui::Area::new(egui::Id::new("pregame_sync"))
+        .anchor(egui::Align2::CENTER_BOTTOM, [0.0, -8.0])
+        // an area keeps the last width, so a wrapped label stays wrapped
+        .show(ctx, |ui| ui.add(egui::Label::new(status).wrap_mode(egui::TextWrapMode::Extend)));
 }
 
 #[cfg(test)]
@@ -207,6 +216,8 @@ mod tests {
         assert_eq!((scene.player_race.as_str(), scene.player_gender), ("HUM", 1));
         assert_eq!((scene.player_face, scene.player_haircolor, scene.player_hairstyle), (3, 4, 2));
         assert_eq!(scene.player_equipment, [5; 9]);
+        // an empty action leaves the renderer on the walking clip
+        assert_eq!(scene.player_action, "standing");
         assert_eq!(scene.player_equipment_tint, [[1, 2, 3]; 9]);
         assert_eq!(scene.player_pos, [0.0; 3]);
     }
@@ -224,5 +235,24 @@ mod tests {
             publish(&session, phase);
             assert_eq!(view.active(), active, "{phase:?}");
         }
+    }
+
+    #[test]
+    fn the_sync_status_stays_on_one_line_as_it_changes() {
+        let ctx = egui::Context::default();
+        let mut rows = 0;
+        for (width, status) in [(100.0, "Verifying…"), (1280.0, "Verifying…"), (1280.0, "Connecting to asset server…")] {
+            for _ in 0..3 {
+                let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 720.0));
+                let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+                let output = ctx.run(input, |ctx| draw_sync_status(ctx, status));
+                for clipped in &output.shapes {
+                    if let egui::Shape::Text(text) = &clipped.shape {
+                        rows = text.galley.rows.len();
+                    }
+                }
+            }
+        }
+        assert_eq!(rows, 1);
     }
 }

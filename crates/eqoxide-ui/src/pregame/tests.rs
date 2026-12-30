@@ -393,3 +393,17 @@ fn every_screen_draws_at_640x480() {
         assert!(found.is_some_and(|(_, at)| at.y < 480.0 && at.x < 640.0), "{button}: {texts:?}");
     }
 }
+
+#[test]
+fn a_tall_window_shows_the_whole_creation_screen() {
+    let window = Window::new(1280.0, 720.0);
+    let session = creation();
+    let mut screens = filled("");
+    screens.set_face_variants((0..8).collect());
+    let mut texts = Vec::new();
+    for _ in 0..5 {
+        texts = window.run(&mut screens, &session, Vec::new()).1;
+    }
+    let found = texts.iter().find(|(text, _)| text == "Review");
+    assert!(found.is_some_and(|(_, at)| at.y < 720.0), "{texts:?}");
+}

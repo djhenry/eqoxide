@@ -12,6 +12,20 @@ const FAR: f32 = 5000.0;
 /// The height of a character before the model loads.
 const UNKNOWN_HEIGHT: f32 = 6.0;
 
+/// Removes the animation state of the player from `states` if `model` differs from `last`, and
+/// stores `model` in `last`.
+///
+/// The clip index in the state belongs to the clips of one model.
+fn restart_on_new_model<S>(
+    states: &mut std::collections::HashMap<u32, S>,
+    last: &mut Option<(&'static str, u8)>,
+    model: (&'static str, u8),
+) {
+    if last.replace(model) != Some(model) {
+        states.remove(&0);
+    }
+}
+
 /// Returns the eye and target of a camera that frames a character of `height` at the origin.
 ///
 /// `screen_x` in -1..1 is where the character stands across a screen of `aspect`. `close_up`
@@ -78,6 +92,8 @@ impl EqRenderer {
         clear: wgpu::Color,
         dt: f32,
     ) {
+        let model = crate::models::character_model_key(&scene.player_race, scene.player_gender);
+        restart_on_new_model(&mut self.anim_states, &mut self.preview_model, model);
         self.prepare_characters(scene, scene.player_pos, dt);
         let aspect = self.surface_config.width as f32 / self.surface_config.height as f32;
         let (eye, target) = camera(self.preview_height(scene), close_up, screen_x, aspect);
@@ -158,6 +174,19 @@ mod tests {
         assert!(crown[1] > 0.0 && chin[1] < H as f32, "{crown:?} {chin:?}");
         assert!(chin[1] - crown[1] > 0.4 * H as f32, "the head fills the screen");
         assert!(screen([0.0, 0.0, 0.0], height, true, 0.5).is_none_or(|feet| feet[1] > H as f32));
+    }
+
+    #[test]
+    fn a_new_model_restarts_the_preview_animation() {
+        let mut states = std::collections::HashMap::from([(0, 7), (4, 9)]);
+        let mut model = None;
+        restart_on_new_model(&mut states, &mut model, ("HUM", 0));
+        states.insert(0, 7);
+        restart_on_new_model(&mut states, &mut model, ("HUM", 0));
+        assert_eq!(states.get(&0), Some(&7));
+        restart_on_new_model(&mut states, &mut model, ("DWF", 0));
+        assert_eq!(states.get(&0), None);
+        assert_eq!(states.get(&4), Some(&9));
     }
 
     #[test]

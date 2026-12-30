@@ -12,6 +12,7 @@ use winit::{
 use glam::Vec4Swizzles as _;
 use crate::camera_state::{lerp_angle, CameraState};
 use crate::game_state::GameState;
+use crate::pregame_view::draw_sync_status;
 use crate::pregame_view::PregameView;
 use eqoxide_core::session::SessionPhase;
 use crate::renderer::EqRenderer;
@@ -662,6 +663,14 @@ impl AssetAccount {
         let account = changed.wait_while(account.lock().unwrap(), |a| a.is_none()).unwrap();
         account.clone().expect("the wait ends with an account")
     }
+}
+
+/// Returns the login of `account` once a login supplies one, then writes to `status` that a
+/// connection to the asset server starts.
+fn wait_for_login(account: &AssetAccount, status: &Mutex<String>) -> AssetLogin {
+    let login = account.wait();
+    *status.lock().unwrap() = "Connecting to asset server…".to_string();
+    login
 }
 
 impl App {
@@ -1396,7 +1405,8 @@ impl App {
         }
         self.models_path = cache.models_dir();
         self.loading = true;
-        *self.load_status.lock().unwrap() = "Connecting to asset server…".to_string();
+        // the status stays empty until a login supplies an account
+        self.load_status.lock().unwrap().clear();
 
         let account = self.asset_account.clone();
         let status = self.load_status.clone();
@@ -1411,7 +1421,7 @@ impl App {
             let done_for_body = done.clone();
             run_common_asset_loader(std::panic::AssertUnwindSafe(move || {
                 let result = (|| -> anyhow::Result<()> {
-                    let login = account.wait();
+                    let login = wait_for_login(&account, &status);
                     let sync = crate::asset_sync::AssetSync::login(&login.url, &login.user, &login.password)?;
                     *status.lock().unwrap() = "Verifying assets…".to_string();
                     crate::asset_sync::sync_set(&sync, "common", &cache, &mut |p| {
@@ -2390,13 +2400,13 @@ impl App {
                 |ctx, _| {
                     crate::ui::theme::apply(ctx);
                     if entering {
-                        hud::draw_loading(ctx, &self.current_zone, &status, sync_frac);
+                        // the zone is unknown until the world server names one
+                        let status = if self.models_loaded { "" } else { status.as_str() };
+                        hud::draw_loading(ctx, "", status, sync_frac);
                     } else {
                         intents = pregame.draw(ctx);
                         if !self.models_loaded && !status.is_empty() {
-                            egui::Area::new(egui::Id::new("pregame_sync"))
-                                .anchor(egui::Align2::CENTER_BOTTOM, [0.0, -8.0])
-                                .show(ctx, |ui| ui.label(&status));
+                            draw_sync_status(ctx, &status);
                         }
                     }
                 },
@@ -4604,6 +4614,21 @@ mod headless_tests {
 #[cfg(test)]
 mod asset_account_tests {
     use super::AssetAccount;
+
+    #[test]
+    fn the_status_names_no_connection_before_a_login() {
+        let account = AssetAccount::default();
+        let status = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        let loader = {
+            let (account, status) = (account.clone(), status.clone());
+            std::thread::spawn(move || super::wait_for_login(&account, &status))
+        };
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert_eq!(*status.lock().unwrap(), "");
+        account.set(super::AssetLogin { url: "u".into(), user: "bob".into(), password: "pw".into() });
+        loader.join().unwrap();
+        assert_eq!(*status.lock().unwrap(), "Connecting to asset server…");
+    }
 
     #[test]
     fn a_loader_waits_for_the_account_of_the_login() {

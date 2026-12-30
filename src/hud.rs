@@ -196,7 +196,11 @@ pub fn draw_loading(ctx: &egui::Context, zone: &str, status: &str, progress: Opt
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
         .show(ctx, |ui| {
             ui.vertical_centered(|ui| {
-                ui.label(egui::RichText::new(format!("Loading zone: {zone}"))
+                let title = match zone {
+                    "" => "Entering the world…".to_string(),
+                    zone => format!("Loading zone: {zone}"),
+                };
+                ui.label(egui::RichText::new(title)
                     .size(24.0)
                     .color(egui::Color32::WHITE));
                 if !status.is_empty() {
@@ -331,6 +335,20 @@ mod tests {
     use crate::scene::SceneState;
 
     // ── #708: loading-screen download-speed line ────────────────────────────────
+
+    #[test]
+    fn loading_with_no_zone_names_no_zone() {
+        let ctx = egui::Context::default();
+        let mut texts = Vec::new();
+        for _ in 0..3 {
+            let output = ctx.run(Default::default(), |ctx| draw_loading(ctx, "", "", None));
+            texts = output.shapes.iter().filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) => Some(text.galley.text().to_string()),
+                _ => None,
+            }).collect();
+        }
+        assert_eq!(texts, ["Entering the world…"]);
+    }
 
     #[test]
     fn floating_text_rises_and_fades_out() {
