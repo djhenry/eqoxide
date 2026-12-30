@@ -6,7 +6,7 @@ The pure API takes an expected zone and manifest revision, the existing typed `M
 
 The reader bounds manifest file/chunk metadata work before canonical hashing and checks supplied byte limits before hashing the assembled files. It reuses existing manifest integrity validation, canonical revision and whole-file BLAKE3. It requires the exact expected set/zone/revision, hashes the actual descriptor bytes, strictly decodes its typed schema, checks closed membership and requirement/reference agreement, and verifies **all** supplied files' actual size/hash before invoking either existing GLB decoder. Only after both available role decoders and their header associations succeed can a `StaticScenePackage` be constructed. A failure returns an error and creates no partial package.
 
-This API verifies assembled whole files. Ordered chunk identifiers participate in manifest identity and bounded encoding checks, but individual CAS chunks are not read or verified and their concatenation is not proved here. Existing online transport remains on reader `1`/`legacy-assets-v1`; the compatibility helper's integrity extraction does not enable reader `2` online. Production chunk transport, transactional activation and query leases remain separate work.
+This API verifies assembled whole files. Ordered chunk identifiers participate in manifest identity and bounded encoding checks. The chunked inspection loaders below also verify the chunks as they assemble each file. Regular game-session sync continues to advertise reader `1`/`legacy-assets-v1`.
 
 The private descriptor wire schema conforms to `scene.json` schema `1` from `eqoxide_asset_server`, reader contract exactly `2`. This is an exact supported contract, not a semantic-version inequality. Required operations must be present and empty. Root capabilities are the sorted unique union of `static-scene-package-v1` plus available components. An available visual requires `static-visual-v1`. Optional declarations cover vertex RGBA and the standard PBR material profiles. Blend, emission and normal textures require the scalar PBR factors capability. An available or known-empty collision component requires `static-collision-triangles-v1` and can declare local triangle validation and preservation of supplied source query frames. The source-frame capability carries eqoxide's producer assertion that supplied source query frames are preserved: terrain uses decoded world query units, and models use decoded local query units with scale retained in instance transforms. Bare coordinates cannot prove preservation. This declaration establishes no universal EQ/RoF2 unit, source/game authentication, verified native behavior or query implementation. Future query policy and reference-engine fidelity remain separate. Manifest capability ordering and duplicates normalize through its existing identity rules, while descriptor requirements reject duplicates and unknown capabilities.
 
@@ -62,3 +62,21 @@ The loader checks manifest and declared byte limits before reading chunks. It
 takes the explicit revision even if the store's `latest` pointer names another
 revision. This path uses stable regular files in a local store, reads no network
 assets and writes no files.
+
+## Inspect a served package
+
+With `EQOXIDE_ASSET_USERNAME` and `EQOXIDE_ASSET_PASSWORD` set for the
+selected asset server, run:
+
+```sh
+cargo run --locked --offline --example static_scene_package_probe -- \
+  --asset-server BASE_URL EXPECTED_ZONE EXPECTED_REVISION
+```
+
+This mode authenticates through the usual asset API and advertises the
+inspection reader capabilities for the requested manifest. The server
+returns its current revision. The probe requires it to match the supplied
+revision before it requests any chunks, then verifies chunks and assembled
+components with the same limits as local-store inspection. It returns
+owned CPU geometry and writes no cache files. Transactional world
+activation and gameplay queries remain separate.

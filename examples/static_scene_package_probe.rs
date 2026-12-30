@@ -1,6 +1,9 @@
-//! Inspect a static package from assembled files or a local asset store.
+//! Inspect a static package from assembled files, a local store, or an asset server.
 use anyhow::{ensure, Context, Result};
-use eqoxide::{asset_sync::Manifest, static_scene_package::*};
+use eqoxide::{
+    asset_sync::{AssetSync, Manifest},
+    static_scene_package::*,
+};
 use std::{
     ffi::OsString,
     io::Read,
@@ -34,6 +37,8 @@ fn bounded_regular_file(path: &Path, maximum: usize) -> Result<Vec<u8>> {
 const FILES_USAGE: &str = "usage: static_scene_package_probe MANIFEST_FILE EXPECTED_ZONE EXPECTED_REVISION [--file LOGICAL_PATH DISK_PATH]";
 const STORE_USAGE: &str =
     "usage: static_scene_package_probe --store LOCAL_STORE EXPECTED_ZONE EXPECTED_REVISION";
+const HTTP_USAGE: &str =
+    "usage: static_scene_package_probe --asset-server BASE_URL EXPECTED_ZONE EXPECTED_REVISION";
 
 fn load_assembled_files(
     mut args: impl Iterator<Item = OsString>,
@@ -90,13 +95,13 @@ fn main() -> Result<()> {
     let mut args = std::env::args_os().skip(1);
     let first = args.next().context(FILES_USAGE)?;
     let from_store = first == "--store";
-    let (path, usage) = if from_store {
-        (
-            PathBuf::from(args.next().context(STORE_USAGE)?),
-            STORE_USAGE,
-        )
+    let from_http = first == "--asset-server";
+    let (source, usage) = if from_http {
+        (args.next().context(HTTP_USAGE)?, HTTP_USAGE)
+    } else if from_store {
+        (args.next().context(STORE_USAGE)?, STORE_USAGE)
     } else {
-        (PathBuf::from(first), FILES_USAGE)
+        (first, FILES_USAGE)
     };
     let zone = args
         .next()
@@ -109,11 +114,20 @@ fn main() -> Result<()> {
         .into_string()
         .map_err(|_| anyhow::anyhow!("revision must be UTF-8"))?;
     let limits = PackageDecodeLimits::default();
-    let package = if from_store {
+    let package = if from_http {
+        ensure!(args.next().is_none(), "{HTTP_USAGE}");
+        let base = source
+            .into_string()
+            .map_err(|_| anyhow::anyhow!("asset server URL must be UTF-8"))?;
+        let user = std::env::var("EQOXIDE_ASSET_USERNAME").context("EQOXIDE_ASSET_USERNAME")?;
+        let password = std::env::var("EQOXIDE_ASSET_PASSWORD").context("EQOXIDE_ASSET_PASSWORD")?;
+        let session = AssetSync::login(base.trim_end_matches('/'), &user, &password)?;
+        fetch_static_scene_package(&session, &zone, &revision, &limits)?
+    } else if from_store {
         ensure!(args.next().is_none(), "{STORE_USAGE}");
-        load_static_scene_package_from_store(&path, &zone, &revision, &limits)?
+        load_static_scene_package_from_store(Path::new(&source), &zone, &revision, &limits)?
     } else {
-        load_assembled_files(args, path, &zone, &revision, &limits)?
+        load_assembled_files(args, PathBuf::from(source), &zone, &revision, &limits)?
     };
     let visual = package.visual().map(|v| {
         serde_json::json!({"meshes":v.meshes.len(),"instances":v.instances.len(),
@@ -132,7 +146,7 @@ fn main() -> Result<()> {
             "component_digests":{"visual":package.visual_blake3(),"collision":package.collision_blake3()},
             "availability":{"visual":package.visual_availability(),"collision":package.collision_availability()},
             "visual":visual,"collision":collision,"assembled_file_content_verified":true,
-            "individual_cas_chunks_verified":from_store,"runtime_activation":false,"segment_queries":false
+            "individual_cas_chunks_verified":from_store || from_http,"runtime_activation":false,"segment_queries":false
         }))?
     );
     Ok(())

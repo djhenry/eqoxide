@@ -117,6 +117,9 @@ pub struct ModelAsset {
     /// The path [`ModelAsset::load`] actually opened; named in the cap-downgrade `error!`.
     pub loaded_from:       std::path::PathBuf,
     pub meshes:            Vec<MeshData>,
+    /// The authored collision hull baked as a mesh named `__collision__` (boats: `col_shi.mod`).
+    /// It is never drawn and is left out of `meshes` and the bounds; empty when the glb has none.
+    pub collision_meshes:  Vec<MeshData>,
     pub textures:          Vec<TextureData>,
     pub skin:              Option<SkinData>,
     pub skin_meshes:       Vec<Option<SkinnedMeshData>>,  // parallel to meshes
@@ -383,7 +386,34 @@ impl ModelAsset {
         let mut head_default_hidden: Vec<bool> = Vec::new();
         let mut model_prefix: String = String::new();
 
+        let mut collision_meshes: Vec<MeshData> = Vec::new();
         for mesh in document.meshes() {
+            if mesh.name() == Some(eqoxide_assets::COLLISION_MESH_TAG) {
+                let hull_before = collision_meshes.len();
+                // The hull takes its node's scale like any static mesh, so it stays in step with
+                // the drawn mesh and the bounds.
+                let hull_scale = if is_skinned { [1.0f32; 3] }
+                    else { static_node_scale.get(&mesh.index()).copied().unwrap_or([1.0; 3]) };
+                for primitive in mesh.primitives() {
+                    let reader = primitive.reader(|buf| Some(&buffers[buf.index()]));
+                    let (Some(positions), Some(indices)) = (reader.read_positions(), reader.read_indices())
+                        else { continue };
+                    let positions: Vec<[f32; 3]> = positions
+                        .map(|[x, y, z]| [x * hull_scale[0], y * hull_scale[1], z * hull_scale[2]])
+                        .collect();
+                    collision_meshes.push(MeshData {
+                        normals: vec![[0.0, 1.0, 0.0]; positions.len()],
+                        uvs: vec![[0.0, 0.0]; positions.len()],
+                        positions, indices: indices.into_u32().collect(),
+                        texture_name: None, base_color: [1.0; 4], center: [0.0; 3],
+                        render_mode: eqoxide_assets::RenderMode::Opaque, anim: None,
+                    });
+                }
+                if collision_meshes.len() == hull_before {
+                    tracing::warn!("the model's collision mesh has no readable triangles; ignoring it");
+                }
+                continue;
+            }
             let this_mesh_scale = if is_skinned {
                 skinned_per_mesh_scale.get(&mesh.index()).copied().unwrap_or(1.0)
             } else {
@@ -628,7 +658,7 @@ impl ModelAsset {
         // Prefer the measured idle extent for scaling; fall back to eq_height/measured bounds.
         let true_height = if idle_extent > 0.001 { idle_extent } else { true_height };
 
-        Ok(ModelAsset { loaded_from: path.to_path_buf(), meshes, textures, skin: skin_data, skin_meshes, skinned_node_scale, skinned_mesh_scales, y_bottom, y_extent, x_center, z_center, prefix: model_prefix, equip_slots, head_parts, head_default_hidden, true_height, clip_bounds, feet_offset })
+        Ok(ModelAsset { loaded_from: path.to_path_buf(), meshes, collision_meshes, textures, skin: skin_data, skin_meshes, skinned_node_scale, skinned_mesh_scales, y_bottom, y_extent, x_center, z_center, prefix: model_prefix, equip_slots, head_parts, head_default_hidden, true_height, clip_bounds, feet_offset })
     }
 
 }
@@ -727,7 +757,8 @@ pub fn race_to_archetype(race: &str) -> &'static str {
         "IKS" | "VAH" | "BAR" | "TRL" | "OGR" | "DRK"  => "humanoid",
         "ELF" | "HIE" | "HEF" | "DKE"                   => "elf",
         "DWF"                                            => "dwarf",
-        "SHP"                                            => "boat",   // boats/ships (#194)
+        "SHP"                                            => "ship",   // ships and ferries (#194)
+        "BOT"                                            => "boat",   // rowboats and launches (#194)
         "GNL" | "KOB" | "GOB" | "ORC"                   => "gnoll",
         "SKE"                                            => "skeleton",
         "ZOM"                                            => "zombie",
@@ -784,6 +815,10 @@ pub fn archetype_scale(archetype: &str) -> f32 {
         // Boats/ships: the EQG model is already authored in EQ units (rowboat ~10u tall), so
         // render at ~native size rather than shrinking to a character height (#194).
         "boat"     =>  1.0,
+        // `ship.glb` (from `shi.eqg`) is authored in EQ units too: the main deck sits 24..27 above
+        // the model origin, which is the ferry's spawn z. The Freeport pier is 28 above that z
+        // (pier -56, ferry -84), so the deck meets it.
+        "ship"     =>  1.0,
         _          =>  6.0,
     }
 }
@@ -1793,6 +1828,16 @@ mod tests {
                     "{race} gender {g} -> {code} not in PLAYABLE_RACE_MODELS");
             }
         }
+    }
+
+    #[test]
+    fn ships_and_small_boats_have_their_own_archetypes() {
+        assert_eq!(race_to_archetype("SHP"), "ship");
+        assert_eq!(race_to_archetype("BOT"), "boat");
+        // `ship.glb` is authored in EQ units: its deck sits 24..27 above the model origin, and the
+        // Freeport pier is 28 above the ferry's z, so the deck meets the pier at full scale.
+        assert_eq!(archetype_scale("ship"), 1.0);
+        assert_eq!(character_model_key("SHP", 0), ("ship", 0));
     }
 
     #[test]

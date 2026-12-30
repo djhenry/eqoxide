@@ -1,6 +1,6 @@
 # Interactive unified static visual preview
 
-The preview uses the common bounded GLB decoder and shared material GPU inspector, with a dedicated window and loopback control API. It does not log in, read a character config, synchronize assets or create gameplay state. Ordinary game and testzone startup remain separate. Existing crash diagnostics still run; preview does not start a camp watchdog.
+The preview uses the common bounded GLB decoder and shared material GPU inspector, with a dedicated window and loopback control API. The `--preview-glb` entry point needs a local GLB. The standalone package viewer can also authenticate to an asset server and fetch a selected revision for inspection.
 
 Run:
 
@@ -27,6 +27,18 @@ renderer and requires that component to be available. The existing
 and bake revisions, component digests and collision availability, bounds and
 counts. The collision data is decoded for inspection. Gameplay activation and
 collision queries remain separate.
+
+For a served package, provide `EQOXIDE_ASSET_USERNAME` and
+`EQOXIDE_ASSET_PASSWORD` in the environment:
+
+```sh
+cargo run --locked --example static_scene_package_preview -- \
+  --asset-server BASE_URL EXPECTED_ZONE EXPECTED_REVISION [--api-port PORT]
+```
+
+The server's current manifest must match the expected revision before the
+viewer fetches any chunks. Both sources use the same verification and GPU
+preparation. The served-package viewer writes no client cache files.
 
 `--preview-glb=INPUT.glb` is also supported. Preview rejects `--testzone`, `--config`, `--profile`, `--nav-debug` and `--agent-socket`. With no `--api-port`, it binds an ephemeral port on `127.0.0.1` and prints `API_PORT=N`. An explicit port must bind exactly or startup fails. A malformed, missing, unsupported or over-limit GLB fails before window/server startup; there is no fallback terrain.
 
@@ -74,4 +86,5 @@ The window requires an sRGB RGBA/BGRA surface with capture support; unsupported 
 
 Float textures preserve 16-bit PNG sampling before final eight-bit output, at four times RGBA8 texture payload. Sampling uses base-level repeat/bilinear filtering without mipmaps or anisotropy. Primitive-center transparency sorting retains its intersection/cycle/within-primitive limitations. These are inspection constraints, not a production fidelity declaration.
 
-Successful visual inspection does not enable online reader advertisements, publish an asset package, certify source conversion, or authorize collision/navigation/gameplay. Source adapters, component association and independent landmark/gameplay acceptance remain subsequent gates.
+Production activation requires package publication, game-session reader
+support and independent landmark and gameplay acceptance.
