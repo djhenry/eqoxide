@@ -474,6 +474,7 @@ mod login_door_publish_tests {
         let doors_bg = doors.clone();
 
         let config = LoginConfig {
+            has_server: true,
             login_host:     "127.0.0.1".to_string(),
             login_port:     port,
             world_port:     port,
@@ -541,6 +542,7 @@ mod login_door_publish_tests {
         let doors_bg = doors.clone();
 
         let config = LoginConfig {
+            has_server: true,
             login_host:     "127.0.0.1".to_string(),
             login_port:     port,
             world_port:     port,
@@ -607,7 +609,7 @@ mod view_tests {
     fn pregame(login_port: u16, password: Option<&str>, attended: bool, session: SessionSlots) -> Pregame {
         let server = ServerTarget { login_host: "127.0.0.1".into(), login_port, ..Default::default() };
         let profile = Profile {
-            server,
+            server: Some(server),
             username: Some("tester".into()),
             password: password.map(Secret::new),
             character: Some("Tester".into()),

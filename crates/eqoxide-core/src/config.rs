@@ -443,6 +443,8 @@ fn same_file(a: &Path, b: &Path) -> bool {
 /// file in `~/.config/eqoxide/`. Selected via the `--config <value>` CLI flag (see
 /// [`LoginConfig::resolve_path`]); defaults to `~/.config/eqoxide/config.yaml`.
 pub struct LoginConfig {
+    /// `true` if the config names a login server, with a `server` block or with a username.
+    pub has_server: bool,
     pub login_host:     String,
     pub login_port:     u16,
     pub world_port:     u16,
@@ -545,7 +547,12 @@ impl LoginConfig {
         let cfg: serde_yaml::Value =
             serde_yaml::from_str(&cfg_text).unwrap_or(serde_yaml::Value::Null);
 
+        let username = cfg
+            .get("account").and_then(|a| a.get("username")).and_then(|v| v.as_str())
+            .unwrap_or("").to_string();
+
         LoginConfig {
+            has_server: cfg.get("server").is_some() || !username.is_empty(),
             login_host: cfg
                 .get("server").and_then(|s| s.get("login_host")).and_then(|v| v.as_str())
                 .unwrap_or("127.0.0.1").to_string(),
@@ -557,9 +564,7 @@ impl LoginConfig {
             world_port: cfg
                 .get("server").and_then(|s| s.get("world_port")).and_then(|v| v.as_u64())
                 .unwrap_or(9000) as u16,
-            username: cfg
-                .get("account").and_then(|a| a.get("username")).and_then(|v| v.as_str())
-                .unwrap_or("").to_string(),
+            username,
             password: cfg
                 .get("account").and_then(|a| a.get("password")).and_then(|v| v.as_str())
                 .unwrap_or("").to_string(),
@@ -948,6 +953,7 @@ mod name_precheck_tests_1092 {
 
     fn cfg(name: &str, create: Option<CharacterCreate>) -> LoginConfig {
         LoginConfig {
+            has_server: true,
             login_host:     "127.0.0.1".into(),
             login_port:     5999,
             world_port:     9000,

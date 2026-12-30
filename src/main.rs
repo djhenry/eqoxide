@@ -410,7 +410,8 @@ fn main() {
         // SAME Arc clones handed to `OpState`/`CommandState` above — identity preserved (see
         // `crate::model`). `ServerModel::run` delegates to `run_session`; B2 (#450) swaps
         // in a `MockModel` behind this same trait with no server.
-        let attended = cli.agent_socket.is_some();
+        // a window or an agent socket can submit session commands
+        let attended = cli.agent_socket.is_some() || !cli.headless;
         let mut model = eqoxide::model::ServerModel::new(login_cfg, 10, attended);
         let headless = cli.headless;
         let cache = eqoxide::asset_sync::CacheDirs::resolve();

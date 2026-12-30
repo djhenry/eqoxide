@@ -32,7 +32,24 @@ pub fn remember(path: &Path, preset: ServerPreset) -> std::io::Result<()> {
         Some(slot) => *slot = preset,
         None => presets.push(preset),
     }
-    let text = serde_yaml::to_string(&presets).map_err(std::io::Error::other)?;
+    store(path, &presets)
+}
+
+/// Removes the preset that has `name` from the file at `path`, and returns `false` if the file
+/// has no such preset.
+pub fn forget(path: &Path, name: &str) -> std::io::Result<bool> {
+    let mut presets = load_presets(path);
+    let before = presets.len();
+    presets.retain(|p| p.name != name);
+    if presets.len() == before {
+        return Ok(false);
+    }
+    store(path, &presets)?;
+    Ok(true)
+}
+
+fn store(path: &Path, presets: &[ServerPreset]) -> std::io::Result<()> {
+    let text = serde_yaml::to_string(presets).map_err(std::io::Error::other)?;
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -95,6 +112,17 @@ mod tests {
         let server = ServerTarget { name: "home".into(), ..Default::default() };
         record_login(&path, &server, "bob").unwrap();
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn forget_removes_one_preset() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("servers.yaml");
+        remember(&path, preset("home")).unwrap();
+        remember(&path, preset("away")).unwrap();
+        assert!(forget(&path, "home").unwrap());
+        assert!(!forget(&path, "home").unwrap());
+        assert_eq!(load_presets(&path), [preset("away")]);
     }
 
     #[test]

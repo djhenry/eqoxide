@@ -6,7 +6,8 @@ use eqoxide_core::session::{Secret, ServerTarget, SessionCommand, SessionPhase, 
 /// The server, account and character that a launch is configured for.
 #[derive(Debug, Clone)]
 pub struct Profile {
-    pub server: ServerTarget,
+    /// `None` for a launch that has no configured login server.
+    pub server: Option<ServerTarget>,
     pub username: Option<String>,
     pub password: Option<Secret>,
     pub character: Option<String>,
@@ -21,13 +22,13 @@ fn given(value: &str) -> Option<String> {
 impl From<&LoginConfig> for Profile {
     fn from(config: &LoginConfig) -> Self {
         Profile {
-            server: ServerTarget {
+            server: config.has_server.then(|| ServerTarget {
                 name: config.login_host.clone(),
                 login_host: config.login_host.clone(),
                 login_port: config.login_port,
                 world_port: config.world_port,
                 asset_server_url: String::new(),
-            },
+            }),
             username: given(&config.username),
             password: given(&config.password).map(Secret::new),
             character: given(&config.character_name),
@@ -44,7 +45,7 @@ pub fn next_command(snapshot: &SessionSnapshot, profile: &Profile) -> Option<Ses
     }
     // the server selection needs no earlier success
     if snapshot.phase == SessionPhase::Server {
-        return Some(SessionCommand::SelectServer(profile.server.clone()));
+        return profile.server.clone().map(SessionCommand::SelectServer);
     }
     if snapshot.last_failure.is_some() {
         return None;
@@ -97,9 +98,31 @@ mod tests {
         assert_eq!((profile.username, profile.password, profile.character), (None, None, None));
     }
 
+    fn launch(yaml: &str) -> Profile {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.yaml");
+        std::fs::write(&path, yaml).unwrap();
+        Profile::from(&LoginConfig::load(&path))
+    }
+
+    #[test]
+    fn a_config_with_no_server_and_no_account_selects_nothing() {
+        for yaml in ["", "renderer:\n  assets_path: /x\n"] {
+            assert!(next_command(&snapshot(SessionPhase::Server), &launch(yaml)).is_none(), "{yaml}");
+        }
+    }
+
+    #[test]
+    fn a_config_with_an_account_and_no_server_block_still_selects_the_default() {
+        for yaml in ["account:\n  username: bob\n", "server:\n  login_host: eq.example.net\n"] {
+            let next = next_command(&snapshot(SessionPhase::Server), &launch(yaml));
+            assert!(matches!(next, Some(SessionCommand::SelectServer(_))), "{yaml}");
+        }
+    }
+
     fn profile() -> Profile {
         Profile {
-            server: ServerTarget::default(),
+            server: Some(ServerTarget::default()),
             username: Some("bob".into()),
             password: Some(Secret::new("pw")),
             character: Some("Aldric".into()),
