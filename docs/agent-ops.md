@@ -97,6 +97,8 @@ removal and a `session.connect` that names a `server` then fail with the reason,
 If the server drops the zone session, a client with a window or an agent socket returns to the
 `login` phase. `last_failure` then says that the server ended the session, and the client does not
 log in again on its own. A client with neither ends the session.
+A kick (`OP_GMKick`) is not a drop. The client exits on a kick, and a server that shuts down
+cleanly can kick every client.
 
 `server` names an entry of `~/.config/eqoxide/servers.yaml`. Omit `server` to log in to the server
 already selected. `username` defaults to the `last_username` of the entry. Omit `password` to select
