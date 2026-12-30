@@ -79,7 +79,7 @@ Delete the file to reset everything for that character.
 ## Chat commands
 
 `/say` (default), `/tell <name> <msg>` (`/t`), `/r` (reply), `/ooc`,
-`/shout`, `/g`|`/gsay`|`/group`, `/camp`.
+`/shout`, `/g`|`/gsay`|`/group`, `/camp`, `/camp desktop`.
 
 ## For agent developers
 

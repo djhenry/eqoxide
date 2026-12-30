@@ -14,6 +14,7 @@ use crate::packet_handler::apply_packet;
 use crate::protocol::*;
 use crate::transport::{AppPacket, EqStream};
 use eqoxide_core::game_state::GameState;
+use eqoxide_ipc::CampTarget;
 
 const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(15);
 
@@ -145,6 +146,7 @@ pub(crate) fn record_app_packet(h: &mut eqoxide_ipc::NetHealth, now: std::time::
 /// because every one of them is threaded, unchanged, from `run_session` through the whole
 /// gameplay phase (and back out to `run_zone_entry_handshake` on every zone change) — they travel as
 /// a unit, not because they share a domain.
+#[derive(Clone)]
 pub struct GameplayLifecycle {
     pub shutdown:            Arc<AtomicBool>,
     pub camp:                eqoxide_ipc::CampReq,
@@ -154,7 +156,12 @@ pub struct GameplayLifecycle {
     pub net_health:          eqoxide_ipc::NetHealthShared,
 }
 
-/// Consume the zone stream and run the gameplay loop indefinitely.
+/// The reason that the gameplay loop ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GameplayEnd { CampedToCharacterSelect, SessionDropped }
+
+/// Runs the gameplay loop on the zone stream until a camp or a server drop ends the zone session.
+/// Without `select_after_camp` every camp quits the client.
 pub async fn run_gameplay_phase(
     stream_init:   EqStream,
     net_rx_init:   UnboundedReceiver<AppPacket>,
@@ -163,7 +170,8 @@ pub async fn run_gameplay_phase(
     mut action_loop: ActionLoop,
     world_creds:   WorldCredentials,
     lifecycle:     GameplayLifecycle,
-) {
+    select_after_camp: bool,
+) -> GameplayEnd {
     let GameplayLifecycle { shutdown, camp, camp_until, respawn, game_state_snapshot, net_health } = lifecycle;
     // Wrap in Option so Rust allows reassignment after zone transitions.
     let mut stream: Option<EqStream>                      = Some(stream_init);
@@ -176,6 +184,9 @@ pub async fn run_gameplay_phase(
     let mut pending_respawn: Option<Vec<u8>> = None;
     // the destination and time of the last cross-zone `OP_ZONE_CHANGE` this client sent
     let mut last_zone_change_sent: Option<(u16, u16, std::time::Instant)> = None;
+
+    // the deadline and target of the camp in progress
+    let mut camping: Option<(std::time::Instant, CampTarget)> = None;
 
     loop {
         let s  = stream.as_mut().expect("stream always Some in loop");
@@ -213,7 +224,7 @@ pub async fn run_gameplay_phase(
                             no reconnect (#642)", cause.as_str());
             gs.log_msg("system", "Disconnected: the server ended this session.");
             publish_snapshot(&gs, &game_state_snapshot, &net_health);
-            return;
+            return GameplayEnd::SessionDropped;
         }
 
         // ── Camp ─────────────────────────────────────────────────────────────
@@ -224,9 +235,9 @@ pub async fn run_gameplay_phase(
         // a Standing `OP_SpawnAppearance`, which disables the server-side camp timer.
         if let Some(cmd) = camp.lock().unwrap().take() {
             let now      = std::time::Instant::now();
-            let current  = *camp_until.lock().unwrap();
-            let (next, action) = camp_apply(cmd, current, now, CAMP_DURATION);
-            *camp_until.lock().unwrap() = next;
+            let (next, action) = camp_apply(cmd, camping, now, CAMP_DURATION);
+            camping = next;
+            *camp_until.lock().unwrap() = next.map(|(deadline, _)| deadline);
             use crate::protocol::build_spawn_appearance_packet;
             match action {
                 CampAction::Started => {
@@ -235,8 +246,8 @@ pub async fn run_gameplay_phase(
                     s.send_app_packet(OP_SPAWN_APPEARANCE,
                         &build_spawn_appearance_packet(gs.player_id as u16, 14, 110));
                     gs.sitting = true;
-                    gs.log_msg("system", "Camping to desktop...");
-                    tracing::info!("EQ: camp started — clean shutdown in {}s", CAMP_DURATION.as_secs());
+                    gs.log_msg("system", "Camping...");
+                    tracing::info!("EQ: camp started — leaving the zone in {}s", CAMP_DURATION.as_secs());
                 }
                 CampAction::Cancelled => {
                     // Standing both cancels the server camp timer and stands the character back up.
@@ -249,10 +260,38 @@ pub async fn run_gameplay_phase(
                 CampAction::NoOp => {}
             }
         }
-        // Camp deadline reached → request a clean shutdown (handled at the top of the next loop).
-        if camp_expired(*camp_until.lock().unwrap(), std::time::Instant::now()) {
-            tracing::info!("EQ: camp complete — disconnecting cleanly (no linkdead)");
-            shutdown.store(true, Ordering::Relaxed);
+        // leave the zone at the camp deadline
+        if let Some((deadline, target)) = camping {
+            if camp_expired(Some(deadline), std::time::Instant::now()) {
+                camping = None;
+                *camp_until.lock().unwrap() = None;
+                match camp_destination(target, select_after_camp) {
+                    CampTarget::Desktop => {
+                        tracing::info!("EQ: camp complete — disconnecting cleanly (no linkdead)");
+                        shutdown.store(true, Ordering::Relaxed);
+                    }
+                    CampTarget::CharacterSelect => {
+                        tracing::info!("EQ: camp complete — returning to the character selection");
+                        perform_clean_shutdown(s, rx).await;
+                        // publish empty views so that nothing of this character stays visible
+                        let empty = GameState::new();
+                        action_loop.sync_entities(&empty);
+                        action_loop.sync_zone_points(&empty);
+                        action_loop.sync_tasks(&empty);
+                        action_loop.sync_group(&empty);
+                        action_loop.sync_guild(&empty);
+                        action_loop.sync_inventory(&empty);
+                        action_loop.sync_merchant(&empty);
+                        action_loop.sync_messages(&empty);
+                        action_loop.sync_doors(&empty);
+                        action_loop.dialogue_shared().lock().unwrap().clear();
+                        *action_loop.merchant_shared().lock().unwrap() = Default::default();
+                        action_loop.task_offers_shared().lock().unwrap().clear();
+                        publish_snapshot(&empty, &game_state_snapshot, &net_health);
+                        return GameplayEnd::CampedToCharacterSelect;
+                    }
+                }
+            }
         }
 
         let mut zone_redirect: Option<(String, u16)> = None;
@@ -654,14 +693,14 @@ pub async fn run_gameplay_phase(
                     // already flagged zone_in_failed + cleared the stale zone; end the phase (an honest
                     // teardown) rather than looping on a wedged, mislabelled connection.
                     tracing::warn!("EQ: zone-in never completed after world reconnect — exiting gameplay");
-                    return;
+                    return GameplayEnd::SessionDropped;
                 }
                 action_loop.sync_zone_points_after_zone_in(&gs);
                 last_keepalive = std::time::Instant::now();
                 reset_probe_clocks(&net_health);
             } else {
                 tracing::warn!("EQ: world reconnect failed — exiting gameplay");
-                return;
+                return GameplayEnd::SessionDropped;
             }
             continue;
         }
@@ -707,7 +746,7 @@ pub async fn run_gameplay_phase(
                         // #335/agent-honesty: zone never accepted us; handshake already flagged
                         // zone_in_failed + cleared the stale zone. End the phase honestly.
                         tracing::warn!("EQ: zone transition never completed — exiting gameplay");
-                        return;
+                        return GameplayEnd::SessionDropped;
                     }
                     action_loop.sync_zone_points_after_zone_in(&gs);
                     last_keepalive = std::time::Instant::now();
@@ -716,7 +755,7 @@ pub async fn run_gameplay_phase(
                 Err(e) => {
                     tracing::warn!("EQ: zone transition connect failed: {e}");
                     // Can't recover without a stream; exit gameplay phase.
-                    return;
+                    return GameplayEnd::SessionDropped;
                 }
             }
             continue;
@@ -833,7 +872,7 @@ async fn perform_clean_shutdown(
     // on this path. `abandon_outstanding` clears the window, so if a `Drop` ever does run later it
     // sees an empty one and cannot double-count.
     s.abandon_outstanding();
-    tracing::info!("EQ: sent OP_Logout + OP_SessionDisconnect (process exits on the main thread)");
+    tracing::info!("EQ: sent OP_Logout + OP_SessionDisconnect");
 }
 
 /// After OP_ZONE_CHANGE success=1: reconnect to world, get OP_ZONE_SERVER_INFO, connect to new zone.
@@ -1260,6 +1299,11 @@ async fn run_zone_entry_handshake(
 /// 29s server-side camp timer so `instalog` is set first (otherwise the disconnect is linkdead).
 pub const CAMP_DURATION: Duration = Duration::from_secs(30);
 
+/// Returns the target of a completed camp. A client with no view to select a character quits.
+pub fn camp_destination(target: CampTarget, select_after_camp: bool) -> CampTarget {
+    if select_after_camp { target } else { CampTarget::Desktop }
+}
+
 /// The action a camp command resolves to, given the current camp state.
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub enum CampAction {
@@ -1271,20 +1315,24 @@ pub enum CampAction {
     NoOp,
 }
 
-/// Pure decision for a camp command. `current` is the live camp deadline (`None` = not camping).
-/// Returns the new deadline state and the action to take. `Toggle` starts or cancels; `Start` only
-/// ever starts (never cancels an in-progress camp), so repeated /exit calls don't abort the camp.
+/// Returns the camp that `cmd` leaves in progress and the action to take. `current` is the deadline
+/// and target of the camp in progress. `Toggle` starts or cancels. `Start` only ever starts, so a
+/// repeated `lifecycle.exit` does not abort the camp. A `Start` for the desktop replaces the target
+/// of a camp in progress.
 pub fn camp_apply(
     cmd: eqoxide_ipc::CampCmd,
-    current: Option<std::time::Instant>,
+    current: Option<(std::time::Instant, CampTarget)>,
     now: std::time::Instant,
     dur: Duration,
-) -> (Option<std::time::Instant>, CampAction) {
+) -> (Option<(std::time::Instant, CampTarget)>, CampAction) {
     use eqoxide_ipc::CampCmd;
     match (cmd, current) {
-        (_, None)                  => (Some(now + dur), CampAction::Started),
-        (CampCmd::Toggle, Some(_)) => (None, CampAction::Cancelled),
-        (CampCmd::Start, Some(d))  => (Some(d), CampAction::NoOp),
+        (CampCmd::Start(target) | CampCmd::Toggle(target), None) => (Some((now + dur, target)), CampAction::Started),
+        (CampCmd::Toggle(_), Some(_)) => (None, CampAction::Cancelled),
+        (CampCmd::Start(CampTarget::Desktop), Some((deadline, _))) => {
+            (Some((deadline, CampTarget::Desktop)), CampAction::NoOp)
+        }
+        (CampCmd::Start(CampTarget::CharacterSelect), running) => (running, CampAction::NoOp),
     }
 }
 
@@ -1498,26 +1546,53 @@ mod camp_tests {
     use std::time::{Duration as Dur, Instant};
 
     #[test]
+    fn cancelled_camp_stays_in_world() {
+        let now = std::time::Instant::now();
+        let running = Some((now + Dur::from_secs(5), CampTarget::CharacterSelect));
+        let (next, action) = camp_apply(CampCmd::Toggle(CampTarget::CharacterSelect), running, now, Dur::from_secs(30));
+        assert_eq!((next, action), (None, CampAction::Cancelled));
+        assert!(!camp_expired(next.map(|c| c.0), now + Dur::from_secs(60)));
+    }
+
+    #[test]
+    fn a_desktop_camp_overrides_a_character_select_camp() {
+        let now = std::time::Instant::now();
+        let deadline = now + Dur::from_secs(5);
+        let running = Some((deadline, CampTarget::CharacterSelect));
+        let (next, _) = camp_apply(CampCmd::Start(CampTarget::Desktop), running, now, Dur::from_secs(30));
+        assert_eq!(next, Some((deadline, CampTarget::Desktop)));
+        let (next, _) = camp_apply(CampCmd::Start(CampTarget::CharacterSelect), next, now, Dur::from_secs(30));
+        assert_eq!(next, Some((deadline, CampTarget::Desktop)));
+    }
+
+    #[test]
+    fn a_client_with_no_view_quits_on_every_camp() {
+        assert_eq!(camp_destination(CampTarget::CharacterSelect, false), CampTarget::Desktop);
+        assert_eq!(camp_destination(CampTarget::CharacterSelect, true), CampTarget::CharacterSelect);
+        assert_eq!(camp_destination(CampTarget::Desktop, true), CampTarget::Desktop);
+    }
+
+    #[test]
     fn start_when_idle_begins_camp() {
         let now = Instant::now();
-        let (next, action) = camp_apply(CampCmd::Start, None, now, Dur::from_secs(30));
+        let (next, action) = camp_apply(CampCmd::Start(CampTarget::Desktop), None, now, Dur::from_secs(30));
         assert_eq!(action, CampAction::Started);
-        assert_eq!(next, Some(now + Dur::from_secs(30)));
+        assert_eq!(next, Some((now + Dur::from_secs(30), CampTarget::Desktop)));
     }
 
     #[test]
     fn toggle_when_idle_begins_camp() {
         let now = Instant::now();
-        let (next, action) = camp_apply(CampCmd::Toggle, None, now, Dur::from_secs(30));
+        let (next, action) = camp_apply(CampCmd::Toggle(CampTarget::Desktop), None, now, Dur::from_secs(30));
         assert_eq!(action, CampAction::Started);
-        assert_eq!(next, Some(now + Dur::from_secs(30)));
+        assert_eq!(next, Some((now + Dur::from_secs(30), CampTarget::Desktop)));
     }
 
     #[test]
     fn toggle_while_camping_cancels() {
         let now = Instant::now();
         let deadline = now + Dur::from_secs(10);
-        let (next, action) = camp_apply(CampCmd::Toggle, Some(deadline), now, Dur::from_secs(30));
+        let (next, action) = camp_apply(CampCmd::Toggle(CampTarget::Desktop), Some((deadline, CampTarget::Desktop)), now, Dur::from_secs(30));
         assert_eq!(action, CampAction::Cancelled);
         assert_eq!(next, None);
     }
@@ -1527,9 +1602,9 @@ mod camp_tests {
         // /exit calling Start twice must not cancel or extend the running camp.
         let now = Instant::now();
         let deadline = now + Dur::from_secs(10);
-        let (next, action) = camp_apply(CampCmd::Start, Some(deadline), now, Dur::from_secs(30));
+        let (next, action) = camp_apply(CampCmd::Start(CampTarget::Desktop), Some((deadline, CampTarget::Desktop)), now, Dur::from_secs(30));
         assert_eq!(action, CampAction::NoOp);
-        assert_eq!(next, Some(deadline));
+        assert_eq!(next, Some((deadline, CampTarget::Desktop)));
     }
 
     #[test]

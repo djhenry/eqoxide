@@ -14,7 +14,7 @@ use eqoxide_ipc::{ControllerSlots, DoorsShared, NetHealthShared, SessionSlots};
 use super::autopilot::{next_command, stall_reason, Profile};
 use super::machine::{Action, Link, SessionMachine};
 use crate::action_loop::{publish_doors, ActionLoop, ActionLoopSlots};
-use crate::gameplay::{record_app_packet, run_gameplay_phase, GameplayLifecycle};
+use crate::gameplay::{record_app_packet, run_gameplay_phase, GameplayEnd, GameplayLifecycle};
 use crate::login::WorldCredentials;
 use crate::packet_handler::apply_packet;
 use crate::transport::{AppPacket, EqStream};
@@ -52,19 +52,36 @@ pub async fn run_session(
         shutdown: lifecycle.shutdown.clone(),
         auth,
     };
-    let Some(entered) = enter_world(pregame).await? else { return Ok(()) };
-    let Entered { stream, net_rx, gs, character, credentials } = entered;
+    let mut machine = SessionMachine::new();
+    let mut autopilot = true;
+    let mut actions = Vec::new();
+    loop {
+        let Some(entered) = enter_world(&pregame, &mut machine, &mut autopilot, actions).await? else {
+            return Ok(());
+        };
+        let Entered { stream, net_rx, gs, character, credentials } = entered;
 
-    // publish through `publish_entities` so that positions arrive with poses (#643)
-    let n = slots.world.publish_entities(&gs.world.entities);
-    tracing::info!("NAV: entity map seeded with {} entities", n);
-    if !gs.world.zone_points.is_empty() {
-        *slots.world.zone_points.lock().unwrap() = gs.world.zone_points.clone();
-        tracing::info!("NAV: {} zone points seeded", gs.world.zone_points.len());
+        // publish through `publish_entities` so that positions arrive with poses (#643)
+        let n = slots.world.publish_entities(&gs.world.entities);
+        tracing::info!("NAV: entity map seeded with {} entities", n);
+        if !gs.world.zone_points.is_empty() {
+            *slots.world.zone_points.lock().unwrap() = gs.world.zone_points.clone();
+            tracing::info!("NAV: {} zone points seeded", gs.world.zone_points.len());
+        }
+        let action_loop = ActionLoop::new(slots.clone());
+        let end = run_gameplay_phase(
+            stream, net_rx, gs, character, action_loop, credentials, lifecycle.clone(), attended,
+        ).await;
+        if end == GameplayEnd::SessionDropped {
+            return Ok(());
+        }
+        // the profile stops here, another run of the profile would enter the same character
+        autopilot = false;
+        pregame.doors.lock().unwrap().clear();
+        lifecycle.camp.lock().unwrap().take();
+        *lifecycle.respawn.lock().unwrap() = false;
+        actions = machine.camped();
     }
-    let action_loop = ActionLoop::new(slots);
-    run_gameplay_phase(stream, net_rx, gs, character, action_loop, credentials, lifecycle).await;
-    Ok(())
 }
 
 /// Prepares the account that the login server accepted. The hook blocks, so the session driver
@@ -183,17 +200,24 @@ async fn perform(
     None
 }
 
-/// Runs the pre-game session until a character is in the world. Returns `None` after a shutdown
-/// request.
-async fn enter_world(pregame: Pregame) -> Result<Option<Entered>, String> {
-    let mut machine = SessionMachine::new();
+/// Performs `actions`, then runs the pre-game session until a character is in the world. Returns
+/// `None` after a shutdown request.
+async fn enter_world(
+    pregame: &Pregame,
+    machine: &mut SessionMachine,
+    autopilot: &mut bool,
+    actions: Vec<Action>,
+) -> Result<Option<Entered>, String> {
     let mut connection = Connection::new();
-    let mut autopilot = true;
     let mut attempt = 1;
     let mut waiting: Option<(&'static str, Instant)> = None;
     let mut failure: Option<String> = None;
     let mut phase = SessionPhase::Server;
     let mut last_keepalive = Instant::now();
+
+    // publish before the actions run so that a view sees the pending command
+    pregame.session.publish(machine.snapshot());
+    perform(actions, machine, &mut connection, pregame).await;
 
     loop {
         if pregame.shutdown.load(Ordering::Relaxed) {
@@ -203,16 +227,16 @@ async fn enter_world(pregame: Pregame) -> Result<Option<Entered>, String> {
         // a view command takes over from the profile for the rest of the session
         let command = match pregame.session.take() {
             Some(command) => {
-                autopilot = false;
+                *autopilot = false;
                 Some(command)
             }
-            None if autopilot => next_command(&machine.snapshot(), &pregame.profile),
+            None if *autopilot => next_command(&machine.snapshot(), &pregame.profile),
             None => None,
         };
         let actions = command.map(|c| machine.command(c)).unwrap_or_default();
         // publish before the actions run so that a view sees the pending command
         pregame.session.publish(machine.snapshot());
-        let mut entered = perform(actions, &mut machine, &mut connection, &pregame).await;
+        let mut entered = perform(actions, machine, &mut connection, pregame).await;
 
         if let Some(stream) = connection.stream.as_mut() {
             stream.poll_recv();
@@ -237,7 +261,7 @@ async fn enter_world(pregame: Pregame) -> Result<Option<Entered>, String> {
             apply_packet(&mut connection.gs, &packet);
             record_login_liveness(&pregame.net_health, Instant::now());
             let actions = machine.packet(connection.link, packet.opcode, &packet.payload);
-            entered = perform(actions, &mut machine, &mut connection, &pregame).await;
+            entered = perform(actions, machine, &mut connection, pregame).await;
         }
         // publish the doors of the first zone entry, the final pass included (#1022)
         if drained || entered.is_some() {
@@ -260,7 +284,7 @@ async fn enter_world(pregame: Pregame) -> Result<Option<Entered>, String> {
             if let Some(hook) = connection.auth.take() {
                 let ready = hook.await.unwrap_or_else(|e| Err(format!("the account setup failed: {e}")));
                 let actions = machine.authenticated(ready);
-                perform(actions, &mut machine, &mut connection, &pregame).await;
+                perform(actions, machine, &mut connection, pregame).await;
             }
         }
 
@@ -269,7 +293,7 @@ async fn enter_world(pregame: Pregame) -> Result<Option<Entered>, String> {
             let drop_cause = pregame.net_health.lock().unwrap().session_drop;
             if let Some(cause) = drop_cause {
                 let actions = machine.lost(&format!("the server ended the session ({cause:?})"));
-                perform(actions, &mut machine, &mut connection, &pregame).await;
+                perform(actions, machine, &mut connection, pregame).await;
             }
         }
 
@@ -283,7 +307,7 @@ async fn enter_world(pregame: Pregame) -> Result<Option<Entered>, String> {
                 };
                 if since.elapsed() > limit {
                     let actions = machine.timeout();
-                    perform(actions, &mut machine, &mut connection, &pregame).await;
+                    perform(actions, machine, &mut connection, pregame).await;
                     waiting = None;
                 }
             }
@@ -306,7 +330,7 @@ async fn enter_world(pregame: Pregame) -> Result<Option<Entered>, String> {
         // the op layer reads this clock to tell a live net thread from a stopped one
         pregame.net_health.lock().unwrap().last_tick = Instant::now();
 
-        if autopilot && snapshot.pending.is_none() {
+        if *autopilot && snapshot.pending.is_none() {
             if machine.transient() && attempt < pregame.max_retries {
                 attempt += 1;
                 sleep(RETRY_DELAY).await;
@@ -375,7 +399,7 @@ mod login_door_publish_tests {
             shutdown: Default::default(),
             auth: None,
         };
-        enter_world(pregame).await.map(|_| ())
+        enter_world(&pregame, &mut SessionMachine::new(), &mut true, Vec::new()).await.map(|_| ())
     }
 
     /// One RoF2 `OP_SpawnDoor` wire record. 100 bytes, NOT the 80-byte server struct — EQEmu's
@@ -535,6 +559,11 @@ mod login_door_publish_tests {
 #[cfg(test)]
 mod view_tests {
     use super::*;
+
+    /// Runs the session of a new launch up to the first character in the world.
+    async fn first_entry(pregame: Pregame) -> Result<Option<Entered>, String> {
+        enter_world(&pregame, &mut SessionMachine::new(), &mut true, Vec::new()).await
+    }
     use crate::protocol::{OP_SESSION_REQUEST, OP_SESSION_RESPONSE};
     use eqoxide_core::session::{ServerTarget, SessionCommand};
 
@@ -570,7 +599,7 @@ mod view_tests {
 
     #[tokio::test]
     async fn a_stalled_session_without_a_view_ends_with_the_reason() {
-        let ended = enter_world(pregame(1, None, false, Default::default())).await;
+        let ended = first_entry(pregame(1, None, false, Default::default())).await;
         assert_eq!(ended.err().as_deref(), Some("the config has no username and password"));
     }
 
@@ -579,7 +608,7 @@ mod view_tests {
         let session = SessionSlots::default();
         let handle = tokio::spawn({
             let pregame = pregame(1, None, true, session.clone());
-            async move { enter_world(pregame).await.map(|_| ()) }
+            async move { first_entry(pregame).await.map(|_| ()) }
         });
         until(&session, |s| s.phase == SessionPhase::Login).await;
         sleep(Duration::from_millis(100)).await;
@@ -619,7 +648,7 @@ mod view_tests {
             Err(format!("no assets for {username} with {}", password.expose()))
         });
         let pregame = Pregame { auth: Some(auth), ..pregame(port, Some("secret"), false, Default::default()) };
-        let ended = tokio::time::timeout(Duration::from_secs(10), enter_world(pregame)).await.unwrap();
+        let ended = tokio::time::timeout(Duration::from_secs(10), first_entry(pregame)).await.unwrap();
         let reason = ended.err().unwrap();
         assert!(reason.contains("no assets for tester with secret"), "{reason}");
     }
@@ -643,7 +672,7 @@ mod view_tests {
         let session = SessionSlots::default();
         let handle = tokio::spawn({
             let pregame = pregame(port, Some("secret"), true, session.clone());
-            async move { enter_world(pregame).await.map(|_| ()) }
+            async move { first_entry(pregame).await.map(|_| ()) }
         });
         until(&session, |s| s.pending == Some("login")).await;
         session.submit(SessionCommand::Disconnect).unwrap();

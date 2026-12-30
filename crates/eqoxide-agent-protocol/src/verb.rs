@@ -38,8 +38,12 @@ pub enum InteractVerb {
 #[serde(tag = "action", deny_unknown_fields)]
 pub enum LifecycleVerb {
     Respawn,
-    /// Toggle a camp: start one if none is running, cancel the one in progress.
-    Camp,
+    /// Toggle a camp: start one if none is running, cancel the one in progress. The camp returns
+    /// to the character selection, or quits the client with `desktop`.
+    Camp {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        desktop: bool,
+    },
     /// Camp out, then shut the client down cleanly. Honoured even when the network thread is gone
     /// (tearing a dead session down is its job); a watchdog force-exits the process if the camp is
     /// never drained.
@@ -207,8 +211,15 @@ mod tests {
     }
 
     #[test]
+    fn lifecycle_camp_takes_an_optional_desktop_argument() {
+        let line = encode_line(&AgentVerb::Lifecycle(LifecycleVerb::Camp { desktop: true })).unwrap();
+        assert_eq!(line.trim_end(), r#"{"verb":"Lifecycle","data":{"action":"Camp","desktop":true}}"#);
+        round_trips(AgentVerb::Lifecycle(LifecycleVerb::Camp { desktop: true }));
+    }
+
+    #[test]
     fn lifecycle_camp_and_exit_wire_shape_matches_docs() {
-        let line = encode_line(&AgentVerb::Lifecycle(LifecycleVerb::Camp)).unwrap();
+        let line = encode_line(&AgentVerb::Lifecycle(LifecycleVerb::Camp { desktop: false })).unwrap();
         assert_eq!(line.trim_end(), r#"{"verb":"Lifecycle","data":{"action":"Camp"}}"#);
         let line = encode_line(&AgentVerb::Lifecycle(LifecycleVerb::Exit)).unwrap();
         assert_eq!(line.trim_end(), r#"{"verb":"Lifecycle","data":{"action":"Exit"}}"#);

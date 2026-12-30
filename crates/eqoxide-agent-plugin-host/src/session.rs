@@ -166,6 +166,17 @@ pub fn answer_verb(
     dispatch_verb(verb, command, gs)
 }
 
+/// Returns the camp command of `verb`, or `None` for a verb that does not camp.
+fn camp_cmd(verb: &LifecycleVerb) -> Option<eqoxide_ipc::CampCmd> {
+    use eqoxide_ipc::{CampCmd, CampTarget};
+    match verb {
+        LifecycleVerb::Camp { desktop: false } => Some(CampCmd::Toggle(CampTarget::CharacterSelect)),
+        LifecycleVerb::Camp { desktop: true } => Some(CampCmd::Toggle(CampTarget::Desktop)),
+        LifecycleVerb::Exit => Some(CampCmd::Start(CampTarget::Desktop)),
+        LifecycleVerb::Respawn => None,
+    }
+}
+
 /// Translate one `AgentVerb` into the real `CommandState` call it mirrors, and say whether it was
 /// taken.
 pub fn dispatch_verb(verb: &AgentVerb, command: &CommandState, gs: &GameState) -> VerbOutcome {
@@ -217,12 +228,10 @@ pub fn dispatch_verb(verb: &AgentVerb, command: &CommandState, gs: &GameState) -
             command.request_respawn();
             VerbOutcome::Accepted
         }
-        AgentVerb::Lifecycle(LifecycleVerb::Camp) => {
-            command.request_camp(eqoxide_ipc::CampCmd::Toggle);
-            VerbOutcome::Accepted
-        }
-        AgentVerb::Lifecycle(LifecycleVerb::Exit) => {
-            command.request_camp(eqoxide_ipc::CampCmd::Start);
+        AgentVerb::Lifecycle(verb @ (LifecycleVerb::Camp { .. } | LifecycleVerb::Exit)) => {
+            if let Some(camp) = camp_cmd(verb) {
+                command.request_camp(camp);
+            }
             VerbOutcome::Accepted
         }
         AgentVerb::Inventory(InventoryVerb::Move { from, to }) => {
@@ -880,10 +889,25 @@ mod tests {
     }
 
     #[test]
+    fn exit_verb_targets_desktop() {
+        use eqoxide_ipc::{CampCmd, CampTarget};
+        assert_eq!(camp_cmd(&LifecycleVerb::Exit), Some(CampCmd::Start(CampTarget::Desktop)));
+        assert_eq!(
+            camp_cmd(&LifecycleVerb::Camp { desktop: false }),
+            Some(CampCmd::Toggle(CampTarget::CharacterSelect)),
+        );
+        assert_eq!(
+            camp_cmd(&LifecycleVerb::Camp { desktop: true }),
+            Some(CampCmd::Toggle(CampTarget::Desktop)),
+        );
+        assert_eq!(camp_cmd(&LifecycleVerb::Respawn), None);
+    }
+
+    #[test]
     fn camp_is_refused_on_a_dead_session_but_exit_is_not() {
         let command = CommandState::default();
         let gs = GameState::default();
-        let camp = AgentVerb::Lifecycle(LifecycleVerb::Camp);
+        let camp = AgentVerb::Lifecycle(LifecycleVerb::Camp { desktop: false });
         let exit = AgentVerb::Lifecycle(LifecycleVerb::Exit);
         assert!(matches!(
             answer_verb(&camp, &command, &gs, Some("panicked")),

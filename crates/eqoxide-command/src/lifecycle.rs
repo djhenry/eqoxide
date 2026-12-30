@@ -20,8 +20,8 @@ use super::CommandState;
 use eqoxide_ipc::CampCmd;
 
 impl CommandState {
-    /// Start or toggle a camp (POST /v1/lifecycle/exit uses `Start`; POST /v1/lifecycle/camp, the
-    /// HUD Camp button, and the `/camp` chat keyword use `Toggle`). See `ipc::CampCmd`.
+    /// Starts or toggles a camp. `lifecycle.exit` uses `Start`. `lifecycle.camp`, the HUD Camp
+    /// button, and the `/camp` chat keyword use `Toggle`. See `ipc::CampCmd`.
     pub fn request_camp(&self, cmd: CampCmd) {
         // LAST-WINS (#347): `camp` is a toggle whose LATEST value is the intended one, and
         // POST /v1/lifecycle/exit (`CampCmd::Start`) must be able to override an in-progress camp —
@@ -40,16 +40,16 @@ impl CommandState {
 #[cfg(test)]
 mod tests {
     use super::CommandState;
-    use eqoxide_ipc::CampCmd;
+    use eqoxide_ipc::{CampCmd, CampTarget};
 
     #[test]
     fn request_camp_sets_the_slot() {
         let cs = CommandState::default();
         assert!(cs.lifecycle.camp.lock().unwrap().is_none());
-        cs.request_camp(CampCmd::Toggle);
-        assert_eq!(*cs.lifecycle.camp.lock().unwrap(), Some(CampCmd::Toggle));
-        cs.request_camp(CampCmd::Start);
-        assert_eq!(*cs.lifecycle.camp.lock().unwrap(), Some(CampCmd::Start));
+        cs.request_camp(CampCmd::Toggle(CampTarget::Desktop));
+        assert_eq!(*cs.lifecycle.camp.lock().unwrap(), Some(CampCmd::Toggle(CampTarget::Desktop)));
+        cs.request_camp(CampCmd::Start(CampTarget::Desktop));
+        assert_eq!(*cs.lifecycle.camp.lock().unwrap(), Some(CampCmd::Start(CampTarget::Desktop)));
     }
 
     #[test]

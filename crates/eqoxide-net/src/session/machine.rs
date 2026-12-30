@@ -161,6 +161,18 @@ impl SessionMachine {
         self.transient = false;
     }
 
+    /// Reconnects to the world server after a camp to return to the character selection.
+    pub fn camped(&mut self) -> Vec<Action> {
+        self.character = None;
+        self.zone = ZoneSteps::default();
+        self.view.characters.clear();
+        self.view.last_failure = None;
+        self.view.phase = SessionPhase::World;
+        // the character list that the world server sends completes the pick
+        self.view.pending = Some("pick_world");
+        vec![Action::Connect { link: Link::World, host: self.world_host.clone(), port: self.server().world_port }]
+    }
+
     /// Runs `command`. A refused command changes nothing apart from `last_failure`.
     pub fn command(&mut self, command: SessionCommand) -> Vec<Action> {
         if let Err(refusal) = accepts(self.view.phase, &command) {
@@ -759,6 +771,18 @@ mod tests {
         let s = m.snapshot();
         assert_eq!((s.phase, s.pending), (SessionPhase::CharacterSelect, None));
         assert!(s.last_failure.unwrap().contains("not confirmed"));
+    }
+
+    #[test]
+    fn camped_to_character_select_reconnects_to_world() {
+        let mut m = at_character_select(&["Brom"]);
+        m.command(SessionCommand::Enter { name: "Brom".into() });
+        let actions = m.camped();
+        assert!(matches!(actions.as_slice(), [Action::Connect { link: Link::World, .. }]));
+        let s = m.snapshot();
+        assert_eq!((s.phase, s.pending), (SessionPhase::World, Some("pick_world")));
+        assert!(s.characters.is_empty());
+        assert_eq!(m.character(), None);
     }
 
     #[test]

@@ -1426,14 +1426,27 @@ pub type TradeReq = Arc<Mutex<Option<TradeCmd>>>;
 pub type OpenAwaitReq = Arc<Mutex<Option<(u32,
     oneshot::Sender<CommandResult<OpenOk>>)>>>;
 
-/// Camp command, written by POST /v1/lifecycle/exit, POST /v1/lifecycle/camp, the HUD Camp button,
-/// and the `/camp` chat keyword. The gameplay loop drains it: `Start` begins a camp if one isn't
-/// running (idempotent — used by /exit so a double request doesn't cancel); `Toggle` starts a camp
-/// or cancels the one in progress (used by the button / chat command). A completed camp shuts the
-/// client down cleanly (no linkdead) once the server's ~29s camp timer has elapsed. See
-/// `gameplay::camp_apply`.
+/// Where a completed camp takes the client.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CampCmd { Start, Toggle }
+pub enum CampTarget { CharacterSelect, Desktop }
+
+impl CampTarget {
+    /// Returns the target that the `args` of `/camp` name, or `None` for any other word.
+    pub fn parse(args: &str) -> Option<Self> {
+        match args.trim() {
+            "" => Some(Self::CharacterSelect),
+            word if word.eq_ignore_ascii_case("desktop") => Some(Self::Desktop),
+            _ => None,
+        }
+    }
+}
+
+/// Camp command, written by the agent verbs, the HUD Camp button, and the `/camp` chat keyword.
+/// The gameplay loop drains the command. `Start` begins a camp if no camp runs and never cancels
+/// one. `Toggle` begins a camp or cancels the camp in progress. A completed camp leaves the zone
+/// cleanly (no linkdead) once the server's ~29s camp timer elapses. See `gameplay::camp_apply`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CampCmd { Start(CampTarget), Toggle(CampTarget) }
 pub type CampReq = Arc<Mutex<Option<CampCmd>>>;
 /// Set true by POST /v1/lifecycle/respawn to release a held-dead character back to its bind point
 /// (the client no longer auto-respawns — it holds the character slain until asked). (#284)
@@ -2802,5 +2815,28 @@ mod session_slot_tests {
         slots.submit(enter("Aldric")).unwrap();
         slots.submit(SessionCommand::Disconnect).unwrap();
         assert!(matches!(slots.take(), Some(SessionCommand::Disconnect)));
+    }
+}
+
+#[cfg(test)]
+mod camp_target_tests {
+    use super::CampTarget;
+
+    #[test]
+    fn slash_camp_targets_character_select() {
+        assert_eq!(CampTarget::parse(""), Some(CampTarget::CharacterSelect));
+        assert_eq!(CampTarget::parse("  "), Some(CampTarget::CharacterSelect));
+    }
+
+    #[test]
+    fn slash_camp_desktop_targets_desktop() {
+        assert_eq!(CampTarget::parse("desktop"), Some(CampTarget::Desktop));
+        assert_eq!(CampTarget::parse(" Desktop "), Some(CampTarget::Desktop));
+    }
+
+    #[test]
+    fn slash_camp_other_word_is_refused() {
+        assert_eq!(CampTarget::parse("dekstop"), None);
+        assert_eq!(CampTarget::parse("desktop now"), None);
     }
 }

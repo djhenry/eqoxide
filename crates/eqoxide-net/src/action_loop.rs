@@ -16,7 +16,7 @@ use crate::protocol::*;
 use crate::transport::EqStream;
 use eqoxide_command::Action;
 use eqoxide_core::game_state::{GameState, ServerAck, ZonePoint};
-use eqoxide_ipc::{TradeCmd, CampCmd};
+use eqoxide_ipc::{TradeCmd, CampCmd, CampTarget};
 
 /// Min interval (ms) between OP_ClientUpdate sends while moving (native `0x118` = 280 ms).
 const POS_SEND_MOVING_MS: u128 = 280;
@@ -439,6 +439,7 @@ fn send_shop_buy(stream: &mut EqStream, gs: &mut GameState, merchant_id: u32, sl
 /// Every shared handle `ActionLoop::new` needs to wire up a gameplay session: the M4 domain bundles
 /// (`ipc.rs`) plus the collision/asset/diagnostics handles. Each bundle MUST be a `.clone()`
 /// of the SAME bundle `main.rs` also hands to `OpState` — see `ActionLoop::new`'s doc.
+#[derive(Clone)]
 pub struct ActionLoopSlots {
     pub world:           eqoxide_ipc::WorldSlots,
     pub quest:           eqoxide_ipc::QuestSlots,
@@ -1802,11 +1803,16 @@ impl ActionLoop {
         // Check say request — arbitrary Say text (HUD say box / quest keyword follow-up).
         let say_text = self.command.take_say();
         if let Some(text) = say_text {
-            // The `/camp` chat keyword is a local command, not Say text: toggle a camp instead of
-            // broadcasting it. The gameplay loop drains the camp slot and runs the camp/cancel.
-            if text.trim().eq_ignore_ascii_case("/camp") {
-                self.command.request_camp(CampCmd::Toggle);
-                tracing::info!("EQ: /camp chat command — toggling camp");
+            // run the `/camp` chat keyword here rather than broadcast the text
+            let mut words = text.trim().splitn(2, char::is_whitespace);
+            if words.next().is_some_and(|word| word.eq_ignore_ascii_case("/camp")) {
+                match CampTarget::parse(words.next().unwrap_or("")) {
+                    Some(target) => {
+                        self.command.request_camp(CampCmd::Toggle(target));
+                        tracing::info!("EQ: /camp chat command — toggling camp");
+                    }
+                    None => gs.log_msg("system", "Usage: /camp [desktop]"),
+                }
             } else {
                 let pkt = build_say_packet(&gs.player_name, "", &text);
                 tracing::info!("EQ: say: {}", text);

@@ -233,7 +233,7 @@ groups are calls.
 | combat | `Combat::*` | `combat.ability`, `combat.memorize`, `combat.scribe` |
 | combat | `Combat::*` | `combat.memorize`, `combat.scribe`, `combat.assist` |
 | interact | `Interact::Sit/Stand` | `interact.` `hail`, `say`, `loot`, `give`, `click_door`, `read`, `dialogue`, `run`, `walk`, `rez` |
-| lifecycle | `Lifecycle::Respawn/Camp/Exit` | none |
+| lifecycle | `Lifecycle::Respawn/Camp{desktop?}/Exit` | none |
 | inventory | `Inventory::Move` (also equips/unequips), `Destroy`, `Consume` | read: `observe.inventory` |
 | chat | `Chat::Tell/Ooc/Shout/Group/Guild` | read: `observe.messages`, `events.read` |
 | pet | `Pet::Command` | none |
