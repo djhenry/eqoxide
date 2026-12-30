@@ -120,6 +120,112 @@ fn fixture_store(bundle: &mut Bundle) -> tempfile::TempDir {
 }
 
 #[test]
+fn http_package_requires_authorized_reader_and_pinned_revision_before_chunks() {
+    use axum::{
+        extract::Path,
+        http::{header, HeaderMap, StatusCode},
+        routing::{get, post},
+        Json, Router,
+    };
+    use eqoxide::asset_sync::AssetSync;
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
+
+    let mut bundle = Bundle::fixture();
+    let root = fixture_store(&mut bundle);
+    let cas = root.path().join("cas");
+    let revision = bundle.manifest.revision.clone();
+    let manifest = bundle.manifest;
+    let chunk_requests = Arc::new(AtomicUsize::new(0));
+    let chunk_counter = Arc::clone(&chunk_requests);
+    let authorized = |headers: &HeaderMap| {
+        headers
+            .get(header::AUTHORIZATION)
+            .is_some_and(|value| value == "Bearer fixture")
+    };
+    let router = Router::new()
+        .route(
+            "/auth",
+            post(|Json(login): Json<Value>| async move {
+                if login == json!({"username": "reviewer", "password": "fixture"}) {
+                    Ok(Json(json!({"token": "fixture"})))
+                } else {
+                    Err(StatusCode::UNAUTHORIZED)
+                }
+            }),
+        )
+        .route(
+            "/manifest/zone/authored",
+            get(move |headers: HeaderMap| {
+                let manifest = manifest.clone();
+                async move {
+                    if !authorized(&headers) {
+                        return Err(StatusCode::UNAUTHORIZED);
+                    }
+                    let reader = headers.get("x-eqoxide-asset-readers");
+                    let capabilities = headers
+                        .get("x-eqoxide-asset-capabilities")
+                        .and_then(|value| value.to_str().ok());
+                    if reader.is_some_and(|value| value == "2")
+                        && capabilities.is_some_and(|values| {
+                            manifest.requirements.capabilities.iter().all(|capability| {
+                                values.split(',').any(|value| value == capability.as_str())
+                            })
+                        })
+                    {
+                        Ok(Json(manifest))
+                    } else {
+                        Err(StatusCode::CONFLICT)
+                    }
+                }
+            }),
+        )
+        .route(
+            "/chunk/:hash",
+            get(move |headers: HeaderMap, Path(hash): Path<String>| {
+                let path = cas.join(hash);
+                chunk_counter.fetch_add(1, Ordering::Relaxed);
+                async move {
+                    if !authorized(&headers) {
+                        return Err(StatusCode::UNAUTHORIZED);
+                    }
+                    tokio::fs::read(path)
+                        .await
+                        .map_err(|_| StatusCode::NOT_FOUND)
+                }
+            }),
+        );
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let listener = runtime
+        .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+        .unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server = runtime.spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let session = AssetSync::login(&base, "reviewer", "fixture").unwrap();
+    let limits = PackageDecodeLimits::default();
+
+    let error =
+        fetch_static_scene_package(&session, "authored", &"0".repeat(64), &limits).unwrap_err();
+    assert!(error
+        .to_string()
+        .contains("expected manifest revision mismatch"));
+    assert_eq!(chunk_requests.load(Ordering::Relaxed), 0);
+
+    let package = fetch_static_scene_package(&session, "authored", &revision, &limits).unwrap();
+    assert_eq!(package.manifest_revision(), revision);
+    assert_eq!(package.visual().unwrap().instances.len(), 2);
+    assert_eq!(package.collision().unwrap().instances.len(), 2);
+    assert!(chunk_requests.load(Ordering::Relaxed) > 0);
+    server.abort();
+}
+
+#[test]
 fn package_preview_prepares_the_verified_visual_before_binding() {
     use eqoxide::preview::{run_package, PreviewOptions};
     use std::net::{Ipv4Addr, TcpListener};

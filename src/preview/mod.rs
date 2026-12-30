@@ -2,7 +2,13 @@
 mod camera;
 mod http;
 mod state;
-use crate::static_scene_package::{load_static_scene_package_from_store, PackageDecodeLimits};
+use crate::{
+    asset_sync::AssetSync,
+    static_scene_package::{
+        fetch_static_scene_package, load_static_scene_package_from_store, PackageDecodeLimits,
+        StaticScenePackage,
+    },
+};
 use anyhow::{ensure, Context, Result};
 use camera::Camera;
 use eqoxide_assets::static_visual::{DecodeLimits, StaticRenderProfile};
@@ -70,6 +76,23 @@ pub fn run_package(
         revision,
         &PackageDecodeLimits::default(),
     )?;
+    run_verified_package(package, options)
+}
+
+/// Fetch a pinned inspection package from the asset server before opening the preview.
+pub fn run_remote_package(
+    session: &AssetSync,
+    zone: &str,
+    revision: &str,
+    options: PreviewOptions,
+) -> Result<()> {
+    validate_options(&options)?;
+    let package =
+        fetch_static_scene_package(session, zone, revision, &PackageDecodeLimits::default())?;
+    run_verified_package(package, options)
+}
+
+fn run_verified_package(package: StaticScenePackage, options: PreviewOptions) -> Result<()> {
     let source = package.set().to_owned();
     let collision = package.collision().map(|scene| {
         json!({
