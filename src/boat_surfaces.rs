@@ -69,7 +69,24 @@ impl ShipDeck {
             y_bottom: asset.y_bottom, y_extent: asset.y_extent,
             x_center: asset.x_center, z_center: asset.z_center,
         };
-        Ok(Self::from_meshes(&asset.meshes, bounds))
+        if asset.collision_meshes.is_empty() {
+            return Ok(Self::from_meshes(&asset.meshes, bounds));
+        }
+        Ok(Self::from_hull(&asset.collision_meshes, bounds))
+    }
+
+    /// Returns the collider made of the authored collision hull `hull`, every triangle of it: the
+    /// native client collides with that hull, not with the drawn mesh, so no cut applies.
+    pub fn from_hull(hull: &[MeshData], bounds: ModelBounds) -> Self {
+        let mut tris = Vec::new();
+        for mesh in hull {
+            for idx in mesh.indices.chunks_exact(3) {
+                let corner = |i: u32| mesh.positions.get(i as usize).copied();
+                let (Some(a), Some(b), Some(c)) = (corner(idx[0]), corner(idx[1]), corner(idx[2])) else { continue };
+                tris.push([a, b, c]);
+            }
+        }
+        Self { tris, bounds }
     }
 
     /// Returns the collider of `meshes`: every opaque triangle below [`MAX_SOLID_Y`], whichever way
@@ -244,6 +261,20 @@ mod tests {
     }
 
     #[test]
+    fn the_authored_hull_is_all_collision_with_no_cut_or_mode_filter() {
+        let mut high = tri_at(90.0, 1.0);
+        high.render_mode = RenderMode::Blend;
+        assert_eq!(ShipDeck::from_hull(&[tri_at(30.0, 1.0), high], bounds()).len(), 2);
+    }
+
+    #[test]
+    fn a_hull_triangle_with_a_bad_index_is_dropped_not_a_panic() {
+        let mut bad = tri_at(30.0, 1.0);
+        bad.indices = vec![0, 1, 9];
+        assert_eq!(ShipDeck::from_hull(&[bad], bounds()).len(), 0);
+    }
+
+    #[test]
     fn a_see_through_surface_is_not_collision() {
         let mut sail = tri_at(30.0, 1.0);
         sail.render_mode = RenderMode::Blend;
@@ -397,10 +428,22 @@ mod tests {
         });
         assert!(floor_at_pier, "no flat floor near the pier height");
         assert!(lo < 0.0, "the hull reaches below the waterline: {lo}");
-        assert!(hi < 70.0, "the rigging is left out: {hi}");
+        // With a hull baked in, the collider is the authored `col_shi.mod` (721 triangles), not the
+        // 2212 triangles of the drawn mesh below the rigging. A glb baked before that has neither.
+        if deck.len() < 1000 {
+            assert!(hi > 100.0, "the authored hull includes the masts and cabins: {hi}");
+        } else {
+            assert!(hi < 70.0, "the rigging is left out: {hi}");
+        }
         let at_dock = deck.surface(&pose(7, [-1084.0, -32.0, -84.0], 168.57), [0.0; 3]);
         let ext = |i: usize| at_dock.tris.iter().flatten()
             .fold((f32::MAX, f32::MIN), |(lo, hi), v| (lo.min(v[i]), hi.max(v[i])));
         println!("at the dock x {:?} y {:?} z {:?}", ext(0), ext(1), ext(2));
+        for heading in [90.0, 270.0] {
+            let oot = deck.surface(&pose(7, [-9195.9, 216.5, -17.9], heading), [0.0; 3]);
+            let e = |i: usize| oot.tris.iter().flatten()
+                .fold((f32::MAX, f32::MIN), |(lo, hi), v| (lo.min(v[i]), hi.max(v[i])));
+            println!("oot spawn heading {heading}: x {:?} y {:?} z {:?}", e(0), e(1), e(2));
+        }
     }
 }
