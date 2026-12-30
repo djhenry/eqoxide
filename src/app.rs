@@ -12,11 +12,17 @@ use winit::{
 use glam::Vec4Swizzles as _;
 use crate::camera_state::{lerp_angle, CameraState};
 use crate::game_state::GameState;
-
+use crate::pregame_view::PregameView;
+use eqoxide_core::session::SessionPhase;
 use crate::renderer::EqRenderer;
 use crate::scene::SceneState;
 use eqoxide_zone_geometry::collision;
 use crate::{assets, debug_zone, hud, zone_map};
+
+/// Where the preview character stands across the screen, to the right of the pre-game window.
+const PREVIEW_SCREEN_X: f32 = 0.35;
+/// The background of the pre-game screens.
+const PREVIEW_CLEAR: wgpu::Color = wgpu::Color { r: 0.008, g: 0.006, b: 0.012, a: 1.0 };
 
 /// Data produced by the background zone-load thread, ready for GPU upload on the main thread.
 struct PendingLoad {
@@ -579,6 +585,11 @@ pub struct App {
     /// OS window title — "{account} {character} - EQOxide" so side-by-side agent clients are
     /// tellable apart on the taskbar/switcher (#297). Computed once at construction from config.
     window_title: String,
+    /// The pre-game screens, or `None` in a run with no window or no session.
+    pregame: Option<PregameView>,
+    eq_ui_dir: Option<String>,
+    /// The character that the window title and the UI layout belong to.
+    ui_character: String,
 }
 
 /// `App::new`'s construction-time configuration: the run's identity and mode flags, as opposed to
@@ -673,10 +684,9 @@ impl App {
         let ZoneHandles { shared_collision, zone_assets } = zone;
         let SessionHandles { game_state_snapshot, net_health, acts, spells } = session;
 
-        let ui_state = crate::ui::UiState::new(&character_name, eq_ui_dir);
-        // Distinct per-client window title (#297): "{account} {character} - EQOxide".
-        let user = asset_account.user().unwrap_or_default();
-        let window_title = format!("{} {} - EQOxide", user, character_name);
+        let ui_state = crate::ui::UiState::new(&character_name, eq_ui_dir.clone());
+        let window_title = window_title_of(&asset_account, &character_name);
+        let ui_character = character_name.clone();
         if testzone_mode {
             // No network thread runs in --testzone mode (it's skipped entirely in main.rs), so
             // nothing else will ever publish into `game_state_snapshot` — it would otherwise sit
@@ -768,6 +778,9 @@ impl App {
             models_loaded: false,
             asset_account,
             window_title,
+            pregame: None,
+            eq_ui_dir,
+            ui_character,
             game_state_snapshot, game_state_view, net_health,
             door_frac: std::collections::HashMap::new(),
             lift_poses: eqoxide_core::lift::LiftPoses::default(),
@@ -777,6 +790,30 @@ impl App {
             ship_deck_tried: false,
             boat_carry: Default::default(),
             boat_rider: None,
+        }
+    }
+
+    /// Shows the screens of `view` until the character is in the world.
+    pub fn set_pregame(&mut self, view: PregameView) {
+        self.pregame = Some(view);
+    }
+
+    fn pregame_active(&self) -> bool {
+        self.pregame.as_ref().is_some_and(PregameView::active)
+    }
+
+    /// Gives the window title and the UI layout to the character that entered the world.
+    fn follow_character(&mut self) {
+        let name = &self.game_state_view.player_name;
+        if self.pregame.is_none() || self.pregame_active() || name.is_empty() || *name == self.ui_character {
+            return;
+        }
+        self.ui_state.layout_mut().save_now();
+        self.ui_character = name.clone();
+        self.ui_state = crate::ui::UiState::new(&self.ui_character, self.eq_ui_dir.clone());
+        self.window_title = window_title_of(&self.asset_account, &self.ui_character);
+        if let Some(window) = &self.window {
+            window.set_title(&self.window_title);
         }
     }
 
@@ -1139,7 +1176,7 @@ impl App {
         let Some(audio) = &mut self.audio else { return };
         // Sound follows the session: silent while the link is down, and a zone's music starts once
         // that zone has finished loading (its sound sets sync ahead of the geometry reply).
-        if self.scene.disconnected {
+        if self.pregame.as_ref().is_some_and(PregameView::active) || self.scene.disconnected {
             audio.leave_zone();
         } else if !self.loading && !self.current_zone.is_empty() {
             audio.enter_zone(&self.current_zone);
@@ -1654,6 +1691,7 @@ impl App {
 
     fn render_frame(&mut self) {
         self.game_state_view = self.game_state_snapshot.load_full();
+        self.follow_character();
         // Compute dt at the very top so it's available for animation before SceneState is built.
         let now = std::time::Instant::now();
         let dt  = (now - self.last_frame_time).as_secs_f32().min(0.1);
@@ -2332,6 +2370,47 @@ impl App {
             &wgpu::CommandEncoderDescriptor { label: Some("frame") },
         );
 
+        if let Some(pregame) = self.pregame.as_mut().filter(|p| p.active()) {
+            // a model that is absent before the asset sync ends would stay absent
+            match pregame.scene().filter(|_| self.models_loaded) {
+                Some((scene, close_up)) => {
+                    renderer.render_preview(&mut enc, &view, &scene, close_up, PREVIEW_SCREEN_X, PREVIEW_CLEAR, dt);
+                    pregame.set_face_variants(renderer.face_variants(&scene.player_race, scene.player_gender));
+                }
+                None => clear(&mut enc, &view, PREVIEW_CLEAR),
+            }
+            let entering = pregame.snapshot().phase == SessionPhase::EnteringWorld;
+            let status = self.load_status.lock().unwrap().clone();
+            let sync_frac = *self.sync_progress.lock().unwrap();
+            let user_scale = self.ui_state.layout().ui_scale;
+            let mut intents = Vec::new();
+            let wants_repaint = Self::run_egui(
+                &mut self.egui_state, &mut self.egui_renderer, &self.egui_ctx, &self.window,
+                &mut enc, &view, renderer, user_scale,
+                |ctx, _| {
+                    crate::ui::theme::apply(ctx);
+                    if entering {
+                        hud::draw_loading(ctx, &self.current_zone, &status, sync_frac);
+                    } else {
+                        intents = pregame.draw(ctx);
+                        if !self.models_loaded && !status.is_empty() {
+                            egui::Area::new(egui::Id::new("pregame_sync"))
+                                .anchor(egui::Align2::CENTER_BOTTOM, [0.0, -8.0])
+                                .show(ctx, |ui| ui.label(&status));
+                        }
+                    }
+                },
+            );
+            if pregame.apply(intents) {
+                self.shutdown.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            Self::submit_frame(&self.frame_req, enc, output, renderer);
+            if wants_repaint {
+                self.wake();
+            }
+            return;
+        }
+
         let prof_render = crate::profiling::Stopwatch::start();
         self.scene.hide_player = crate::camera_state::is_first_person(self.camera.radius);
         renderer.render_frame(&mut enc, &view, &self.scene, cam_eye, cam_target, dt);
@@ -2427,36 +2506,11 @@ impl App {
         corrections:   u32,
         frame_profile: &crate::profiling::FrameProfile,
     ) -> bool {
-        let (Some(egui_state), Some(egui_renderer), Some(egui_ctx), Some(window)) =
-            (egui_state, egui_renderer, egui_ctx, window) else { return false };
-
-        let raw_input = egui_state.take_egui_input(window);
         let view_proj = renderer.last_view_proj;
         let screen_w  = renderer.surface_config.width;
         let screen_h  = renderer.surface_config.height;
-
-        // Scale the entire UI (text + widgets) with the window: zoom =
-        // user_scale × min(w/REF_W, h/REF_H) / dpi — the constraining dimension
-        // fits a REF_W×REF_H design canvas exactly, other aspect ratios scale
-        // uniformly, and the per-character user multiplier applies on top.
-        let nppp = window.scale_factor() as f32;
         let user_scale = ui_state.layout().ui_scale;
-        let zoom = ((screen_w as f32 / crate::ui::REF_W)
-            .min(screen_h as f32 / crate::ui::REF_H)
-            * user_scale
-            / nppp)
-            .max(0.05);
-        egui_ctx.set_zoom_factor(zoom);
-        // The TRUE point-space screen size. Never trust ctx.screen_rect() for
-        // layout math: set_zoom_factor is applied lazily inside run(), and on
-        // the first frame egui's previous screen_rect is a 10000x10000
-        // placeholder — remapping/anchoring against it destroys saved layouts.
-        let screen_pts = [
-            screen_w as f32 / (nppp * zoom),
-            screen_h as f32 / (nppp * zoom),
-        ];
-
-        let full_output = egui_ctx.run(raw_input, |ctx| {
+        Self::run_egui(egui_state, egui_renderer, egui_ctx, window, encoder, view, renderer, user_scale, |ctx, screen_pts| {
             // Zone-transition fade backdrop (#286): a full-screen black layer at `fade` alpha, drawn
             // FIRST so the 3D scene (the reposition + the old-then-new zone pop) is hidden behind it
             // while the HUD / loading text render on top and stay legible.
@@ -2481,7 +2535,51 @@ impl App {
                     hud::draw_debug_overlay(ctx, scene.player_pos, scene.player_heading, current_zone, corrections);
                 }
             }
-        });
+        })
+    }
+
+    /// Runs `ui` as one egui frame over `view`, and returns `true` if egui has an animation in
+    /// flight. `ui` receives the screen size in points.
+    #[allow(clippy::too_many_arguments)]
+    fn run_egui(
+        egui_state:    &mut Option<egui_winit::State>,
+        egui_renderer: &mut Option<egui_wgpu::Renderer>,
+        egui_ctx:      &Option<egui::Context>,
+        window:        &Option<Arc<Window>>,
+        encoder:       &mut wgpu::CommandEncoder,
+        view:          &wgpu::TextureView,
+        renderer:      &EqRenderer,
+        user_scale:    f32,
+        mut ui:        impl FnMut(&egui::Context, [f32; 2]),
+    ) -> bool {
+        let (Some(egui_state), Some(egui_renderer), Some(egui_ctx), Some(window)) =
+            (egui_state, egui_renderer, egui_ctx, window) else { return false };
+
+        let raw_input = egui_state.take_egui_input(window);
+        let screen_w  = renderer.surface_config.width;
+        let screen_h  = renderer.surface_config.height;
+
+        // Scale the entire UI (text + widgets) with the window: zoom =
+        // user_scale × min(w/REF_W, h/REF_H) / dpi — the constraining dimension
+        // fits a REF_W×REF_H design canvas exactly, other aspect ratios scale
+        // uniformly, and the per-character user multiplier applies on top.
+        let nppp = window.scale_factor() as f32;
+        let zoom = ((screen_w as f32 / crate::ui::REF_W)
+            .min(screen_h as f32 / crate::ui::REF_H)
+            * user_scale
+            / nppp)
+            .max(0.05);
+        egui_ctx.set_zoom_factor(zoom);
+        // The TRUE point-space screen size. Never trust ctx.screen_rect() for
+        // layout math: set_zoom_factor is applied lazily inside run(), and on
+        // the first frame egui's previous screen_rect is a 10000x10000
+        // placeholder — remapping/anchoring against it destroys saved layouts.
+        let screen_pts = [
+            screen_w as f32 / (nppp * zoom),
+            screen_h as f32 / (nppp * zoom),
+        ];
+
+        let full_output = egui_ctx.run(raw_input, |ctx| ui(ctx, screen_pts));
         egui_state.handle_platform_output(window, full_output.platform_output);
         // egui auto-enables IME when a text field is focused; on Linux that hands keystrokes
         // to the system IME (fcitx/ibus) which composes instead of delivering them, so the
@@ -2567,6 +2665,37 @@ impl App {
     }
 }
 
+/// Returns `true` if `event` moves, targets or commands the character.
+fn is_game_input(event: &WindowEvent) -> bool {
+    matches!(
+        event,
+        WindowEvent::KeyboardInput { .. }
+            | WindowEvent::MouseInput { .. }
+            | WindowEvent::MouseWheel { .. }
+            | WindowEvent::CursorMoved { .. }
+    )
+}
+
+/// Returns the window title of `character`, distinct for each client (#297).
+fn window_title_of(account: &AssetAccount, character: &str) -> String {
+    format!("{} {} - EQOxide", account.user().unwrap_or_default(), character)
+}
+
+/// Fills `view` with `color`.
+fn clear(encoder: &mut wgpu::CommandEncoder, view: &wgpu::TextureView, color: wgpu::Color) {
+    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("pregame_clear"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view,
+            resolve_target: None,
+            ops: wgpu::Operations { load: wgpu::LoadOp::Clear(color), store: wgpu::StoreOp::Store },
+        })],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+    });
+}
+
 // ── winit event handler ───────────────────────────────────────────────────────
 
 use std::mem;
@@ -2618,6 +2747,11 @@ impl ApplicationHandler for App {
 
         // Drain packets + detect in-flight activity. Any activity extends the active render window.
         if self.poll_external() {
+            self.active_until = std::time::Instant::now() + Self::ACTIVE_LINGER;
+        }
+
+        // the preview and the session answers change with no input
+        if self.pregame_active() {
             self.active_until = std::time::Instant::now() + Self::ACTIVE_LINGER;
         }
 
@@ -2691,6 +2825,19 @@ impl ApplicationHandler for App {
         if let Some(resp) = egui_resp {
             if resp.repaint { self.wake(); }
             if resp.consumed { return; }
+        }
+
+        // the pre-game screens take their input from egui, and no input reaches the character
+        if self.pregame_active() && is_game_input(&event) {
+            // the first drag in the world starts from the cursor position
+            if let WindowEvent::CursorMoved { position, .. } = event {
+                self.last_cursor = position;
+            }
+            self.keys_held.clear();
+            self.drag_active = false;
+            self.click_start = None;
+            self.wake();
+            return;
         }
 
         match event {
@@ -3180,6 +3327,20 @@ fn smooth_entity_motion(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn pregame_screens_keep_game_input_from_the_character() {
+        use winit::event::{DeviceId, MouseScrollDelta, TouchPhase, WindowEvent};
+        let device_id = DeviceId::dummy();
+        let wheel = WindowEvent::MouseWheel {
+            device_id,
+            delta: MouseScrollDelta::LineDelta(0.0, 1.0),
+            phase: TouchPhase::Moved,
+        };
+        assert!(super::is_game_input(&wheel));
+        assert!(!super::is_game_input(&WindowEvent::Focused(true)));
+        assert!(!super::is_game_input(&WindowEvent::CloseRequested));
+    }
+
     use super::{smooth_entity_motion, zone_needs_reload, next_fade, select_player_action, EntityMotion, MOTION_SMOOTH_DIST};
     use super::{hud_zone_map_view, lost_load_zone, publish_load, PendingLoad};
     use crate::zone_map;

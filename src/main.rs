@@ -367,6 +367,9 @@ fn main() {
     // pre-game session slots that the net thread and the agent ops share
     let session_slots = eqoxide::ipc::SessionSlots::default();
 
+    // the login screen fills in the account of the config
+    let account_name = login_cfg.username.clone();
+
     // EQ network task — skipped in --testzone mode (offline debug)
     let character_name = login_cfg.character_name.clone();
     // session.connect can log in to the config server with the password of the config
@@ -589,6 +592,13 @@ fn main() {
         },
         asset_account,
     );
+    if !cli.headless && !testzone_mode {
+        application.set_pregame(eqoxide::pregame_view::PregameView::new(
+            session_slots,
+            config::config_dir().join("servers.yaml"),
+            account_name,
+        ));
+    }
     if cli.headless {
         // No window: no event loop, no GPU, no display server needed. Returns when shutdown is requested.
         application.run_headless();
