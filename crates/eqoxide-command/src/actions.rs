@@ -140,6 +140,18 @@ impl ActionTracker {
         if let Some(ids) = state.queued.remove(&key) { state.drained.entry(key).or_default().extend(ids); }
     }
     pub fn drain_scope(&self) -> DrainScope { DrainScope(self.clone()) }
+    /// Finishes every request that the server has not answered. A request that was never sent
+    /// reports `refused`, and a request that was sent reports `unconfirmed`.
+    pub(crate) fn abandon(&self, reason: &str) {
+        let (unsent, sent) = {
+            let mut state = self.0.lock().unwrap();
+            let mut unsent: Vec<u64> = std::mem::take(&mut state.queued).into_values().flatten().collect();
+            unsent.extend(std::mem::take(&mut state.drained).into_values().flatten());
+            (unsent, std::mem::take(&mut state.held).into_values().flatten().collect::<Vec<_>>())
+        };
+        for id in unsent { self.finish(id, "refused", reason); }
+        for id in sent { self.finish(id, "unconfirmed", reason); }
+    }
 
     /// Ids drained from `command`'s slot this tick, removed so the drain scope cannot report them.
     fn take_drained(&self, command: Action) -> Vec<u64> {

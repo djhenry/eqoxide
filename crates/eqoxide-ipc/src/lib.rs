@@ -32,6 +32,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use tokio::sync::oneshot;
+use eqoxide_core::session::{accepts, SessionCommand, SessionSnapshot, WrongPhase};
 
 /// The A3 Command-with-result outcome types (#557 — `ipc` owns them because its own await-slot
 /// aliases below reference them; see `result`'s module doc for why they moved down out of
@@ -213,7 +214,7 @@ pub type FriendsReq = Arc<Mutex<Option<oneshot::Sender<Vec<eqoxide_core::game_st
 ///   TWO production callers reach it, not one. `run_zone_entry_handshake`
 ///   (`crates/eqoxide-net/src/gameplay.rs`) on a re-zone — precisely the window in which the
 ///   render loop may publish nothing at all, which is why the clear has to reach the view and not
-///   only the `GameState` field mirrored from it (#846 review B1). And `run_login_handshake`
+///   only the `GameState` field mirrored from it (#846 review B1). And `enter_world`
 ///   (`crates/eqoxide-net/src/login.rs`) on a session's FIRST zone-in, where its own comment
 ///   records that nothing has published into the view yet on that path, so the call is a no-op
 ///   today and is written anyway to keep the two zone-in sites symmetric.
@@ -1027,7 +1028,7 @@ pub struct EntityPoseView {
 ///    has drained AND applied via `apply_packet` (`crates/eqoxide-net/src/gameplay.rs`) — a
 ///    cadence driven by server traffic, not the 150 ms nav clock; the interval is unbounded in a
 ///    silent zone.
-/// 2. `login::run_login_flow`'s own one-time seed, republishing everything discovered during
+/// 2. `session::driver::run_session`'s own one-time seed, republishing everything discovered during
 ///    login once, before the gameplay loop's own drain takes over.
 pub type EntityPoses = Arc<Mutex<Roster<EntityPoseView>>>;
 
@@ -1102,7 +1103,7 @@ pub enum NetThreadEnd {
     /// The thread PANICKED. A session may have been live; whatever the server still holds is now
     /// unattended and ends on the server's own timer.
     Panicked,
-    /// The thread returned a fatal `Err` — today only from `run_login_flow`'s two `Err` arms
+    /// The thread returned a fatal `Err` — today only from `run_session`'s two `Err` arms
     /// (a server-rejected fatal login error, or retries exhausted), both of which are reached
     /// BEFORE the gameplay phase starts — so on this end there may be no server session at all.
     /// Kept distinct from [`Panicked`](Self::Panicked) because the reason text differs.
@@ -1425,14 +1426,27 @@ pub type TradeReq = Arc<Mutex<Option<TradeCmd>>>;
 pub type OpenAwaitReq = Arc<Mutex<Option<(u32,
     oneshot::Sender<CommandResult<OpenOk>>)>>>;
 
-/// Camp command, written by POST /v1/lifecycle/exit, POST /v1/lifecycle/camp, the HUD Camp button,
-/// and the `/camp` chat keyword. The gameplay loop drains it: `Start` begins a camp if one isn't
-/// running (idempotent — used by /exit so a double request doesn't cancel); `Toggle` starts a camp
-/// or cancels the one in progress (used by the button / chat command). A completed camp shuts the
-/// client down cleanly (no linkdead) once the server's ~29s camp timer has elapsed. See
-/// `gameplay::camp_apply`.
+/// Where a completed camp takes the client.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CampCmd { Start, Toggle }
+pub enum CampTarget { CharacterSelect, Desktop }
+
+impl CampTarget {
+    /// Returns the target that the `args` of `/camp` name, or `None` for any other word.
+    pub fn parse(args: &str) -> Option<Self> {
+        match args.trim() {
+            "" => Some(Self::CharacterSelect),
+            word if word.eq_ignore_ascii_case("desktop") => Some(Self::Desktop),
+            _ => None,
+        }
+    }
+}
+
+/// Camp command, written by the agent verbs, the HUD Camp button, and the `/camp` chat keyword.
+/// The gameplay loop drains the command. `Start` begins a camp if no camp runs and never cancels
+/// one. `Toggle` begins a camp or cancels the camp in progress. A completed camp leaves the zone
+/// cleanly (no linkdead) once the server's ~29s camp timer elapses. See `gameplay::camp_apply`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CampCmd { Start(CampTarget), Toggle(CampTarget) }
 pub type CampReq = Arc<Mutex<Option<CampCmd>>>;
 /// Set true by POST /v1/lifecycle/respawn to release a held-dead character back to its bind point
 /// (the client no longer auto-respawns — it holds the character slain until asked). (#284)
@@ -1449,7 +1463,7 @@ pub type CampUntil = Arc<Mutex<Option<std::time::Instant>>>;
 /// — a cadence driven by server traffic, not the 150 ms nav clock; the interval is unbounded in a
 /// silent zone (#1023). `run_zone_entry_handshake` also writes this slot: once, unconditionally,
 /// resetting it to `MerchantSnapshot::default()` on a re-zone, before the new zone's own traffic
-/// can repopulate it — a session's first zone-in goes through `run_login_handshake` instead, which
+/// can repopulate it — a session's first zone-in goes through `enter_world` instead, which
 /// takes no merchant slot. `open` mirrors `GameState::merchant_open`.
 #[derive(Default, Clone, serde::Serialize)]
 pub struct MerchantSnapshot {
@@ -1698,8 +1712,8 @@ pub struct DoorView {
 ///    drained AND applied via `apply_packet`, during ongoing gameplay.
 /// 2. `gameplay::run_zone_entry_handshake`'s own drain, gated once per pass that drained at least
 ///    one packet, on a re-zone (#937/#1016).
-/// 3. `login::run_login_handshake`'s own drain on a session's first zone-in (#1022) — the same gate
-///    as (2), plus one unconditional call after its loop, needed because `PhaseResult::Done` can
+/// 3. `session::driver::enter_world`'s own drain on a session's first zone-in (#1022) — the same gate
+///    as (2), plus one unconditional call after its loop, needed because the zone entry can
 ///    break out from inside the inner drain before that pass's gated call runs.
 pub type DoorsShared = Arc<Mutex<Vec<DoorView>>>;
 
@@ -2670,3 +2684,159 @@ mod world_roster_tests_643 {
 }
 
 mod event_feed;
+
+/// The reason that [`SessionSlots::submit`] refuses a command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SubmitError {
+    WrongPhase(WrongPhase),
+    /// The named command still waits for the net thread or for the server.
+    Busy(&'static str),
+}
+
+impl std::fmt::Display for SubmitError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SubmitError::WrongPhase(refusal) => refusal.fmt(f),
+            SubmitError::Busy(command) => write!(f, "{command} is still pending"),
+        }
+    }
+}
+
+/// The pre-game session slots. Views submit commands and read the snapshot. The net thread takes
+/// commands and publishes the snapshot.
+#[derive(Clone, Default)]
+pub struct SessionSlots {
+    command: Arc<Mutex<std::collections::VecDeque<SessionCommand>>>,
+    snapshot: Arc<arc_swap::ArcSwap<SessionSnapshot>>,
+}
+
+impl SessionSlots {
+    /// Stores `command` for the net thread, or returns why the session cannot run `command` now.
+    ///
+    /// `Disconnect` replaces every waiting command.
+    pub fn submit(&self, command: SessionCommand) -> Result<(), SubmitError> {
+        self.store([command])
+    }
+
+    /// Stores `first` and `second` for the net thread to take in that order, or returns why the
+    /// session cannot run `first` now.
+    pub fn submit_pair(&self, first: SessionCommand, second: SessionCommand) -> Result<(), SubmitError> {
+        self.store([first, second])
+    }
+
+    fn store<const N: usize>(&self, commands: [SessionCommand; N]) -> Result<(), SubmitError> {
+        let mut queue = self.command.lock().unwrap();
+        let snapshot = self.snapshot.load();
+        if let Some(first) = commands.first() {
+            accepts(snapshot.phase, first).map_err(SubmitError::WrongPhase)?;
+            if matches!(first, SessionCommand::Disconnect) {
+                queue.clear();
+            } else if let Some(busy) = queue.front().map(SessionCommand::name).or(snapshot.pending) {
+                return Err(SubmitError::Busy(busy));
+            }
+        }
+        queue.extend(commands);
+        Ok(())
+    }
+
+    /// Removes and returns the oldest submitted command, or `None` if no command waits.
+    pub fn take(&self) -> Option<SessionCommand> {
+        self.command.lock().unwrap().pop_front()
+    }
+
+    /// Replaces the snapshot.
+    pub fn publish(&self, snapshot: SessionSnapshot) {
+        self.snapshot.store(Arc::new(snapshot));
+    }
+
+    /// Returns the latest published snapshot.
+    pub fn snapshot(&self) -> Arc<SessionSnapshot> {
+        self.snapshot.load_full()
+    }
+}
+
+#[cfg(test)]
+mod session_slot_tests {
+    use super::*;
+    use eqoxide_core::session::SessionPhase;
+
+    fn slots_in(phase: SessionPhase) -> SessionSlots {
+        let slots = SessionSlots::default();
+        slots.publish(SessionSnapshot { phase, ..Default::default() });
+        slots
+    }
+
+    fn enter(name: &str) -> SessionCommand {
+        SessionCommand::Enter { name: name.into() }
+    }
+
+    #[test]
+    fn submit_refuses_a_command_in_the_wrong_phase() {
+        let slots = slots_in(SessionPhase::Login);
+        let refusal = slots.submit(enter("Aldric")).unwrap_err();
+        assert_eq!(refusal.to_string(), "enter is not allowed in login");
+        assert!(slots.take().is_none());
+    }
+
+    #[test]
+    fn submit_refuses_a_second_command_while_one_is_pending() {
+        let slots = slots_in(SessionPhase::CharacterSelect);
+        slots.submit(enter("Aldric")).unwrap();
+        assert_eq!(slots.submit(enter("Brom")), Err(SubmitError::Busy("enter")));
+        assert!(matches!(slots.take(), Some(SessionCommand::Enter { name }) if name == "Aldric"));
+
+        slots.publish(SessionSnapshot {
+            phase: SessionPhase::CharacterSelect,
+            pending: Some("delete"),
+            ..Default::default()
+        });
+        assert_eq!(slots.submit(enter("Brom")), Err(SubmitError::Busy("delete")));
+    }
+
+    #[test]
+    fn a_pair_is_taken_in_order_and_blocks_other_commands() {
+        let slots = slots_in(SessionPhase::Server);
+        let select = SessionCommand::SelectServer(Default::default());
+        let login = SessionCommand::Login { username: "bob".into(), password: eqoxide_core::session::Secret::new("pw") };
+        slots.submit_pair(select, login).unwrap();
+        assert!(matches!(slots.take(), Some(SessionCommand::SelectServer(_))));
+        slots.publish(SessionSnapshot { phase: SessionPhase::Login, ..Default::default() });
+        assert_eq!(
+            slots.submit(SessionCommand::SelectServer(Default::default())),
+            Err(SubmitError::Busy("login"))
+        );
+        assert!(matches!(slots.take(), Some(SessionCommand::Login { .. })));
+        assert!(slots.take().is_none());
+    }
+
+    #[test]
+    fn disconnect_replaces_a_pending_command() {
+        let slots = slots_in(SessionPhase::CharacterSelect);
+        slots.submit(enter("Aldric")).unwrap();
+        slots.submit(SessionCommand::Disconnect).unwrap();
+        assert!(matches!(slots.take(), Some(SessionCommand::Disconnect)));
+    }
+}
+
+#[cfg(test)]
+mod camp_target_tests {
+    use super::CampTarget;
+
+    #[test]
+    fn slash_camp_targets_character_select() {
+        assert_eq!(CampTarget::parse(""), Some(CampTarget::CharacterSelect));
+        assert_eq!(CampTarget::parse("  "), Some(CampTarget::CharacterSelect));
+    }
+
+    #[test]
+    fn slash_camp_desktop_targets_desktop() {
+        assert_eq!(CampTarget::parse("desktop"), Some(CampTarget::Desktop));
+        assert_eq!(CampTarget::parse(" Desktop "), Some(CampTarget::Desktop));
+    }
+
+    #[test]
+    fn slash_camp_other_word_is_refused() {
+        assert_eq!(CampTarget::parse("dekstop"), None);
+        assert_eq!(CampTarget::parse("desktop now"), None);
+    }
+}

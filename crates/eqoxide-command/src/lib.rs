@@ -71,7 +71,7 @@
 //!    method — non-adjacent, so parallel Wave-2 branches auto-merge here).
 //! 4. DO NOT remove the `<d>` bundle field or touch any `fn` signature. Leaving the now-dead field
 //!    in place is DELIBERATE: it keeps every Wave-2 branch off the shared lines (`CommandState`'s
-//!    struct/`new()`, `main.rs`, `eqoxide-agent-plugin-host`, `ui/mod.rs`, `ActionLoop::new`/`run_login_flow`/
+//!    struct/`new()`, `main.rs`, `eqoxide-agent-plugin-host`, `ui/mod.rs`, `ActionLoop::new`/`run_session`/
 //!    `start_agent_api` signatures) so the branches don't collide. A SINGLE final cleanup PR
 //!    removes all the dead bundle fields + trims those signatures at once, and drops the
 //!    `#[allow(dead_code)]`. (`combat.rs` is the reference for the METHOD shape; note combat also
@@ -80,6 +80,7 @@
 mod actions;
 // `Action` is public because `refuse_drained`'s callers live in eqoxide-net — see `actions.rs`.
 pub use actions::{Action, ActionTracker, ActionContext, ActionRecord};
+mod discard;
 mod combat;
 mod slot;
 /// A3 Migration 1 (#448): the reusable Command-with-result infra. `CommandResult<T>` is the honest

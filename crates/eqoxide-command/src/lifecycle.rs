@@ -5,11 +5,11 @@
 //! Unlike every other migrated domain, the DRAIN side of `camp`/`respawn` is not `ActionLoop` at
 //! all: `ipc::LifecycleSlots`'s own doc says `ActionLoop` only ever WRITES `camp` (the `/camp` chat
 //! keyword) — the real reader is `eq_net::gameplay::run_gameplay_phase`, a standalone async fn that
-//! is handed the raw `camp`/`camp_until`/`respawn` Arcs directly by `run_login_flow`, bypassing
+//! is handed the raw `camp`/`camp_until`/`respawn` Arcs directly by `run_session`, bypassing
 //! `ActionLoop`/`CommandState` entirely. That drain has real retry-cadence state of its own
 //! (`last_respawn_retry`, `pending_respawn`, `RESPAWN_RETRY_INTERVAL`) — model-internal logic, not a
 //! view command — so it is deliberately left un-migrated here rather than threading `CommandState` through
-//! `run_login_flow`/`run_gameplay_phase` for a read site that was never a raw "poke" to begin with.
+//! `run_session`/`run_gameplay_phase` for a read site that was never a raw "poke" to begin with.
 //! `camp_until` (the published camp-deadline snapshot) is read-path and was never a candidate.
 //!
 //! What DOES migrate: every VIEW write to `camp`/`respawn` — the agent ops
@@ -20,8 +20,8 @@ use super::CommandState;
 use eqoxide_ipc::CampCmd;
 
 impl CommandState {
-    /// Start or toggle a camp (POST /v1/lifecycle/exit uses `Start`; POST /v1/lifecycle/camp, the
-    /// HUD Camp button, and the `/camp` chat keyword use `Toggle`). See `ipc::CampCmd`.
+    /// Starts or toggles a camp. `lifecycle.exit` uses `Start`. `lifecycle.camp`, the HUD Camp
+    /// button, and the `/camp` chat keyword use `Toggle`. See `ipc::CampCmd`.
     pub fn request_camp(&self, cmd: CampCmd) {
         // LAST-WINS (#347): `camp` is a toggle whose LATEST value is the intended one, and
         // POST /v1/lifecycle/exit (`CampCmd::Start`) must be able to override an in-progress camp —
@@ -40,16 +40,16 @@ impl CommandState {
 #[cfg(test)]
 mod tests {
     use super::CommandState;
-    use eqoxide_ipc::CampCmd;
+    use eqoxide_ipc::{CampCmd, CampTarget};
 
     #[test]
     fn request_camp_sets_the_slot() {
         let cs = CommandState::default();
         assert!(cs.lifecycle.camp.lock().unwrap().is_none());
-        cs.request_camp(CampCmd::Toggle);
-        assert_eq!(*cs.lifecycle.camp.lock().unwrap(), Some(CampCmd::Toggle));
-        cs.request_camp(CampCmd::Start);
-        assert_eq!(*cs.lifecycle.camp.lock().unwrap(), Some(CampCmd::Start));
+        cs.request_camp(CampCmd::Toggle(CampTarget::Desktop));
+        assert_eq!(*cs.lifecycle.camp.lock().unwrap(), Some(CampCmd::Toggle(CampTarget::Desktop)));
+        cs.request_camp(CampCmd::Start(CampTarget::Desktop));
+        assert_eq!(*cs.lifecycle.camp.lock().unwrap(), Some(CampCmd::Start(CampTarget::Desktop)));
     }
 
     #[test]

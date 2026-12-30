@@ -2,7 +2,7 @@
 //!
 //! Loads config + the EQ string table, creates the shared request slots (`Arc<Mutex<…>>`) and the
 //! mpsc packet channel, then starts the three concurrent halves: the EQ network thread
-//! (`run_login_flow`, skipped with `--testzone`), the agent API server, and the winit/wgpu render
+//! (`run_session`, skipped with `--testzone`), the agent API server, and the winit/wgpu render
 //! loop on the main thread. The request slots are the cross-thread glue — agent ops write them, the net
 //! thread drains them. `--testzone` runs the renderer offline (no server) for asset/zone debugging.
 
@@ -58,6 +58,31 @@ fn parse_cli() -> CliArgs {
             eqoxide::crash::exit("bad-args", 2);
         }
     }
+}
+
+/// Downloads the sets that startup reads. A set that fails to sync only logs a warning.
+fn sync_startup_sets(
+    url: &str,
+    user: &str,
+    password: &str,
+    headless: bool,
+    cache: &eqoxide::asset_sync::CacheDirs,
+) -> Result<(), String> {
+    let sync = eqoxide::asset_sync::AssetSync::login(url, user, password)
+        .map_err(|e| format!("asset server login failed: {e}"))?;
+    // gamedata is the string table, spells and maps. gameequip is the armor and weapon archives.
+    // a headless run plays no sound
+    let sets: &[&str] = if headless {
+        &["gamedata", "gameequip"]
+    } else {
+        &["gamedata", "gameequip", "sound/common"]
+    };
+    for &set in sets {
+        if let Err(e) = eqoxide::asset_sync::sync_set(&sync, set, cache, &mut |_| {}) {
+            tracing::warn!("{set} sync failed: {e} — related assets may be unavailable");
+        }
+    }
+    Ok(())
 }
 
 fn main() {
@@ -137,28 +162,23 @@ fn main() {
     // degrade rather than aborting. (--testzone is offline, so skip the sync there.)
     let cache = eqoxide::asset_sync::CacheDirs::resolve();
     let data_dir = cache.models_dir();
-    if !testzone_mode {
-        match eqoxide::asset_sync::AssetSync::login(
-            &app_cfg.asset_server_url, &login_cfg.username, &login_cfg.password)
-        {
-            Ok(sync) => {
-                // gamedata = string table / spells / maps; gameequip = worn-armor texture + held-
-                // weapon S3D archives. Both land in the cache so nothing is read from ~/eq_assets.
-                // Sound is skipped when headless: nothing there plays it.
-                let sets: &[&str] = if cli.headless {
-                    &["gamedata", "gameequip"]
-                } else {
-                    &["gamedata", "gameequip", "sound/common"]
-                };
-                for &set in sets {
-                    if let Err(e) = eqoxide::asset_sync::sync_set(
-                        &sync, set, &cache, &mut |_| {})
-                    {
-                        tracing::warn!("{set} sync failed: {e} — related assets may be unavailable");
-                    }
-                }
+    // a config with no account syncs after the login, with the account that a view supplies
+    let has_account = !login_cfg.username.is_empty() && !login_cfg.password.is_empty();
+    let asset_account = eqoxide::app::AssetAccount::default();
+    // --testzone never logs in, so no later account can release a waiting loader
+    if has_account || testzone_mode {
+        asset_account.set(eqoxide::app::AssetLogin {
+            url:      app_cfg.asset_server_url.clone(),
+            user:     login_cfg.username.clone(),
+            password: login_cfg.password.clone(),
+        });
+        if !testzone_mode {
+            if let Err(e) = sync_startup_sets(
+                &app_cfg.asset_server_url, &login_cfg.username, &login_cfg.password,
+                cli.headless, &cache)
+            {
+                tracing::warn!("{e} — game data/equip not synced");
             }
-            Err(e) => tracing::warn!("asset server login failed: {e} — game data/equip not synced"),
         }
     }
 
@@ -184,7 +204,7 @@ fn main() {
     // ── M4: domain slot bundles (see `ipc.rs`) ──────────────────────────────────────────────
     // Each bundle below is constructed EXACTLY ONCE here and `.clone()`d (a shallow Arc-handle
     // clone — same underlying channel) into every consumer that needs it: the `eq-net` thread's
-    // `ActionLoop` (via `run_login_flow`), `OpState` (via `spawn_agent_plugin_host`), the pre-existing
+    // `ActionLoop` (via `run_session`), `OpState` (via `spawn_agent_plugin_host`), the pre-existing
     // `ui::Actions` bundle, and/or `App::new`. This is what preserves the cross-thread sharing that
     // used to be implicit in each individual `Arc::new(...)` being cloned by hand — see the
     // per-bundle `.clone()` calls below; nothing here is `Default`-constructed twice.
@@ -302,7 +322,7 @@ fn main() {
 
     // #446: the typed write-path facade over the command/action slots. Constructed ONCE here
     // (Controller/wiring role) from `.clone()`s of the SAME command bundles above, then handed to
-    // both `ActionLoop` (via `run_login_flow`) and `OpState` (via `spawn_agent_plugin_host`) and the
+    // both `ActionLoop` (via `run_session`) and `OpState` (via `spawn_agent_plugin_host`) and the
     // UI `Actions` bundle — so a `request_*` write and its `take_*` drain share the same slot. Combat
     // is fully migrated onto it; the other domains keep their bundle fields until Wave-2 migrates
     // them (see `crate::command_state`).
@@ -344,10 +364,18 @@ fn main() {
     let net_health_shared: ipc::NetHealthShared =
         Arc::new(Mutex::new(ipc::NetHealth::default()));
 
+    // pre-game session slots that the net thread and the agent ops share
+    let session_slots = eqoxide::ipc::SessionSlots::default();
+
     // EQ network task — skipped in --testzone mode (offline debug)
     let character_name = login_cfg.character_name.clone();
-    let asset_user     = login_cfg.username.clone();
-    let asset_pass     = login_cfg.password.clone();
+    // session.connect can log in to the config server with the password of the config
+    let config_account = has_account.then(|| agent_ops::ConfigAccount {
+        login_host: login_cfg.login_host.clone(),
+        login_port: login_cfg.login_port,
+        username:   login_cfg.username.clone(),
+        password:   eqoxide::session::Secret::new(login_cfg.password.clone()),
+    });
     let asset_server_url = app_cfg.asset_server_url.clone();
     if !testzone_mode {
         // Each bundle below is a shallow `.clone()` of the Arc handles constructed once above —
@@ -380,9 +408,26 @@ fn main() {
         // server connection) holds the login config; `ModelContext` bundles the backend-agnostic seam
         // (the CommandState it drains + the snapshot/health it publishes + lifecycle signals) from the
         // SAME Arc clones handed to `OpState`/`CommandState` above — identity preserved (see
-        // `crate::model`). `ServerModel::run` delegates verbatim to `run_login_flow`; B2 (#450) swaps
+        // `crate::model`). `ServerModel::run` delegates to `run_session`; B2 (#450) swaps
         // in a `MockModel` behind this same trait with no server.
-        let model = eqoxide::model::ServerModel::new(login_cfg, 10);
+        let attended = cli.agent_socket.is_some();
+        let mut model = eqoxide::model::ServerModel::new(login_cfg, 10, attended);
+        let headless = cli.headless;
+        let cache = eqoxide::asset_sync::CacheDirs::resolve();
+        let strings = data_dir.join("eqstr_us.txt");
+        let spells = spells.clone();
+        let spells_path = spells_path.clone();
+        model = model.with_auth_hook(eqoxide::auth_hook::auth_hook(
+            asset_account.clone(),
+            asset_server_url.clone(),
+            config::config_dir().join("servers.yaml"),
+            move |login| {
+                sync_startup_sets(&login.url, &login.user, &login.password, headless, &cache)?;
+                eqstr::load(&strings);
+                spells.fill(&spells_path);
+                Ok(())
+            },
+        ));
         let model_ctx = eqoxide::model::ModelContext {
             slots: eqoxide::eq_net::action_loop::ActionLoopSlots {
                 world:           world_b,
@@ -407,6 +452,7 @@ fn main() {
                 game_state_snapshot: gss,
                 net_health:          nh,
             },
+            session: session_slots.clone(),
         };
         // #634: the thread body runs inside `run_net_thread`, which catches a panic AND publishes an
         // explicit terminal reason into `net_thread_dead` on EVERY exit path (panic, fatal `Err`,
@@ -417,7 +463,7 @@ fn main() {
         std::thread::Builder::new()
             .name("eq-net".into())
             .spawn(move || {
-                eqoxide::model::run_net_thread(&ntd, &sd_exit, move || {
+                let stalled = eqoxide::model::run_net_thread(&ntd, &sd_exit, move || {
                     let rt = tokio::runtime::Builder::new_multi_thread()
                         .enable_all()
                         .thread_name("eq-net-tokio-worker")
@@ -428,6 +474,10 @@ fn main() {
                         model.run(model_ctx).await
                     })
                 });
+                // nothing can supply the missing input without a view
+                if stalled && !attended && !sd_exit.load(Ordering::Relaxed) {
+                    eqoxide::crash::exit("session-failed", 1);
+                }
             })
             .expect("spawn eq-net thread");
     } else {
@@ -488,6 +538,9 @@ fn main() {
     // something every launch exposes via an undocumented default path.
     if let (Some(agent_socket_path), Some(agent_listener)) = (cli.agent_socket.clone(), agent_listener) {
         let op_state = agent_ops::OpState {
+            config_account,
+            session: session_slots.clone(),
+            presets: config::config_dir().join("servers.yaml"),
             world,
             zone_assets: zone_assets.clone(),
             net_thread_dead,
@@ -533,7 +586,7 @@ fn main() {
             acts: app_actions,
             spells: app_spells,
         },
-        eqoxide::app::AssetServerConfig { asset_server_url, asset_user, asset_pass },
+        asset_account,
     );
     if cli.headless {
         // No window: no event loop, no GPU, no display server needed. Returns when shutdown is requested.

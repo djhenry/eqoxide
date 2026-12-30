@@ -33,6 +33,8 @@ pub mod interact;
 mod merchant;
 mod events;
 mod social;
+mod session;
+pub use session::ConfigAccount;
 // #347/B1: the single polarity site for "queued or refused" — see `refusal.rs`.
 mod refusal;
 // #952/#956: the single site for "you sent two mutually exclusive forms of one argument" — plus the
@@ -340,6 +342,12 @@ pub struct OpState {
     pub guild_slots:     eqoxide_ipc::GuildSlots,
     /// The pending frame capture that the render thread services.
     pub frame_req:       eqoxide_ipc::FrameReq,
+    /// The pre-game session slots that `session.*` writes and `observe.session` reads.
+    pub session:         eqoxide_ipc::SessionSlots,
+    /// The server preset file that `session.connect` reads.
+    pub presets:         std::path::PathBuf,
+    /// The account of the client config, or `None` if the config names no password.
+    pub config_account:  Option<ConfigAccount>,
 }
 
 impl OpState {
@@ -496,6 +504,14 @@ pub(crate) fn require_live_session(s: &OpState) -> Result<(), OpError> {
             "the game session is not live — the network thread has not ticked in {}ms (it has \
              exited or wedged). This command was NOT sent and will not take effect.",
             h.snapshot_age_ms
+        )));
+    }
+    let phase = s.session.snapshot().phase;
+    if phase != eqoxide_core::session::SessionPhase::InWorld {
+        return Err(OpError::conflict(format!(
+            "no character is in the world, the session is in {}. This command was NOT sent and \
+             will not take effect.",
+            phase.name()
         )));
     }
     Ok(())

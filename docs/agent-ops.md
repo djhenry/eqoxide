@@ -52,6 +52,7 @@ a `Call`. `agent-api.md` has the table of which is which. The implementation liv
 | `observe.item_text` | Text of the most recently read book/note `{text, snapshot_age_ms}` (`text: null` if none read this session). |
 | `observe.inspect` | The latest inspection answer `{pending, result:{id, items:[{slot,name,icon}], text}\|null, snapshot_age_ms}`. `pending` is the spawn we asked and have not heard from: the server stays silent for a target it cannot inspect, so it can stay set until you ask again or zone. `slot` is the RoF2 equipment slot 0 (charm) to 22 (ammo); empty slots are omitted. A zone line clears both (#1235). |
 | `observe.characters` | The account's character-select list as the world server sent it at login `{current, characters:[{name, class, race, level, zone, gender, deity, last_login}], snapshot_age_ms}` (`class`/`race`/`deity` are raw EQ ids, `last_login` is unix time). Empty when the session entered the zone through a reconnect that does not resend the list. Listing only: switching to or deleting another character is not offered, because a running client has already left the world server's select phase (#1238). |
+| `observe.session` | The pre-game session `{phase, server, worlds:[{id, name, status, players}], characters:[…], options, rolled_name, pending, last_failure}`. `phase` is `server`, `login`, `world`, `character_select`, `character_create`, `entering_world` or `in_world`. `characters` has the shape of `observe.characters`. `options` contains the creation tables in `character_create` only. |
 | `observe.rez_offer` | The resurrection offer waiting on `interact.rez` `{offer:{rezzer, corpse, spell_id, zone_id, instance_id, x, y, z}\|null, snapshot_age_ms}`. `offer` is `null` when none is pending. The experience the rez would restore is **not** on the wire, so it is not reported. A zone line drops the offer. Also surfaces as a `rez` event in `events.read` (`offered` when it arrives; `accepted`/`declined` mean the answer was sent, not that the server honored it) (#1236). |
 | `observe.ground` | Objects the server placed in the zone: `{objects:[{id, name, kind, object_type, x, y, z, heading, distance}], snapshot_age_ms}`. `kind` is `item` (takeable with `interact.pickup`), `container` (forge, oven and other tradeskill stations) or `scenery`. `[]` means none are held right now, not that the zone has none. An item leaving the list is also announced as a `ground` `removed` event in `events.read`. Cleared on zone change (#1229). |
 | `raid.roster` | Your raid `{leader, pending_invite, you_are_leader, members:[{name, class, level, group, group_leader, is_leader}], snapshot_age_ms}`. `members` is empty when you are not in a raid; `group` is the raid group number, absent when ungrouped; `pending_invite` names who invited you until you accept. Built from the server's raid packets, so it holds only members announced since you joined. Raid changes also arrive as `raid` events in `events.read` (`invited`, `joined`, `member_joined`, `member_left`, `left`, `disbanded`) (#1230). |
@@ -59,6 +60,41 @@ a `Call`. `agent-api.md` has the table of which is which. The implementation liv
 | `observe.frame` | The next rendered frame, at most 1024 pixels on the longest edge, as `{png_base64}`. 503 if the window presents no frame within 10 seconds. A minimized window still rendered on KDE Wayland, and other compositors are untested. The newest request supersedes an earlier one that the render thread has not yet taken. |
 
 ---
+
+## `session` — from the server selection to the world entry
+
+These ops need no zone connection. Each `session.*` op queues one command and answers before the
+server does, so read `observe.session` for the outcome. An op that the current phase does not accept,
+or that arrives while another command waits, answers `409` and names the phase or the waiting command.
+A launch with `--config` runs on its own as far as the config allows. The first `session.*` op stops
+that automatic run for the rest of the process.
+
+An op that changes the world answers `409` unless the phase is `in_world`. `observe.session` reports
+`max_characters`, the number of characters that the account allows. A full account refuses
+`session.begin_create` and `session.create`.
+
+| Op | Args | Phase |
+|----|------|-------|
+| `session.connect` | `{"server":S?,"username":S?,"password":S?}` | `server`, `login` |
+| `session.pick_world` | `{"id":N}` | `world` |
+| `session.begin_create` | none | `character_select` |
+| `session.cancel_create` | none | `character_create` |
+| `session.roll_name` | `{"race":N,"gender":N}` | `character_create` |
+| `session.create` | `{"name":S,"race":N,"class":N,"gender":N,"deity":N,"start_zone":N,"str":N,"sta":N,"agi":N,"dex":N,"wis":N,"int":N,"cha":N}` plus optional appearance fields | `character_create` |
+| `session.delete` | `{"name":S}` (exact name) | `character_select` |
+| `session.enter` | `{"name":S}` | `character_select` |
+| `session.disconnect` | none | every phase but `server` and `in_world` |
+
+`server` names an entry of `~/.config/eqoxide/servers.yaml`. Omit `server` to log in to the server
+already selected. `username` defaults to the `last_username` of the entry. Omit `password` to select
+the server without a login. A config with an account supplies the password for the login server and
+the user name that the config names, so `{"server":S}` logs in there. A login stores the user name in
+the entry. An entry of `servers.yaml` has these keys: `name`, `login_host`,
+`login_port`, `world_port`, `asset_server_url` and the optional `last_username`.
+
+The optional appearance fields of `session.create` are `face`, `hairstyle`, `haircolor`, `beard`,
+`beardcolor`, `eyecolor1`, `eyecolor2`, `drakkin_heritage`, `drakkin_tattoo`, `drakkin_details` and
+`tutorial`. Each defaults to 0.
 
 ## `combat`
 
@@ -200,7 +236,7 @@ unconditional now, which makes the event honest in both states rather than only 
 
 | Op | Description |
 |-------|-------------|
-| `lifecycle.camp` | Toggle a camp (start, or cancel one in progress). A completed camp shuts the client down cleanly with no linkdead. |
+| `lifecycle.camp` | `{"desktop":B?}`. Toggle a camp (start, or cancel one in progress). A completed camp returns to the character selection with no linkdead. `desktop` shuts the client down instead. A client without `--agent-socket` shuts down on every camp. Outside the world there is no zone to camp out of, so `desktop` and `lifecycle.exit` quit at once and a camp to the character selection does nothing. |
 | `lifecycle.exit` | Camp out (idempotent `Start`), then cleanly shut the process down (~30s). **Deliberately not gated on a live session** — tearing a zombie session down is what it is for. When `net_thread_dead` is non-null no camp can be sent (nothing is left to drain it), so the 200 body says so instead of promising a camp-out and relays the thread's own reason verbatim. Which body you get depends on WHICH state the thread is in, because the three are not interchangeable: a lost session (panic / fatal error / unexpected return) warns that the server declares a **linkdead** drop on its own timer — this shutdown inherits that, it does not cause it; a shutdown already under way says so and reports that this request changes nothing; and `--testzone`, where the thread was never started, says there is no server session at all and nothing is left linkdead. The first and third also say the process will exit via the 45s watchdog rather than in ~30s; the already-shutting-down one does not, because that process exits through its own main loop instead. The teardown proceeds in every case (#890). **Residual:** a net thread that is merely *wedged* has not ended, so `net_thread_dead` is still `null` and this endpoint still answers with the camp-out body even though nothing will drain that camp — cross-check `snapshot_age_ms`. |
 | `lifecycle.respawn` | Revive a slain character at its bind point. On death the client now HOLDS the character dead (no auto-respawn) so an agent can notice the death and recover its corpse; this releases it. No-op (still 200) if not currently dead. (#284) |
 

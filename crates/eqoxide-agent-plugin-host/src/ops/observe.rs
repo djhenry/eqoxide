@@ -353,7 +353,7 @@ pub(super) async fn get_skills(s: OpState) -> OpResult {
 /// the server genuinely has not sent yet arrives on no schedule this client controls, and nothing
 /// served here tells that case apart from a real, empty zone. (#891 clears it at the top of the
 /// re-zone handshake; on a session's FIRST zone-in it starts empty because the process just
-/// started, and #1022's failure clear keeps it empty across `run_login_flow`'s retries.)
+/// started, and #1022's failure clear keeps it empty across `run_session`'s retries.)
 ///
 /// **What #937 used to add on top of that — a record already applied to game state but not yet
 /// published — is now addressed on BOTH zone-entry paths (#1016, then #1022).**
@@ -361,12 +361,11 @@ pub(super) async fn get_skills(s: OpState) -> OpResult {
 /// gameplay drain (`run_gameplay_phase`), which NEITHER zone-entry path's own drain ever reached; a
 /// door parsed and applied during a zone-in sat unpublished until the first post-handshake drain.
 /// `run_zone_entry_handshake` (`eqoxide_net::gameplay`, the re-zone path, #1016) and
-/// `run_login_handshake` (`eqoxide_net::login`, the first zone-in of a session, #1022) now each call
+/// `enter_world` (`eqoxide_net::login`, the first zone-in of a session, #1022) now each call
 /// `publish_doors` from their OWN drain, on the same pass that applies an `OP_SpawnDoor` record — so
 /// an arrived-and-applied door is also a published one within the zone-in, not only after it. Both
 /// also CLEAR the roster rather than leave a partial one standing when the attempt fails (#1016
-/// review B4 for the re-zone handshake's timeout; #1022's `run_login_phase` wrapper for every login
-/// error exit) — a partial roster for a zone the client was just told it failed to enter is not an
+/// review B4 for the re-zone handshake's timeout; #1022's door clear on every failed login) — a partial roster for a zone the client was just told it failed to enter is not an
 /// honest `[]` either.
 ///
 /// **The residual publish window is one drain PASS, not one zone-in, and it is the same on both

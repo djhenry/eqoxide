@@ -188,6 +188,27 @@ pub enum Op {
     #[serde(rename = "observe.frame")]
     ObserveFrame,
 
+    #[serde(rename = "session.connect")]
+    SessionConnect(SessionConnect),
+    #[serde(rename = "session.pick_world")]
+    SessionPickWorld(PickWorld),
+    #[serde(rename = "session.begin_create")]
+    SessionBeginCreate,
+    #[serde(rename = "session.cancel_create")]
+    SessionCancelCreate,
+    #[serde(rename = "session.roll_name")]
+    SessionRollName(RollName),
+    #[serde(rename = "session.create")]
+    SessionCreate(Box<SessionCreate>),
+    #[serde(rename = "session.delete")]
+    SessionDelete(Named),
+    #[serde(rename = "session.enter")]
+    SessionEnter(Named),
+    #[serde(rename = "session.disconnect")]
+    SessionDisconnect,
+    #[serde(rename = "observe.session")]
+    ObserveSession,
+
     #[serde(rename = "events.read")]
     EventsRead(EventsRead),
 
@@ -195,6 +216,93 @@ pub enum Op {
     /// caller never builds this variant and it is never written to the wire.
     #[serde(skip)]
     Unreadable(String),
+}
+
+/// A password argument. `Debug` does not show the value.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Password(pub String);
+
+impl std::fmt::Debug for Password {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Password(..)")
+    }
+}
+
+/// `session.connect`: select a server and log in.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionConnect {
+    /// Preset name from `servers.yaml`. Defaults to the server already selected.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server: Option<String>,
+    /// Defaults to the last user name of the preset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
+    /// Omit to select the server without a login.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password: Option<Password>,
+}
+
+/// `session.pick_world`: enter one world of the server list.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PickWorld {
+    pub id: u32,
+}
+
+/// `session.roll_name`: ask the server for a random name.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RollName {
+    pub race: u32,
+    /// 0 is male, 1 is female.
+    pub gender: u32,
+}
+
+/// `session.create`: create a character. `observe.session` lists the accepted combinations.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionCreate {
+    pub name: String,
+    pub race: u32,
+    pub class: u32,
+    pub gender: u32,
+    pub deity: u32,
+    /// Zone id of the start city.
+    pub start_zone: u32,
+    #[serde(rename = "str")]
+    pub str_: u32,
+    pub sta: u32,
+    pub agi: u32,
+    pub dex: u32,
+    pub wis: u32,
+    #[serde(rename = "int")]
+    pub int_: u32,
+    pub cha: u32,
+    #[serde(default)]
+    pub face: u32,
+    #[serde(default)]
+    pub hairstyle: u32,
+    #[serde(default)]
+    pub haircolor: u32,
+    #[serde(default)]
+    pub beard: u32,
+    #[serde(default)]
+    pub beardcolor: u32,
+    #[serde(default)]
+    pub eyecolor1: u32,
+    #[serde(default)]
+    pub eyecolor2: u32,
+    #[serde(default)]
+    pub drakkin_heritage: u32,
+    #[serde(default)]
+    pub drakkin_tattoo: u32,
+    #[serde(default)]
+    pub drakkin_details: u32,
+    /// 1 starts the character in the tutorial zone.
+    #[serde(default)]
+    pub tutorial: u32,
 }
 
 /// A player to act on, by name.

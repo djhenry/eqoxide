@@ -58,9 +58,11 @@ fn submit(line: &str, cx: &mut UiCtx) {
         "ooc" => send(5, "", arg),
         "shout" => send(3, "", arg),
         "g" | "gsay" | "group" => send(2, "", arg),
-        // /camp — same toggle the Actions window's Camp button uses.
+        // toggle the camp that the arguments name, another word does nothing
         "camp" => {
-            cx.acts.command.request_camp(eqoxide_ipc::CampCmd::Toggle);
+            if let Some(target) = eqoxide_ipc::CampTarget::parse(arg) {
+                cx.acts.command.request_camp(eqoxide_ipc::CampCmd::Toggle(target));
+            }
         }
         "say" if !arg.is_empty() => {
             cx.acts.command.request_say(arg.to_string());

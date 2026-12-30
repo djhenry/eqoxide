@@ -16,14 +16,15 @@ const FIXED_KEYS: [(&str, &str); 8] = [
     ("Left click", "Target NPC / open door"),
 ];
 
-const CHAT_CMDS: [(&str, &str); 7] = [
+const CHAT_CMDS: [(&str, &str); 8] = [
     ("/say <msg>", "Say to those nearby"),
     ("/tell <name> <msg>", "Private message a player"),
     ("/ooc <msg>", "Out-of-character"),
     ("/shout <msg>", "Shout (zone-wide)"),
     ("/g <msg>", "Group chat"),
     ("/r <msg>", "Reply to the last tell"),
-    ("/camp", "Sit and log out safely"),
+    ("/camp", "Sit and camp to the character selection"),
+    ("/camp desktop", "Sit, log out safely and quit"),
 ];
 
 fn key_row(ui: &mut egui::Ui, key: &str, what: &str) {

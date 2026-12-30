@@ -55,7 +55,7 @@ pub struct SpellInfo {
 
 #[derive(Default)]
 pub struct SpellDb {
-    by_id: HashMap<u32, SpellInfo>,
+    by_id: OnceLock<HashMap<u32, SpellInfo>>,
 }
 
 /// Process-global spell table, set once at startup (mirrors the eqstr table). Lets the net thread
@@ -142,17 +142,25 @@ impl SpellDb {
                 effect_index,
             });
         }
-        Self { by_id }
+        Self { by_id: OnceLock::from(by_id) }
     }
 
-    pub fn get(&self, id: u32) -> Option<&SpellInfo> { self.by_id.get(&id) }
+    pub fn get(&self, id: u32) -> Option<&SpellInfo> { self.by_id.get()?.get(&id) }
+
+    /// Fills an empty table from a `spells_us.txt` path. A table that has spells stays unchanged.
+    pub fn fill(&self, path: &str) {
+        if let Some(by_id) = Self::load(path).by_id.into_inner() {
+            let _ = self.by_id.set(by_id);
+        }
+    }
 
     /// Test-only direct insertion — production code only ever populates `by_id` from the parsed
     /// `spells_us.txt` (`SpellDb::load`). Gated the same way `eqoxide-ipc`'s `Roster::insert_for_test`
     /// is: invisible outside `#[cfg(test)]`/`test-fixtures` builds.
     #[cfg(any(test, feature = "test-fixtures"))]
     pub fn insert_for_test(&mut self, id: u32, info: SpellInfo) {
-        self.by_id.insert(id, info);
+        self.by_id.get_or_init(HashMap::new);
+        self.by_id.get_mut().expect("initialized above").insert(id, info);
     }
 
     /// Does spell `id` carry SPA `spa` in any of its 12 effect slots?
@@ -190,6 +198,20 @@ pub fn icon_cell(icon_id: u32) -> (usize, usize, usize) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_spell_table_fills_after_startup() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("spells_us.txt");
+        let db = std::sync::Arc::new(SpellDb::load(path.to_str().unwrap()));
+        let shared = db.clone();
+        let mut columns = vec!["0"; 146];
+        columns[0] = "7";
+        columns[1] = "Minor Healing";
+        std::fs::write(&path, columns.join("^")).unwrap();
+        db.fill(path.to_str().unwrap());
+        assert_eq!(shared.get(7).map(|s| s.name.as_str()), Some("Minor Healing"));
+    }
+
     use super::*;
 
     #[test]

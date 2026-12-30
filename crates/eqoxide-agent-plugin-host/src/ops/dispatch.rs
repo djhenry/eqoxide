@@ -6,7 +6,7 @@
 
 use crate::ops::wire::{invalid, OpResult};
 use crate::ops::OpState;
-use crate::ops::{combat, duel, events, group, guild, hotbar, interact, merchant, observe, quests, raid, social, trainer};
+use crate::ops::{combat, duel, events, group, guild, hotbar, interact, merchant, observe, quests, raid, session, social, trainer};
 use eqoxide_agent_protocol::call::{Call, CallStatus};
 use eqoxide_agent_protocol::op::Op;
 use serde_json::Value;
@@ -128,6 +128,17 @@ pub(crate) async fn run(s: OpState, op: Op) -> OpResult {
         Op::ObserveCharacters => observe::get_characters(s).await,
         Op::ObserveWho => observe::get_who(s).await,
         Op::ObserveFrame => observe::get_frame(s).await,
+
+        Op::SessionConnect(a) => session::post_connect(s, a).await,
+        Op::SessionPickWorld(a) => session::post_pick_world(s, a).await,
+        op @ (Op::SessionBeginCreate | Op::SessionCancelCreate | Op::SessionDisconnect) => {
+            session::post_command(s, op).await
+        }
+        Op::SessionRollName(a) => session::post_roll_name(s, a).await,
+        Op::SessionCreate(a) => session::post_create(s, *a).await,
+        Op::SessionDelete(a) => session::post_delete(s, a).await,
+        Op::SessionEnter(a) => session::post_enter(s, a).await,
+        Op::ObserveSession => session::get_session(s).await,
 
         Op::EventsRead(a) => events::read(s, a).await,
     }

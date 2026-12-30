@@ -21,7 +21,7 @@
 // DOWN into core (`eq_net::ucs` re-exports it), which let `game_state` — and the `spells` it pins —
 // follow it down without any up-reference into a higher layer.
 pub use eqoxide_core::{
-    charname, config, coord, eqstr, game_state, region_map, skills, spells, zone_map,
+    charname, config, coord, eqstr, game_state, region_map, session, skills, spells, zone_map,
 };
 
 // The inter-thread request-slot types now live in the `eqoxide-ipc` workspace crate (#544 Step 2c),
@@ -71,6 +71,7 @@ pub use eqoxide_renderer::{
 
 pub mod app;
 pub mod asset_sync;
+pub mod auth_hook;
 pub mod debug_zone;
 pub mod lift_surfaces;
 pub mod boat_surfaces;

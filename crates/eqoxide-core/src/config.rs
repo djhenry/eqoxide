@@ -458,7 +458,7 @@ pub struct LoginConfig {
 /// Appearance + stat allocation for creating a new character. Stats must
 /// satisfy the server's per-class/race floors and total; cosmetic fields
 /// default to 0.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CharacterCreate {
     pub race:       u32,
     pub class:      u32,
@@ -483,6 +483,11 @@ pub struct CharacterCreate {
     pub beardcolor: u32,
     pub eyecolor1:  u32,
     pub eyecolor2:  u32,
+    pub drakkin_heritage: u32,
+    pub drakkin_tattoo:   u32,
+    pub drakkin_details:  u32,
+    /// 1 starts the character in the tutorial zone.
+    pub tutorial: u32,
 }
 
 impl CharacterCreate {
@@ -509,6 +514,10 @@ impl CharacterCreate {
             beardcolor: u("beardcolor", 0),
             eyecolor1:  u("eyecolor1", 0),
             eyecolor2:  u("eyecolor2", 0),
+            drakkin_heritage: u("drakkin_heritage", 0),
+            drakkin_tattoo:   u("drakkin_tattoo", 0),
+            drakkin_details:  u("drakkin_details", 0),
+            tutorial:         u("tutorial", 0),
         })
     }
 }
@@ -550,13 +559,13 @@ impl LoginConfig {
                 .unwrap_or(9000) as u16,
             username: cfg
                 .get("account").and_then(|a| a.get("username")).and_then(|v| v.as_str())
-                .unwrap_or("testuser").to_string(),
+                .unwrap_or("").to_string(),
             password: cfg
                 .get("account").and_then(|a| a.get("password")).and_then(|v| v.as_str())
-                .unwrap_or("REDACTED").to_string(),
+                .unwrap_or("").to_string(),
             character_name: cfg
                 .get("account").and_then(|a| a.get("character_name")).and_then(|v| v.as_str())
-                .unwrap_or("Aiquestbot").to_string(),
+                .unwrap_or("").to_string(),
             create: CharacterCreate::from_yaml(&cfg),
         }
     }
@@ -579,6 +588,17 @@ impl LoginConfig {
             return Ok(());
         }
         check_name(&self.character_name)
+    }
+}
+
+#[cfg(test)]
+mod account_tests {
+    use super::*;
+
+    #[test]
+    fn missing_account_loads_as_empty_not_a_default_user() {
+        let config = LoginConfig::load(Path::new("/nonexistent/eqoxide.yaml"));
+        assert_eq!((config.username.as_str(), config.password.as_str(), config.character_name.as_str()), ("", "", ""));
     }
 }
 

@@ -20,6 +20,7 @@
 //! - `physics`     — pure movement/physics constants + kinematics shared by movement (#544 Step 2d)
 //! - `race_class`  — EQ class-id→name / race-id→archetype-code lookup tables (#544 Step 2h)
 //! - `region_map`  — zone `.wtr` region/water map parsing
+//! - `session`     — pre-game session phases, commands and snapshot (#1238)
 //! - `skills`      — skill id ↔ name tables
 //! - `spells`      — `spells_us.txt` id→{name,icon} tables (#544 Step 2b)
 //! - `ucs`         — UCS (chat-server) connection-params POD (#544 Step 2b)
@@ -43,6 +44,8 @@ pub mod pet;
 pub mod physics;
 pub mod race_class;
 pub mod region_map;
+pub mod servers;
+pub mod session;
 pub mod skills;
 pub mod sound_cue;
 pub mod sky;
