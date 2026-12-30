@@ -620,7 +620,7 @@ const DOOR_NO_ARGUMENT: &str = "provide {\"door_id\":N} or {\"name\":\"...\"}";
 /// only for re-zones, both its production call sites are inside `run_gameplay_phase` in
 /// `gameplay.rs` — republishes on the same drain pass that applies a door record (#1016 review B1).
 /// The very first zone-in of a session goes through `login.rs`'s own separate state machine
-/// instead (`run_login_phase`), which applied `OP_SpawnDoor` via the same `apply_packet` but had no
+/// instead (`enter_world`), which applied `OP_SpawnDoor` via the same `apply_packet` but had no
 /// access to `InteractSlots` at all and so could not publish into this roster; on THAT path the
 /// empty reading could span the whole login handshake, however long that took. #1022 hands that
 /// state machine the bare `DoorsShared` slot and the same per-pass publish, so it no longer can.

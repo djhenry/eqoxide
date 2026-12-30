@@ -11,7 +11,7 @@
 //! [`GameplayLifecycle::game_state_snapshot`](crate::eq_net::gameplay::GameplayLifecycle::game_state_snapshot)).
 //! Render/op read that snapshot lock-free via `load_full`.
 //!
-//! Until B1 that owner was a bare free function (`eq_net::run_login_flow`) hard-wired into `main.rs`.
+//! Until B1 that owner was a bare free function (`eq_net::run_session`) hard-wired into `main.rs`.
 //! B1 puts it behind a trait so the backend becomes SWAPPABLE — B2 (#450) adds a `MockModel` that
 //! implements this same trait with NO server, so a headless test can drive actions
 //! against a deterministic world.
@@ -34,7 +34,7 @@
 //! ## SCOPE / what is deliberately NOT touched (behavior-preserving, per #449)
 //!
 //! * The `ArcSwap` snapshot publish path is UNCHANGED — `ServerModel::run` delegates verbatim to the
-//!   existing `eq_net::run_login_flow`, so the frozen-`connected` class of bug (#343) cannot be
+//!   existing `eq_net::run_session`, so the frozen-`connected` class of bug (#343) cannot be
 //!   reintroduced by this increment. This module adds a trait + a struct + a context bundle and
 //!   re-homes `main.rs`'s call through them; it moves no world logic.
 //! * The trait abstracts the COLD backend only. It has NO per-frame read method — the hot read stays
@@ -56,7 +56,7 @@
 //! `ModelContext` holds `.clone()`s of the SAME `ipc` bundle Arcs `main.rs` also clones into
 //! `OpState`/`CommandState`. Those are shallow Arc-handle clones — identity is preserved — so a
 //! `request_*` write on the view side and its `take_*` drain inside the owner still hit the identical
-//! cell. Re-homing the construction from a flat `run_login_flow(a, b, …)` arg list into a
+//! cell. Re-homing the construction from a flat `run_session(a, b, …)` arg list into a
 //! `ModelContext { … }` literal moves only WHERE the clone lands, not the Arc it points at.
 
 // Used only by the `#[cfg(test)]` mock backend and test-fixture code below — production `model.rs`
@@ -219,7 +219,7 @@ pub fn publish_never_started(dead: &NetThreadDeadShared) {
 /// moved into whichever [`Model`] drives the `eq-net` thread. Every field is a shallow Arc-handle
 /// clone — see the module doc's shared-Arc note.
 ///
-/// This IS, one-for-one, the two parameter structs `eq_net::run_login_flow` already takes (minus
+/// This IS, one-for-one, the slot and lifecycle parameters that `eq_net::run_session` takes (minus
 /// the server-specific `config`/`max_retries`, which live on [`ServerModel`]) — B1 introduces no
 /// new channels, it only names the seam the existing ones already form.
 pub struct ModelContext {
@@ -230,6 +230,8 @@ pub struct ModelContext {
     /// The gameplay-phase lifecycle signals (shutdown/camp/respawn) plus the snapshot/health the
     /// owner PUBLISHES (the "produce WORLD SNAPSHOTS" half of the seam).
     pub lifecycle: crate::eq_net::gameplay::GameplayLifecycle,
+    /// The pre-game commands that views submit and the snapshot that views read.
+    pub session:   eqoxide_ipc::SessionSlots,
 }
 
 /// The cold backend seam. A `Model` OWNS the world: given a [`ModelContext`], it drives the world
@@ -248,27 +250,30 @@ pub trait Model {
 }
 
 /// The production [`Model`]: the real EQ server connection. Holds only the server-specific config;
-/// its [`Model::run`] delegates VERBATIM to the existing `eq_net::run_login_flow` (login handshake →
+/// its [`Model::run`] delegates to `eq_net::run_session` (pre-game session →
 /// `run_gameplay_phase`, the sole `GameState` writer / snapshot publisher). This is the concrete
 /// backend the client has always run — B1 only names it and routes construction through the trait.
 pub struct ServerModel {
     config:      LoginConfig,
     max_retries: u32,
+    attended:    bool,
 }
 
 impl ServerModel {
     /// `config` is the per-character login profile; `max_retries` is the login-flow retry budget
     /// (`main.rs` has always passed `10`).
-    pub fn new(config: LoginConfig, max_retries: u32) -> Self {
-        ServerModel { config, max_retries }
+    /// `attended` is `true` if a view can submit session commands.
+    pub fn new(config: LoginConfig, max_retries: u32, attended: bool) -> Self {
+        ServerModel { config, max_retries, attended }
     }
 }
 
 impl Model for ServerModel {
     async fn run(self, ctx: ModelContext) -> Result<(), String> {
-        // Delegate verbatim to the pre-existing owner — `ctx`'s two fields ARE the two parameter
-        // structs `run_login_flow` expects, so this is pure re-plumbing, no behavior change.
-        crate::eq_net::run_login_flow(self.config, self.max_retries, ctx.slots, ctx.lifecycle).await
+        let profile = crate::eq_net::session::autopilot::Profile::from(&self.config);
+        crate::eq_net::run_session(
+            profile, self.max_retries, self.attended, ctx.slots, ctx.lifecycle, ctx.session,
+        ).await
     }
 }
 
@@ -305,6 +310,7 @@ mod tests {
                 collision:       Default::default(),
                 maps_dir:        PathBuf::new(),
             },
+            session: Default::default(),
             lifecycle: crate::eq_net::gameplay::GameplayLifecycle {
                 shutdown:        Arc::new(AtomicBool::new(false)),
                 camp:            Default::default(),

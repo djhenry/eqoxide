@@ -15,6 +15,7 @@
 pub mod gameplay;
 pub mod item;
 pub mod login;
+pub mod session;
 pub mod action_loop;
 pub mod packet_handler;
 pub mod transport;
@@ -26,5 +27,5 @@ pub mod ucs;
 // unchanged.
 pub use eqoxide_protocol::{protocol, wire};
 
-pub use login::run_login_flow;
+pub use session::driver::run_session;
 pub use transport::AppPacket;

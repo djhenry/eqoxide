@@ -126,10 +126,10 @@ fn record_probe_reply(h: &mut eqoxide_ipc::NetHealth, now: std::time::Instant) {
 /// `last_packet_ago <= first_unanswered_sent_ago` permanently true → a confident false-ALIVE that
 /// hides the re-wedge (the worst honesty class).
 ///
-/// #419 (defensive hygiene): make this the SOLE writer of `last_packet`. `login.rs`'s handshake
+/// #419 (defensive hygiene): make this the SOLE writer of `last_packet`. the session driver's
 /// drain used to stamp `last_packet` directly, bypassing the streak-clear above. That is NOT an
 /// active bug today — `first_unanswered_probe_sent` is only ever set in `record_probe_sent` during
-/// gameplay, and login never re-runs after gameplay (`run_login_phase` precedes `run_gameplay_phase`,
+/// gameplay, and login never re-runs after gameplay (`enter_world` precedes `run_gameplay_phase`,
 /// which returns and ends the net thread — there is no relogin-without-restart path), so no stale
 /// streak can reach the login drain to be masked. It is a LATENT seam: a *second* writer of
 /// `last_packet` that skips the streak-clear could resurrect the #371 false-alive IF a
@@ -142,7 +142,7 @@ pub(crate) fn record_app_packet(h: &mut eqoxide_ipc::NetHealth, now: std::time::
 
 /// The session-scoped shared handles that outlive any single zone: the shutdown flag, the
 /// camp/respawn request slots, and the published game-state/net-health snapshots. Bundled together
-/// because every one of them is threaded, unchanged, from `run_login_flow` through the whole
+/// because every one of them is threaded, unchanged, from `run_session` through the whole
 /// gameplay phase (and back out to `run_zone_entry_handshake` on every zone change) — they travel as
 /// a unit, not because they share a domain.
 pub struct GameplayLifecycle {
@@ -188,7 +188,7 @@ pub async fn run_gameplay_phase(
         if shutdown.load(Ordering::Relaxed) {
             perform_clean_shutdown(s, rx).await;
             // Logout sent. Idle until the main thread exits the process (it owns the winit/Wayland
-            // teardown). Do NOT return — returning would let run_login_flow retry and reconnect.
+            // teardown). Do NOT return — returning would let run_session retry and reconnect.
             loop { sleep(Duration::from_millis(200)).await; }
         }
 
@@ -2215,7 +2215,7 @@ mod zone_entry_handshake_publish_tests {
     /// the way the entity roster's `Roster<V>` does (#665/#652 — private fields + no `DerefMut`);
     /// the invariant here is doc-only, which is exactly why `publish_doors` is factored out as the
     /// ONE projection ALL of its call sites share (`ActionLoop::sync_doors`, this handshake, and
-    /// since #1022 `login::run_login_handshake`) rather than each hand-rolling their own `DoorView`
+    /// since #1022 `session::driver::enter_world`) rather than each hand-rolling their own `DoorView`
     /// mapping — a second, slightly different mapping would be a silent second writer that this
     /// test's assertion on the published field VALUES (not just non-emptiness) is positioned to
     /// catch, but does not itself prove impossible.

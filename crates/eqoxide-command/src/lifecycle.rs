@@ -5,11 +5,11 @@
 //! Unlike every other migrated domain, the DRAIN side of `camp`/`respawn` is not `ActionLoop` at
 //! all: `ipc::LifecycleSlots`'s own doc says `ActionLoop` only ever WRITES `camp` (the `/camp` chat
 //! keyword) — the real reader is `eq_net::gameplay::run_gameplay_phase`, a standalone async fn that
-//! is handed the raw `camp`/`camp_until`/`respawn` Arcs directly by `run_login_flow`, bypassing
+//! is handed the raw `camp`/`camp_until`/`respawn` Arcs directly by `run_session`, bypassing
 //! `ActionLoop`/`CommandState` entirely. That drain has real retry-cadence state of its own
 //! (`last_respawn_retry`, `pending_respawn`, `RESPAWN_RETRY_INTERVAL`) — model-internal logic, not a
 //! view command — so it is deliberately left un-migrated here rather than threading `CommandState` through
-//! `run_login_flow`/`run_gameplay_phase` for a read site that was never a raw "poke" to begin with.
+//! `run_session`/`run_gameplay_phase` for a read site that was never a raw "poke" to begin with.
 //! `camp_until` (the published camp-deadline snapshot) is read-path and was never a candidate.
 //!
 //! What DOES migrate: every VIEW write to `camp`/`respawn` — the agent ops

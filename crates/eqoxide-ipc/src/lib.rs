@@ -214,7 +214,7 @@ pub type FriendsReq = Arc<Mutex<Option<oneshot::Sender<Vec<eqoxide_core::game_st
 ///   TWO production callers reach it, not one. `run_zone_entry_handshake`
 ///   (`crates/eqoxide-net/src/gameplay.rs`) on a re-zone — precisely the window in which the
 ///   render loop may publish nothing at all, which is why the clear has to reach the view and not
-///   only the `GameState` field mirrored from it (#846 review B1). And `run_login_handshake`
+///   only the `GameState` field mirrored from it (#846 review B1). And `enter_world`
 ///   (`crates/eqoxide-net/src/login.rs`) on a session's FIRST zone-in, where its own comment
 ///   records that nothing has published into the view yet on that path, so the call is a no-op
 ///   today and is written anyway to keep the two zone-in sites symmetric.
@@ -1028,7 +1028,7 @@ pub struct EntityPoseView {
 ///    has drained AND applied via `apply_packet` (`crates/eqoxide-net/src/gameplay.rs`) — a
 ///    cadence driven by server traffic, not the 150 ms nav clock; the interval is unbounded in a
 ///    silent zone.
-/// 2. `login::run_login_flow`'s own one-time seed, republishing everything discovered during
+/// 2. `session::driver::run_session`'s own one-time seed, republishing everything discovered during
 ///    login once, before the gameplay loop's own drain takes over.
 pub type EntityPoses = Arc<Mutex<Roster<EntityPoseView>>>;
 
@@ -1103,7 +1103,7 @@ pub enum NetThreadEnd {
     /// The thread PANICKED. A session may have been live; whatever the server still holds is now
     /// unattended and ends on the server's own timer.
     Panicked,
-    /// The thread returned a fatal `Err` — today only from `run_login_flow`'s two `Err` arms
+    /// The thread returned a fatal `Err` — today only from `run_session`'s two `Err` arms
     /// (a server-rejected fatal login error, or retries exhausted), both of which are reached
     /// BEFORE the gameplay phase starts — so on this end there may be no server session at all.
     /// Kept distinct from [`Panicked`](Self::Panicked) because the reason text differs.
@@ -1450,7 +1450,7 @@ pub type CampUntil = Arc<Mutex<Option<std::time::Instant>>>;
 /// — a cadence driven by server traffic, not the 150 ms nav clock; the interval is unbounded in a
 /// silent zone (#1023). `run_zone_entry_handshake` also writes this slot: once, unconditionally,
 /// resetting it to `MerchantSnapshot::default()` on a re-zone, before the new zone's own traffic
-/// can repopulate it — a session's first zone-in goes through `run_login_handshake` instead, which
+/// can repopulate it — a session's first zone-in goes through `enter_world` instead, which
 /// takes no merchant slot. `open` mirrors `GameState::merchant_open`.
 #[derive(Default, Clone, serde::Serialize)]
 pub struct MerchantSnapshot {
@@ -1699,8 +1699,8 @@ pub struct DoorView {
 ///    drained AND applied via `apply_packet`, during ongoing gameplay.
 /// 2. `gameplay::run_zone_entry_handshake`'s own drain, gated once per pass that drained at least
 ///    one packet, on a re-zone (#937/#1016).
-/// 3. `login::run_login_handshake`'s own drain on a session's first zone-in (#1022) — the same gate
-///    as (2), plus one unconditional call after its loop, needed because `PhaseResult::Done` can
+/// 3. `session::driver::enter_world`'s own drain on a session's first zone-in (#1022) — the same gate
+///    as (2), plus one unconditional call after its loop, needed because the zone entry can
 ///    break out from inside the inner drain before that pass's gated call runs.
 pub type DoorsShared = Arc<Mutex<Vec<DoorView>>>;
 

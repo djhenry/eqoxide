@@ -2,7 +2,7 @@
 //!
 //! Loads config + the EQ string table, creates the shared request slots (`Arc<Mutex<…>>`) and the
 //! mpsc packet channel, then starts the three concurrent halves: the EQ network thread
-//! (`run_login_flow`, skipped with `--testzone`), the agent API server, and the winit/wgpu render
+//! (`run_session`, skipped with `--testzone`), the agent API server, and the winit/wgpu render
 //! loop on the main thread. The request slots are the cross-thread glue — agent ops write them, the net
 //! thread drains them. `--testzone` runs the renderer offline (no server) for asset/zone debugging.
 
@@ -184,7 +184,7 @@ fn main() {
     // ── M4: domain slot bundles (see `ipc.rs`) ──────────────────────────────────────────────
     // Each bundle below is constructed EXACTLY ONCE here and `.clone()`d (a shallow Arc-handle
     // clone — same underlying channel) into every consumer that needs it: the `eq-net` thread's
-    // `ActionLoop` (via `run_login_flow`), `OpState` (via `spawn_agent_plugin_host`), the pre-existing
+    // `ActionLoop` (via `run_session`), `OpState` (via `spawn_agent_plugin_host`), the pre-existing
     // `ui::Actions` bundle, and/or `App::new`. This is what preserves the cross-thread sharing that
     // used to be implicit in each individual `Arc::new(...)` being cloned by hand — see the
     // per-bundle `.clone()` calls below; nothing here is `Default`-constructed twice.
@@ -302,7 +302,7 @@ fn main() {
 
     // #446: the typed write-path facade over the command/action slots. Constructed ONCE here
     // (Controller/wiring role) from `.clone()`s of the SAME command bundles above, then handed to
-    // both `ActionLoop` (via `run_login_flow`) and `OpState` (via `spawn_agent_plugin_host`) and the
+    // both `ActionLoop` (via `run_session`) and `OpState` (via `spawn_agent_plugin_host`) and the
     // UI `Actions` bundle — so a `request_*` write and its `take_*` drain share the same slot. Combat
     // is fully migrated onto it; the other domains keep their bundle fields until Wave-2 migrates
     // them (see `crate::command_state`).
@@ -380,9 +380,9 @@ fn main() {
         // server connection) holds the login config; `ModelContext` bundles the backend-agnostic seam
         // (the CommandState it drains + the snapshot/health it publishes + lifecycle signals) from the
         // SAME Arc clones handed to `OpState`/`CommandState` above — identity preserved (see
-        // `crate::model`). `ServerModel::run` delegates verbatim to `run_login_flow`; B2 (#450) swaps
+        // `crate::model`). `ServerModel::run` delegates to `run_session`; B2 (#450) swaps
         // in a `MockModel` behind this same trait with no server.
-        let model = eqoxide::model::ServerModel::new(login_cfg, 10);
+        let model = eqoxide::model::ServerModel::new(login_cfg, 10, cli.agent_socket.is_some());
         let model_ctx = eqoxide::model::ModelContext {
             slots: eqoxide::eq_net::action_loop::ActionLoopSlots {
                 world:           world_b,
@@ -407,6 +407,7 @@ fn main() {
                 game_state_snapshot: gss,
                 net_health:          nh,
             },
+            session: eqoxide::ipc::SessionSlots::default(),
         };
         // #634: the thread body runs inside `run_net_thread`, which catches a panic AND publishes an
         // explicit terminal reason into `net_thread_dead` on EVERY exit path (panic, fatal `Err`,
