@@ -3,7 +3,9 @@
 //! The screens read a [`SessionSnapshot`] and return [`Intent`] values. The caller performs each
 //! intent.
 
+mod create;
 mod login;
+mod select;
 mod server;
 mod world;
 
@@ -23,12 +25,55 @@ pub enum Intent {
     Quit,
 }
 
+/// The character that the preview behind a screen shows.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PreviewSubject {
+    /// The three letter race code of the model.
+    pub race: String,
+    pub gender: u8,
+    pub face: u8,
+    pub hair_color: u8,
+    pub hair_style: u8,
+    /// The worn materials in the order of `CharacterEntry::equipment`.
+    pub equipment: [u32; 9],
+    /// The RGB tint of each worn material.
+    pub tint: [[u8; 3]; 9],
+    /// Degrees that the character is turned away from the camera.
+    pub heading: f32,
+    /// `true` if the camera frames the face.
+    pub close_up: bool,
+}
+
+/// The turn and zoom of the preview.
+#[derive(Default)]
+struct ViewControls {
+    turn: f32,
+    close_up: bool,
+}
+
+impl ViewControls {
+    fn draw(&mut self, ui: &mut egui::Ui) {
+        const STEP: f32 = 30.0;
+        ui.horizontal(|ui| {
+            if ui.button("Turn left").clicked() {
+                self.turn = (self.turn - STEP).rem_euclid(360.0);
+            }
+            if ui.button("Turn right").clicked() {
+                self.turn = (self.turn + STEP).rem_euclid(360.0);
+            }
+            ui.toggle_value(&mut self.close_up, "Face view");
+        });
+    }
+}
+
 /// The state of the screens.
 #[derive(Default)]
 pub struct Pregame {
     servers: server::ServerScreen,
     login: login::LoginScreen,
     world: world::WorldScreen,
+    select: select::SelectScreen,
+    create: create::CreateScreen,
     /// The server that the server screen selected.
     chosen: Option<ServerTarget>,
     /// `true` if the server list replaces the login of the session server.
@@ -49,6 +94,21 @@ impl Pregame {
         self.servers.presets = presets;
     }
 
+    /// Replaces the faces that the creation screen offers.
+    pub fn set_face_variants(&mut self, faces: Vec<u8>) {
+        self.create.faces = faces;
+    }
+
+    /// Returns the character that the screen of the phase of `session` previews, or `None` for a
+    /// screen with no preview.
+    pub fn preview(&self, session: &SessionSnapshot) -> Option<PreviewSubject> {
+        match session.phase {
+            SessionPhase::CharacterSelect => self.select.preview(session),
+            SessionPhase::CharacterCreate => self.create.preview(),
+            _ => None,
+        }
+    }
+
     /// Draws the screen of the phase of `session` and returns the intents of this frame.
     pub fn draw(&mut self, ctx: &egui::Context, session: &SessionSnapshot) -> Vec<Intent> {
         use SessionPhase::*;
@@ -57,6 +117,13 @@ impl Pregame {
             self.login.leave();
             self.chosen = None;
             self.browsing = false;
+        }
+        if session.phase != CharacterCreate {
+            self.create.leave();
+        }
+        // a new session has a new account, so the list of the old account is stale
+        if matches!(session.phase, Server | Login) {
+            self.select = Default::default();
         }
         match session.phase {
             Server | Login => {
@@ -80,21 +147,38 @@ impl Pregame {
                 }
             }
             World => self.world.draw(ctx, session, &mut intents),
-            CharacterSelect | CharacterCreate | EnteringWorld | InWorld => {}
+            CharacterSelect => self.select.draw(ctx, session, &mut intents),
+            CharacterCreate => self.create.draw(ctx, session, &mut intents),
+            EnteringWorld | InWorld => {}
         }
         intents
     }
 }
 
-/// Shows the centered window of one screen, with the answer that the screen waits for and the
-/// last failure below the content.
+/// Shows the window of one screen in the center, with the answer that the screen waits for and
+/// the last failure below the content.
 fn window(ctx: &egui::Context, title: &str, session: &SessionSnapshot, content: impl FnOnce(&mut egui::Ui)) {
+    placed(ctx, title, session, egui::Align2::CENTER_CENTER, content);
+}
+
+/// Shows the window of one screen on the left, so that the preview stays visible.
+fn side_window(ctx: &egui::Context, title: &str, session: &SessionSnapshot, content: impl FnOnce(&mut egui::Ui)) {
+    placed(ctx, title, session, egui::Align2::LEFT_CENTER, content);
+}
+
+fn placed(
+    ctx: &egui::Context,
+    title: &str,
+    session: &SessionSnapshot,
+    align: egui::Align2,
+    content: impl FnOnce(&mut egui::Ui),
+) {
     let screen = ctx.screen_rect().size();
     egui::Window::new(title)
         .id(egui::Id::new(("pregame", title)))
         .collapsible(false)
         .resizable(false)
-        .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+        .anchor(align, egui::Vec2::ZERO)
         .default_width(360.0)
         .show(ctx, |ui| {
             egui::ScrollArea::vertical().max_height((screen.y - 60.0).max(100.0)).show(ui, |ui| {
