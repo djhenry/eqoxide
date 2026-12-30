@@ -179,6 +179,8 @@ pub struct SessionSnapshot {
     pub server: Option<ServerTarget>,
     pub worlds: Vec<WorldEntry>,
     pub characters: Vec<CharacterEntry>,
+    /// The number of characters that the account allows, if the world server sent the number.
+    pub max_characters: Option<u32>,
     pub options: Option<CreationOptions>,
     pub rolled_name: Option<String>,
     /// The name of the command that waits for a server answer.

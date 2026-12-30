@@ -1,5 +1,6 @@
 //! Server presets, the login servers that a person can select.
 
+use crate::session::ServerTarget;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
@@ -38,6 +39,21 @@ pub fn remember(path: &Path, preset: ServerPreset) -> std::io::Result<()> {
     std::fs::write(path, text)
 }
 
+/// Stores `username` in the preset that has the name and the login server of `server`.
+///
+/// A file with no such preset stays unchanged.
+pub fn record_login(path: &Path, server: &ServerTarget, username: &str) -> std::io::Result<()> {
+    let preset = load_presets(path).into_iter().find(|p| {
+        p.name == server.name && p.login_host == server.login_host && p.login_port == server.login_port
+    });
+    match preset {
+        Some(preset) if preset.last_username.as_deref() != Some(username) => {
+            remember(path, ServerPreset { last_username: Some(username.to_string()), ..preset })
+        }
+        _ => Ok(()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -70,6 +86,15 @@ mod tests {
         let path = dir.path().join("servers.yaml");
         remember(&path, preset("home")).unwrap();
         assert!(!std::fs::read_to_string(&path).unwrap().contains("password"));
+    }
+
+    #[test]
+    fn a_login_to_a_server_with_no_preset_writes_no_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("servers.yaml");
+        let server = ServerTarget { name: "home".into(), ..Default::default() };
+        record_login(&path, &server, "bob").unwrap();
+        assert!(!path.exists());
     }
 
     #[test]

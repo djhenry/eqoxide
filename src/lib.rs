@@ -71,6 +71,7 @@ pub use eqoxide_renderer::{
 
 pub mod app;
 pub mod asset_sync;
+pub mod auth_hook;
 pub mod debug_zone;
 pub mod lift_surfaces;
 #[cfg(test)]

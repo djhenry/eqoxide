@@ -150,13 +150,17 @@ fn panic_payload_text(p: &(dyn std::any::Any + Send)) -> String {
 /// written, silently restoring the exact bug this function removes. It cannot happen today (no
 /// production `tokio::spawn` exists on this path). If you add one, either construct the runtime
 /// OUTSIDE `body` or publish before it drops.
+///
+/// Returns `true` if `body` returned an error. A panic and a clean return give `false`.
 pub fn run_net_thread<F>(
     dead:     &NetThreadDeadShared,
     shutdown: &std::sync::atomic::AtomicBool,
     body:     F,
-) where
+) -> bool
+where
     F: FnOnce() -> Result<(), String>,
 {
+    let mut failed = false;
     let death = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(body)) {
         Err(p) => {
             let msg = panic_payload_text(&*p);
@@ -168,6 +172,7 @@ pub fn run_net_thread<F>(
             ))
         }
         Ok(Err(e)) => {
+            failed = true;
             tracing::error!("EQ: fatal: {e}");
             NetThreadDeath::new(NetThreadEnd::Fatal, format!(
                 "the eq-net thread exited with a fatal error ({e}) — the client is no longer \
@@ -192,6 +197,7 @@ pub fn run_net_thread<F>(
     // path, and refusing to publish the death because some other thread poisoned the mutex would be
     // the exact silence the field exists to remove.
     *dead.lock().unwrap_or_else(|e| e.into_inner()) = Some(death);
+    failed
 }
 
 /// Publish the FIFTH state [`run_net_thread`] cannot produce: `--testzone` never spawns an `eq-net`
@@ -399,7 +405,7 @@ mod tests {
     fn net_thread_fatal_error_publishes_an_explicit_terminal_reason() {
         let dead = dead_slot();
         let shutdown = AtomicBool::new(false);
-        run_net_thread(&dead, &shutdown, || Err("Login failed after 10 attempts".to_string()));
+        assert!(run_net_thread(&dead, &shutdown, || Err("Login failed after 10 attempts".to_string())));
         let d = dead.lock().unwrap().clone().expect("a fatally-erroring net thread must publish");
         assert_eq!(d.end(), NetThreadEnd::Fatal);
         let published = d.reason().to_string();
@@ -413,7 +419,8 @@ mod tests {
     fn net_thread_unexpected_clean_return_is_published_and_distinguishable() {
         let dead = dead_slot();
         let shutdown = AtomicBool::new(false);
-        run_net_thread(&dead, &shutdown, || Ok(()));
+        // a server drop ends the body with no error, and the process stays up to report the drop
+        assert!(!run_net_thread(&dead, &shutdown, || Ok(())));
         let d = dead.lock().unwrap().clone().expect("an unexpectedly-returning net thread must publish");
         assert_eq!(d.end(), NetThreadEnd::ReturnedUnexpectedly);
         let published = d.reason().to_string();

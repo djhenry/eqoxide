@@ -120,7 +120,13 @@ pub fn empty_state() -> OpState {
         Default::default(), Default::default(),
         lifecycle.clone(),
     );
+    let session: eqoxide_ipc::SessionSlots = Default::default();
+    session.publish(eqoxide_core::session::SessionSnapshot {
+        phase: eqoxide_core::session::SessionPhase::InWorld,
+        ..Default::default()
+    });
     OpState {
+        config_account: None,
         world: Default::default(),
         // Handler tests are about the handler, not about zone loading: default to a state that
         // does NOT gate world endpoints. Tests that exercise the #579 gate set it explicitly.
@@ -151,7 +157,7 @@ pub fn empty_state() -> OpState {
         group_slots: Default::default(),
         guild_slots: Default::default(),
         frame_req: Default::default(),
-        session: Default::default(),
+        session,
         presets: std::path::PathBuf::from("/nonexistent/servers.yaml"),
     }
 }

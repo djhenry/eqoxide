@@ -34,6 +34,15 @@ fn submit(s: &OpState, command: SessionCommand) -> OpResult {
     answer(s.session.submit(command))
 }
 
+/// The server, user name and password that the client config names.
+#[derive(Clone)]
+pub struct ConfigAccount {
+    pub login_host: String,
+    pub login_port: u16,
+    pub username: String,
+    pub password: Secret,
+}
+
 pub(super) async fn post_connect(s: OpState, a: SessionConnect) -> OpResult {
     require_net_thread(&s)?;
     let preset = match &a.server {
@@ -46,11 +55,22 @@ pub(super) async fn post_connect(s: OpState, a: SessionConnect) -> OpResult {
         }
         None => None,
     };
-    let username = a.username.or_else(|| preset.as_ref().and_then(|p| p.last_username.clone()));
-    let login = match (username, a.password) {
-        (Some(username), Some(password)) => {
-            Some(SessionCommand::Login { username, password: Secret::new(password.0) })
-        }
+    // the config password goes only to the login server and the account that the config names
+    let view = s.session.snapshot();
+    let address = match &preset {
+        Some(p) => Some((p.login_host.as_str(), p.login_port)),
+        None => view.server.as_ref().map(|t| (t.login_host.as_str(), t.login_port)),
+    };
+    let account = s.config_account.as_ref()
+        .filter(|c| address == Some((c.login_host.as_str(), c.login_port)));
+    let username = a.username
+        .or_else(|| preset.as_ref().and_then(|p| p.last_username.clone()))
+        .or_else(|| account.map(|c| c.username.clone()));
+    let password = a.password.map(|p| Secret::new(p.0)).or_else(|| {
+        account.filter(|c| username.as_ref() == Some(&c.username)).map(|c| c.password.clone())
+    });
+    let login = match (username, password) {
+        (Some(username), Some(password)) => Some(SessionCommand::Login { username, password }),
         (None, Some(_)) => return invalid("username is missing"),
         (_, None) => None,
     };
@@ -168,6 +188,7 @@ pub(super) async fn get_session(s: OpState) -> OpResult {
                 })
                 .collect(),
         }),
+        max_characters: view.max_characters,
         rolled_name: view.rolled_name.clone(),
         pending: view.pending.map(str::to_string),
         last_failure: view.last_failure.clone(),
@@ -204,6 +225,15 @@ mod tests {
         let answer = call_wire(&state, "session.enter", Some(json!({"name": "Aldric"}))).await;
         assert_eq!(answer.status, CallStatus::Conflict);
         assert_eq!(answer.body, json!("enter is not allowed in login"));
+    }
+
+    #[tokio::test]
+    async fn world_op_at_character_select_is_refused_and_queues_nothing() {
+        let state = state_in(SessionPhase::CharacterSelect);
+        let answer = call_wire(&state, "interact.say", Some(json!({"text": "hi"}))).await;
+        assert_ne!(answer.status, CallStatus::Ok, "{}", answer.body);
+        assert!(answer.body.to_string().contains("character_select"), "{}", answer.body);
+        assert_eq!(state.command.take_say(), None);
     }
 
     #[tokio::test]
@@ -247,6 +277,38 @@ mod tests {
         assert!(matches!(state.session.take(), Some(SessionCommand::Login { username, .. }) if username == "al"));
     }
 
+    /// Returns the `home` preset fixture with a config account on the login server `host`.
+    fn state_with_config_account(file: &str, host: &str) -> OpState {
+        let account = ConfigAccount {
+            login_host: host.into(), login_port: 1, username: "bob".into(), password: Secret::new("cfgpw"),
+        };
+        OpState { config_account: Some(account), ..state_with_preset(file) }
+    }
+
+    #[tokio::test]
+    async fn connect_reads_the_password_of_the_config_for_the_config_server() {
+        let state = state_with_config_account("config", "h");
+        let answer = call_wire(&state, "session.connect", Some(json!({"server": "home"}))).await;
+        assert_eq!(answer.status, CallStatus::Ok, "{}", answer.body);
+        assert!(matches!(state.session.take(), Some(SessionCommand::SelectServer(_))));
+        assert!(matches!(state.session.take(), Some(SessionCommand::Login { username, password })
+            if username == "bob" && password.expose() == "cfgpw"));
+    }
+
+    #[tokio::test]
+    async fn connect_never_sends_the_config_password_to_another_server_or_account() {
+        for (file, host, args) in [
+            ("other-server", "elsewhere", json!({"server": "home"})),
+            ("other-account", "h", json!({"server": "home", "username": "sue"})),
+        ] {
+            let state = state_with_config_account(file, host);
+            let answer = call_wire(&state, "session.connect", Some(args)).await;
+            assert_eq!(answer.status, CallStatus::Ok, "{}", answer.body);
+            assert!(matches!(state.session.take(), Some(SessionCommand::SelectServer(_))));
+            assert!(state.session.take().is_none(), "{file}");
+        }
+    }
+
     #[tokio::test]
     async fn connect_reply_and_debug_omit_the_password() {
         let state = state_with_preset("secret");
@@ -266,6 +328,7 @@ mod tests {
             worlds: vec![WorldEntry { id: 7, name: "Test World".into(), players: 3, ..Default::default() }],
             characters: vec![eqoxide_core::game_state::CharacterEntry { name: "Aldric".into(), ..Default::default() }],
             last_failure: Some("not confirmed".into()),
+            max_characters: Some(12),
             ..Default::default()
         });
         let answer = call_wire(&state, "observe.session", None).await;
@@ -274,5 +337,6 @@ mod tests {
         assert_eq!(answer.body["worlds"][0]["id"], 7);
         assert_eq!(answer.body["characters"][0]["name"], "Aldric");
         assert_eq!(answer.body["last_failure"], "not confirmed");
+        assert_eq!(answer.body["max_characters"], 12);
     }
 }

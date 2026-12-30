@@ -8,8 +8,9 @@ use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use tokio::time::{Duration, sleep};
 
 use eqoxide_core::game_state::GameState;
-use eqoxide_core::session::{Secret, SessionPhase};
+use eqoxide_core::session::{ServerTarget, Secret, SessionPhase};
 use eqoxide_ipc::{
+    RespawnReq,
     CampCmd, CampReq, CampTarget, ControllerSlots, DoorsShared, NetHealthShared, SessionSlots,
 };
 
@@ -71,24 +72,48 @@ pub async fn run_session(
             *slots.world.zone_points.lock().unwrap() = gs.world.zone_points.clone();
             tracing::info!("NAV: {} zone points seeded", gs.world.zone_points.len());
         }
-        let action_loop = ActionLoop::new(slots.clone());
+        let action_loop = enter_game(&slots);
         let end = run_gameplay_phase(
             stream, net_rx, gs, character, action_loop, credentials, lifecycle.clone(), attended,
         ).await;
         if end == GameplayEnd::SessionDropped {
+            publish_drop(&mut machine, &pregame.session);
             return Ok(());
         }
         // the profile stops here, another run of the profile would enter the same character
         autopilot = false;
-        pregame.doors.lock().unwrap().clear();
-        *lifecycle.respawn.lock().unwrap() = false;
+        leave_world(&slots, &lifecycle.respawn);
         actions = machine.camped();
     }
 }
 
+/// Publishes that the server ended the zone session of the character.
+fn publish_drop(machine: &mut SessionMachine, session: &SessionSlots) {
+    machine.dropped();
+    session.publish(machine.snapshot());
+}
+
+/// Constructs the [`ActionLoop`] of one character in the world.
+fn enter_game(slots: &ActionLoopSlots) -> ActionLoop {
+    // a view can queue a command while no character is in the world
+    slots.command.discard_queued();
+    ActionLoop::new(slots.clone())
+}
+
+/// Removes the state that belongs to the character that left the world.
+fn leave_world(slots: &ActionLoopSlots, respawn: &RespawnReq) {
+    slots.command.discard_queued();
+    *slots.controller.controller_view.lock().unwrap() = Default::default();
+    *slots.controller.pos_correction.lock().unwrap() = None;
+    // the event ids of the next character start again at 1
+    *slots.chat.game_event_cursor.lock().unwrap() = 0;
+    slots.interact.doors_shared.lock().unwrap().clear();
+    *respawn.lock().unwrap() = false;
+}
+
 /// Prepares the account that the login server accepted. The hook blocks, so the session driver
 /// runs the hook on a blocking thread. The `Err` value is the reason that ends the login.
-pub type AuthHook = std::sync::Arc<dyn Fn(&str, &Secret) -> Result<(), String> + Send + Sync>;
+pub type AuthHook = std::sync::Arc<dyn Fn(&ServerTarget, &str, &Secret) -> Result<(), String> + Send + Sync>;
 
 /// The inputs of [`enter_world`].
 struct Pregame {
@@ -161,7 +186,8 @@ async fn perform(
             }
             Action::Authenticated { username, password } => match pregame.auth.clone() {
                 Some(hook) => {
-                    connection.auth = Some(tokio::task::spawn_blocking(move || hook(&username, &password)));
+                    let server = machine.snapshot().server.clone().unwrap_or_default();
+                    connection.auth = Some(tokio::task::spawn_blocking(move || hook(&server, &username, &password)));
                 }
                 None => queue.extend(machine.authenticated(Ok(()))),
             },
@@ -677,7 +703,7 @@ mod view_tests {
             }
         });
 
-        let auth: AuthHook = std::sync::Arc::new(|username, password| {
+        let auth: AuthHook = std::sync::Arc::new(|_, username, password| {
             Err(format!("no assets for {username} with {}", password.expose()))
         });
         let pregame = Pregame { auth: Some(auth), ..pregame(port, Some("secret"), false, Default::default()) };
@@ -713,5 +739,82 @@ mod view_tests {
         sleep(Duration::from_millis(200)).await;
         assert_eq!(session.snapshot().pending, None);
         handle.abort();
+    }
+}
+
+#[cfg(test)]
+mod leave_world_tests {
+    #[test]
+    fn a_server_drop_is_published_to_the_session() {
+        let mut machine = super::SessionMachine::new();
+        let session = eqoxide_ipc::SessionSlots::default();
+        session.publish(eqoxide_core::session::SessionSnapshot {
+            phase: eqoxide_core::session::SessionPhase::InWorld,
+            ..Default::default()
+        });
+        super::publish_drop(&mut machine, &session);
+        let view = session.snapshot();
+        assert_ne!(view.phase, eqoxide_core::session::SessionPhase::InWorld);
+        assert_eq!(view.last_failure.as_deref(), Some("the server ended the session"));
+    }
+
+    use super::*;
+
+    fn slots() -> ActionLoopSlots {
+        ActionLoopSlots {
+            world: Default::default(),
+            quest: Default::default(),
+            group_slots: Default::default(),
+            command: Default::default(),
+            social: Default::default(),
+            merchant_slots: Default::default(),
+            inventory_slots: Default::default(),
+            interact: Default::default(),
+            chat: Default::default(),
+            controller: Default::default(),
+            guild_slots: Default::default(),
+            collision: Default::default(),
+            maps_dir: Default::default(),
+        }
+    }
+
+    #[test]
+    fn leaving_the_world_forgets_the_position_of_the_character() {
+        let slots = slots();
+        {
+            let mut view = slots.controller.controller_view.lock().unwrap();
+            view.pos = [10.0, 20.0, 30.0];
+            view.initialized = true;
+        }
+        *slots.controller.pos_correction.lock().unwrap() = Some([1.0; 3]);
+        leave_world(&slots, &Default::default());
+        let view = slots.controller.controller_view.lock().unwrap();
+        assert!(!view.initialized);
+        assert_eq!(view.pos, [0.0; 3]);
+        assert!(slots.controller.pos_correction.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn leaving_the_world_restarts_the_game_event_cursor() {
+        let slots = slots();
+        *slots.chat.game_event_cursor.lock().unwrap() = 40;
+        leave_world(&slots, &Default::default());
+        assert_eq!(*slots.chat.game_event_cursor.lock().unwrap(), 0);
+    }
+
+    #[test]
+    fn leaving_the_world_drops_the_queued_commands() {
+        let slots = slots();
+        assert!(slots.command.request_target(7));
+        leave_world(&slots, &Default::default());
+        assert_eq!(slots.command.take_target(), None);
+    }
+
+    #[test]
+    fn entering_the_world_drops_commands_queued_outside_the_world() {
+        let slots = slots();
+        assert!(slots.command.request_target(7));
+        let _action_loop = enter_game(&slots);
+        assert_eq!(slots.command.take_target(), None);
     }
 }

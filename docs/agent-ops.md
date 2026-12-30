@@ -69,6 +69,10 @@ or that arrives while another command waits, answers `409` and names the phase o
 A launch with `--config` runs on its own as far as the config allows. The first `session.*` op stops
 that automatic run for the rest of the process.
 
+An op that changes the world answers `409` unless the phase is `in_world`. `observe.session` reports
+`max_characters`, the number of characters that the account allows. A full account refuses
+`session.begin_create` and `session.create`.
+
 | Op | Args | Phase |
 |----|------|-------|
 | `session.connect` | `{"server":S?,"username":S?,"password":S?}` | `server`, `login` |
@@ -83,7 +87,9 @@ that automatic run for the rest of the process.
 
 `server` names an entry of `~/.config/eqoxide/servers.yaml`. Omit `server` to log in to the server
 already selected. `username` defaults to the `last_username` of the entry. Omit `password` to select
-the server without a login. An entry of `servers.yaml` has these keys: `name`, `login_host`,
+the server without a login. A config with an account supplies the password for the login server and
+the user name that the config names, so `{"server":S}` logs in there. A login stores the user name in
+the entry. An entry of `servers.yaml` has these keys: `name`, `login_host`,
 `login_port`, `world_port`, `asset_server_url` and the optional `last_username`.
 
 The optional appearance fields of `session.create` are `face`, `hairstyle`, `haircolor`, `beard`,

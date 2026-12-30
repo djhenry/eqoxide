@@ -43,7 +43,6 @@ fn send(opcode: u16, payload: impl Into<Vec<u8>>) -> Vec<Action> {
 fn ignore(opcode: u16, payload: &[u8]) -> Vec<Action> {
     // opcodes that `apply_packet` consumes or that no view reads (RoF2 values)
     const SILENT: &[u16] = &[
-        0x5475, // OP_SendMaxCharacters
         0x7acc, // OP_SendMembership
         0x057b, // OP_SendMembershipDetails
         0x6fca, // OP_GroundSpawn
@@ -161,6 +160,12 @@ impl SessionMachine {
         self.transient = false;
     }
 
+    /// Returns to the login phase after the server ends the zone session of the character.
+    pub fn dropped(&mut self) {
+        self.reset();
+        self.view.last_failure = Some("the server ended the session".to_string());
+    }
+
     /// Reconnects to the world server after a camp to return to the character selection.
     pub fn camped(&mut self) -> Vec<Action> {
         self.character = None;
@@ -188,6 +193,12 @@ impl SessionMachine {
         }
         self.view.last_failure = None;
         self.transient = false;
+        if matches!(command, SessionCommand::BeginCreate | SessionCommand::Create { .. }) {
+            if let Some(max) = self.view.max_characters.filter(|&max| self.view.characters.len() >= max as usize) {
+                self.fail(format!("the account has the maximum of {max} characters"));
+                return Vec::new();
+            }
+        }
         let name = command.name();
         let actions = match command {
             SessionCommand::SelectServer(target) => {
@@ -401,6 +412,18 @@ impl SessionMachine {
         let pending = self.view.pending;
         match opcode {
             OP_SEND_CHAR_INFO => self.character_list(payload),
+            OP_SEND_MAX_CHARACTERS => {
+                self.view.max_characters = payload.first_chunk().copied().map(u32::from_le_bytes);
+                Vec::new()
+            }
+            OP_ZONE_UNAVAIL if pending == Some("enter") => {
+                let name = payload.iter().take(16).take_while(|&&byte| byte != 0).copied().collect::<Vec<_>>();
+                self.fail(format!("the zone '{}' is unavailable", String::from_utf8_lossy(&name)));
+                self.view.phase = SessionPhase::CharacterSelect;
+                self.character = None;
+                self.zone = ZoneSteps::default();
+                Vec::new()
+            }
             OP_CHARACTER_CREATE_REQUEST if pending == Some("begin_create") => {
                 match parse_creation_options(payload) {
                     Some(options) => {
@@ -782,6 +805,37 @@ mod tests {
         let s = m.snapshot();
         assert_eq!((s.phase, s.pending), (SessionPhase::World, Some("pick_world")));
         assert!(s.characters.is_empty());
+        assert_eq!(m.character(), None);
+    }
+
+    #[test]
+    fn a_full_account_refuses_character_creation() {
+        let mut m = at_character_select(&["Aldric", "Brom"]);
+        m.packet(Link::World, OP_SEND_MAX_CHARACTERS, &[2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(m.snapshot().max_characters, Some(2));
+        assert!(m.command(SessionCommand::BeginCreate).is_empty());
+        let s = m.snapshot();
+        assert_eq!((s.phase, s.pending), (SessionPhase::CharacterSelect, None));
+        assert_eq!(s.last_failure.as_deref(), Some("the account has the maximum of 2 characters"));
+    }
+
+    #[test]
+    fn a_free_slot_allows_character_creation() {
+        let mut m = at_character_select(&["Aldric"]);
+        m.packet(Link::World, OP_SEND_MAX_CHARACTERS, &[2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        assert!(sends(&m.command(SessionCommand::BeginCreate), OP_CHARACTER_CREATE_REQUEST));
+    }
+
+    #[test]
+    fn an_unavailable_zone_returns_to_character_select_with_the_reason() {
+        let mut m = at_character_select(&["Aldric"]);
+        m.command(SessionCommand::Enter { name: "Aldric".into() });
+        let mut payload = [0u8; 24];
+        payload[..6].copy_from_slice(b"qeynos");
+        assert!(m.packet(Link::World, OP_ZONE_UNAVAIL, &payload).is_empty());
+        let s = m.snapshot();
+        assert_eq!((s.phase, s.pending), (SessionPhase::CharacterSelect, None));
+        assert_eq!(s.last_failure.as_deref(), Some("the zone 'qeynos' is unavailable"));
         assert_eq!(m.character(), None);
     }
 

@@ -383,6 +383,8 @@ pub struct SessionView {
     pub server: Option<String>,
     pub worlds: Vec<SessionWorld>,
     pub characters: Vec<CharacterSummary>,
+    /// The number of characters that the account allows, or null before the server sends it.
+    pub max_characters: Option<u32>,
     /// The creation tables, present in `character_create` only.
     pub options: Option<CreationTables>,
     pub rolled_name: Option<String>,

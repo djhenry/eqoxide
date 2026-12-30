@@ -167,7 +167,11 @@ fn main() {
     let asset_account = eqoxide::app::AssetAccount::default();
     // --testzone never logs in, so no later account can release a waiting loader
     if has_account || testzone_mode {
-        asset_account.set(&login_cfg.username, &login_cfg.password);
+        asset_account.set(eqoxide::app::AssetLogin {
+            url:      app_cfg.asset_server_url.clone(),
+            user:     login_cfg.username.clone(),
+            password: login_cfg.password.clone(),
+        });
         if !testzone_mode {
             if let Err(e) = sync_startup_sets(
                 &app_cfg.asset_server_url, &login_cfg.username, &login_cfg.password,
@@ -365,6 +369,13 @@ fn main() {
 
     // EQ network task — skipped in --testzone mode (offline debug)
     let character_name = login_cfg.character_name.clone();
+    // session.connect can log in to the config server with the password of the config
+    let config_account = has_account.then(|| agent_ops::ConfigAccount {
+        login_host: login_cfg.login_host.clone(),
+        login_port: login_cfg.login_port,
+        username:   login_cfg.username.clone(),
+        password:   eqoxide::session::Secret::new(login_cfg.password.clone()),
+    });
     let asset_server_url = app_cfg.asset_server_url.clone();
     if !testzone_mode {
         // Each bundle below is a shallow `.clone()` of the Arc handles constructed once above —
@@ -401,22 +412,22 @@ fn main() {
         // in a `MockModel` behind this same trait with no server.
         let attended = cli.agent_socket.is_some();
         let mut model = eqoxide::model::ServerModel::new(login_cfg, 10, attended);
-        if !has_account {
-            let url = asset_server_url.clone();
-            let headless = cli.headless;
-            let cache = eqoxide::asset_sync::CacheDirs::resolve();
-            let strings = data_dir.join("eqstr_us.txt");
-            let spells = spells.clone();
-            let spells_path = spells_path.clone();
-            let account = asset_account.clone();
-            model = model.with_auth_hook(Arc::new(move |user: &str, password: &eqoxide::session::Secret| {
-                sync_startup_sets(&url, user, password.expose(), headless, &cache)?;
+        let headless = cli.headless;
+        let cache = eqoxide::asset_sync::CacheDirs::resolve();
+        let strings = data_dir.join("eqstr_us.txt");
+        let spells = spells.clone();
+        let spells_path = spells_path.clone();
+        model = model.with_auth_hook(eqoxide::auth_hook::auth_hook(
+            asset_account.clone(),
+            asset_server_url.clone(),
+            config::config_dir().join("servers.yaml"),
+            move |login| {
+                sync_startup_sets(&login.url, &login.user, &login.password, headless, &cache)?;
                 eqstr::load(&strings);
                 spells.fill(&spells_path);
-                account.set(user, password.expose());
                 Ok(())
-            }));
-        }
+            },
+        ));
         let model_ctx = eqoxide::model::ModelContext {
             slots: eqoxide::eq_net::action_loop::ActionLoopSlots {
                 world:           world_b,
@@ -452,7 +463,7 @@ fn main() {
         std::thread::Builder::new()
             .name("eq-net".into())
             .spawn(move || {
-                eqoxide::model::run_net_thread(&ntd, &sd_exit, move || {
+                let stalled = eqoxide::model::run_net_thread(&ntd, &sd_exit, move || {
                     let rt = tokio::runtime::Builder::new_multi_thread()
                         .enable_all()
                         .thread_name("eq-net-tokio-worker")
@@ -464,7 +475,7 @@ fn main() {
                     })
                 });
                 // nothing can supply the missing input without a view
-                if !attended && !sd_exit.load(Ordering::Relaxed) {
+                if stalled && !attended && !sd_exit.load(Ordering::Relaxed) {
                     eqoxide::crash::exit("session-failed", 1);
                 }
             })
@@ -527,6 +538,7 @@ fn main() {
     // something every launch exposes via an undocumented default path.
     if let (Some(agent_socket_path), Some(agent_listener)) = (cli.agent_socket.clone(), agent_listener) {
         let op_state = agent_ops::OpState {
+            config_account,
             session: session_slots.clone(),
             presets: config::config_dir().join("servers.yaml"),
             world,
@@ -574,7 +586,7 @@ fn main() {
             acts: app_actions,
             spells: app_spells,
         },
-        eqoxide::app::AssetServerConfig { asset_server_url, asset_account },
+        asset_account,
     );
     if cli.headless {
         // No window: no event loop, no GPU, no display server needed. Returns when shutdown is requested.
