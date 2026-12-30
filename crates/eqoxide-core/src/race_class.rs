@@ -22,6 +22,30 @@ pub fn class_name(id: u32) -> &'static str {
     }
 }
 
+/// Returns the name of a playable race, or `None` for any other race id.
+pub fn race_name(id: u32) -> Option<&'static str> {
+    Some(match id {
+        1 => "Human", 2 => "Barbarian", 3 => "Erudite", 4 => "Wood Elf", 5 => "High Elf",
+        6 => "Dark Elf", 7 => "Half Elf", 8 => "Dwarf", 9 => "Troll", 10 => "Ogre",
+        11 => "Halfling", 12 => "Gnome", 128 => "Iksar", 130 => "Vah Shir", 330 => "Froglok",
+        522 => "Drakkin",
+        _ => return None,
+    })
+}
+
+/// Returns the name of the deity with `id`, or `None` for an unknown id.
+pub fn deity_name(id: u32) -> Option<&'static str> {
+    Some(match id {
+        140 | 396 => "Agnostic",
+        201 => "Bertoxxulous", 202 => "Brell Serilis", 203 => "Cazic-Thule",
+        204 => "Erollisi Marr", 205 => "Bristlebane", 206 => "Innoruuk", 207 => "Karana",
+        208 => "Mithaniel Marr", 209 => "Prexus", 210 => "Quellious", 211 => "Rallos Zek",
+        212 => "Rodcet Nife", 213 => "Solusek Ro", 214 => "The Tribunal", 215 => "Tunare",
+        216 => "Veeshan",
+        _ => return None,
+    })
+}
+
 // ── Race ID → renderer code mapping (EQEmu common/races.h) ─────────────────
 
 /// True for boat/ship spawn races (EQEmu common/races.h): Ship=72, Launch=73, GhostShip=114,
@@ -210,5 +234,20 @@ pub fn eq_race_to_code(race_id: u32) -> &'static str {
         468 => "SNA", // Snake (new model)
         // Unknown — default to humanoid
         _ => "HUM",
+    }
+}
+
+#[cfg(test)]
+mod name_tests {
+    use super::*;
+
+    #[test]
+    fn deity_and_race_names() {
+        assert_eq!(race_name(1), Some("Human"));
+        assert_eq!(race_name(522), Some("Drakkin"));
+        assert_eq!(race_name(13), None);
+        assert_eq!(deity_name(208), Some("Mithaniel Marr"));
+        assert_eq!(deity_name(396), Some("Agnostic"));
+        assert_eq!(deity_name(1), None);
     }
 }
