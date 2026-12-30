@@ -415,7 +415,12 @@ mod tests {
     #[ignore = "needs ship.glb: set $EQOXIDE_ZONE_ASSETS to a local baked-asset models dir"]
     fn the_real_ship_deck_meets_the_pier() {
         let dir = std::env::var("EQOXIDE_ZONE_ASSETS").expect("EQOXIDE_ZONE_ASSETS");
-        let deck = ShipDeck::load(&Path::new(&dir).join("ship.glb")).unwrap();
+        let glb = Path::new(&dir).join("ship.glb");
+        let deck = ShipDeck::load(&glb).unwrap();
+        let hull = ModelAsset::load(&glb).unwrap().collision_meshes;
+        let hull_tris: usize = hull.iter().map(|m| m.indices.len() / 3).sum();
+        assert_eq!(deck.len(), if hull.is_empty() { deck.len() } else { hull_tris },
+            "the collider is the baked hull when there is one");
         assert!(deck.len() > 500, "{} collision triangles", deck.len());
         let s = deck.surface(&pose(7, [0.0, 0.0, 0.0], 0.0), [0.0; 3]);
         let (lo, hi) = s.tris.iter().flatten()
@@ -430,7 +435,7 @@ mod tests {
         assert!(lo < 0.0, "the hull reaches below the waterline: {lo}");
         // With a hull baked in, the collider is the authored `col_shi.mod` (721 triangles), not the
         // 2212 triangles of the drawn mesh below the rigging. A glb baked before that has neither.
-        if deck.len() < 1000 {
+        if !hull.is_empty() {
             assert!(hi > 100.0, "the authored hull includes the masts and cabins: {hi}");
         } else {
             assert!(hi < 70.0, "the rigging is left out: {hi}");

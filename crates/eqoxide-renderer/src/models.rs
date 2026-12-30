@@ -389,11 +389,18 @@ impl ModelAsset {
         let mut collision_meshes: Vec<MeshData> = Vec::new();
         for mesh in document.meshes() {
             if mesh.name() == Some(eqoxide_assets::COLLISION_MESH_TAG) {
+                let hull_before = collision_meshes.len();
+                // The hull takes its node's scale like any static mesh, so it stays in step with
+                // the drawn mesh and the bounds.
+                let hull_scale = if is_skinned { [1.0f32; 3] }
+                    else { static_node_scale.get(&mesh.index()).copied().unwrap_or([1.0; 3]) };
                 for primitive in mesh.primitives() {
                     let reader = primitive.reader(|buf| Some(&buffers[buf.index()]));
                     let (Some(positions), Some(indices)) = (reader.read_positions(), reader.read_indices())
                         else { continue };
-                    let positions: Vec<[f32; 3]> = positions.collect();
+                    let positions: Vec<[f32; 3]> = positions
+                        .map(|[x, y, z]| [x * hull_scale[0], y * hull_scale[1], z * hull_scale[2]])
+                        .collect();
                     collision_meshes.push(MeshData {
                         normals: vec![[0.0, 1.0, 0.0]; positions.len()],
                         uvs: vec![[0.0, 0.0]; positions.len()],
@@ -401,6 +408,9 @@ impl ModelAsset {
                         texture_name: None, base_color: [1.0; 4], center: [0.0; 3],
                         render_mode: eqoxide_assets::RenderMode::Opaque, anim: None,
                     });
+                }
+                if collision_meshes.len() == hull_before {
+                    tracing::warn!("the model's collision mesh has no readable triangles; ignoring it");
                 }
                 continue;
             }
