@@ -407,3 +407,64 @@ fn a_tall_window_shows_the_whole_creation_screen() {
     let found = texts.iter().find(|(text, _)| text == "Review");
     assert!(found.is_some_and(|(_, at)| at.y < 720.0), "{texts:?}");
 }
+
+fn key(key: Key) -> Event {
+    Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }
+}
+
+#[test]
+fn a_held_enter_does_not_act_on_the_next_screen() {
+    let worlds = vec![WorldEntry { id: 7, ..Default::default() }];
+    let session = SessionSnapshot { worlds, ..at(SessionPhase::World) };
+    let window = wide();
+    let mut screens = filled("pw");
+    window.run(&mut screens, &at(SessionPhase::Login), Vec::new());
+    window.run(&mut screens, &at(SessionPhase::Login), vec![key(Key::Enter)]);
+    // no release arrives, so egui marks the second event as a repeat
+    assert!(window.run(&mut screens, &session, vec![key(Key::Enter)]).0.is_empty());
+}
+
+#[test]
+fn enter_on_a_focused_button_presses_only_that_button() {
+    let session = select(vec![character("Aldric", 30)]);
+    let mut delete_reached = false;
+    for tabs in 1..=12 {
+        let window = wide();
+        let mut screens = filled("");
+        window.run(&mut screens, &session, Vec::new());
+        for _ in 0..tabs {
+            window.run(&mut screens, &session, vec![key(Key::Tab)]);
+            let mut release = key(Key::Tab);
+            if let Event::Key { pressed, .. } = &mut release {
+                *pressed = false;
+            }
+            window.run(&mut screens, &session, vec![release]);
+        }
+        let intents = window.run(&mut screens, &session, vec![key(Key::Enter)]).0;
+        assert!(intents.len() <= 1, "{tabs} tabs: {intents:?}");
+        if screens.select.confirm.is_some() {
+            delete_reached = true;
+            assert!(intents.is_empty(), "Delete must not enter the world: {intents:?}");
+        }
+    }
+    assert!(delete_reached);
+}
+
+#[test]
+fn escape_that_closes_a_drop_down_keeps_the_creation_screen() {
+    let session = creation();
+    let window = wide();
+    let mut screens = filled("");
+    assert!(window.click(&mut screens, &session, "Human").is_empty());
+    let intents = window.run(&mut screens, &session, vec![key(Key::Escape)]).0;
+    assert!(intents.is_empty(), "{intents:?}");
+}
+
+#[test]
+fn entering_the_world_can_be_cancelled() {
+    let session = SessionSnapshot { pending: Some("enter"), ..at(SessionPhase::EnteringWorld) };
+    let intents = wide().click(&mut filled(""), &session, "Cancel");
+    assert!(matches!(intents[..], [Intent::Submit(SessionCommand::Disconnect)]), "{intents:?}");
+    let intents = press(&mut filled(""), &session, &[Key::Escape]);
+    assert!(matches!(intents[..], [Intent::Submit(SessionCommand::Disconnect)]), "{intents:?}");
+}

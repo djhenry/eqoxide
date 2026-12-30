@@ -2403,11 +2403,10 @@ impl App {
                         // the zone is unknown until the world server names one
                         let status = if self.models_loaded { "" } else { status.as_str() };
                         hud::draw_loading(ctx, "", status, sync_frac);
-                    } else {
-                        intents = pregame.draw(ctx);
-                        if !self.models_loaded && !status.is_empty() {
-                            draw_sync_status(ctx, &status);
-                        }
+                    }
+                    intents = pregame.draw(ctx);
+                    if !entering && !self.models_loaded && !status.is_empty() {
+                        draw_sync_status(ctx, &status);
                     }
                 },
             );

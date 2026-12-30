@@ -53,7 +53,10 @@ pub(super) async fn post_connect(s: OpState, a: SessionConnect) -> OpResult {
     require_net_thread(&s)?;
     let preset = match &a.server {
         Some(name) => {
-            let presets = eqoxide_core::servers::load_presets(&s.presets);
+            let presets = match eqoxide_core::servers::load_presets(&s.presets) {
+                Ok(presets) => presets,
+                Err(e) => return unavailable(e.to_string()),
+            };
             match presets.into_iter().find(|p| p.name.eq_ignore_ascii_case(name)) {
                 Some(preset) => Some(preset),
                 None => return invalid(format!("servers.yaml has no server named '{name}'")),
@@ -101,7 +104,8 @@ pub(super) async fn post_save_server(s: OpState, a: SaveServer) -> OpResult {
         return invalid("name and login_host must have a value");
     }
     let last_username = a.last_username.or_else(|| {
-        let presets = eqoxide_core::servers::load_presets(&s.presets);
+        // `remember` reports an unreadable file
+        let presets = eqoxide_core::servers::load_presets(&s.presets).unwrap_or_default();
         presets.into_iter().find(|p| p.name == a.name).and_then(|p| p.last_username)
     });
     let preset = ServerPreset {
@@ -217,7 +221,11 @@ pub(super) async fn post_enter(s: OpState, a: Named) -> OpResult {
 pub(super) async fn get_session(s: OpState) -> OpResult {
     let view = s.session.snapshot();
     let creating = view.phase == SessionPhase::CharacterCreate;
-    let presets = eqoxide_core::servers::load_presets(&s.presets)
+    let (presets, unreadable) = match eqoxide_core::servers::load_presets(&s.presets) {
+        Ok(presets) => (presets, None),
+        Err(e) => (Vec::new(), Some(e.to_string())),
+    };
+    let presets = presets
         .into_iter()
         .map(|p| SessionPreset {
             name: p.name,
@@ -263,7 +271,7 @@ pub(super) async fn get_session(s: OpState) -> OpResult {
         max_characters: view.max_characters,
         rolled_name: view.rolled_name.clone(),
         pending: view.pending.map(str::to_string),
-        last_failure: view.last_failure.clone(),
+        last_failure: view.last_failure.clone().or(unreadable),
     })
 }
 
@@ -414,6 +422,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_unreadable_preset_file_is_reported_and_kept() {
+        let state = state_with_preset("unreadable");
+        std::fs::write(&state.presets, "not a list").unwrap();
+        let new = json!({"name": "away", "login_host": "a", "login_port": 3, "world_port": 4, "asset_server_url": "v"});
+        for (op, args) in [
+            ("session.connect", json!({"server": "home"})),
+            ("session.save_server", new),
+            ("session.remove_server", json!({"name": "home"})),
+        ] {
+            let answer = call_wire(&state, op, Some(args)).await;
+            assert_ne!(answer.status, CallStatus::Ok, "{op}");
+            let body = answer.body.to_string();
+            assert!(body.contains("could not read"), "{op}: {body}");
+        }
+        let view = call_wire(&state, "observe.session", None).await;
+        assert!(view.body["last_failure"].to_string().contains("could not read"), "{}", view.body);
+        assert_eq!(std::fs::read_to_string(&state.presets).unwrap(), "not a list");
+    }
+
+    #[tokio::test]
     async fn save_and_remove_server_edit_the_preset_file() {
         let state = state_with_preset("save");
         let away = json!({"name": "away", "login_host": "a", "login_port": 3, "world_port": 4, "asset_server_url": "v"});
@@ -430,7 +458,7 @@ mod tests {
 
         let answer = call_wire(&state, "session.remove_server", Some(json!({"name": "home"}))).await;
         assert_eq!(answer.status, CallStatus::Ok, "{}", answer.body);
-        let names: Vec<_> = eqoxide_core::servers::load_presets(&state.presets).into_iter().map(|p| p.name).collect();
+        let names: Vec<_> = eqoxide_core::servers::load_presets(&state.presets).unwrap().into_iter().map(|p| p.name).collect();
         assert_eq!(names, ["away"]);
         let answer = call_wire(&state, "session.remove_server", Some(json!({"name": "home"}))).await;
         assert_eq!(answer.status, CallStatus::Invalid);

@@ -89,7 +89,7 @@ mod tests {
         ).unwrap();
         let (hook, _, _) = recording_hook(path.clone());
         hook(&target("u"), "sue", &Secret::new("pw")).unwrap();
-        let presets = eqoxide_core::servers::load_presets(&path);
+        let presets = eqoxide_core::servers::load_presets(&path).unwrap();
         assert_eq!(presets[0].last_username.as_deref(), Some("sue"));
     }
 }

@@ -94,6 +94,13 @@ impl Pregame {
         self.servers.presets = presets;
     }
 
+    /// Returns `true` if the screen of the phase of `session` is the server list.
+    pub fn shows_server_list(&self, session: &SessionSnapshot) -> bool {
+        matches!(session.phase, SessionPhase::Server | SessionPhase::Login)
+            && self.chosen.is_none()
+            && (session.server.is_none() || self.browsing)
+    }
+
     /// Replaces the faces that the creation screen offers.
     pub fn set_face_variants(&mut self, faces: Vec<u8>) {
         self.create.faces = faces;
@@ -149,7 +156,8 @@ impl Pregame {
             World => self.world.draw(ctx, session, &mut intents),
             CharacterSelect => self.select.draw(ctx, session, &mut intents),
             CharacterCreate => self.create.draw(ctx, session, &mut intents),
-            EnteringWorld | InWorld => {}
+            EnteringWorld => entering(ctx, &mut intents),
+            InWorld => {}
         }
         intents
     }
@@ -211,8 +219,36 @@ fn arrows(ctx: &egui::Context, index: &mut usize, count: usize) {
     *index = (*index).min(count.saturating_sub(1));
 }
 
+/// Returns `true` if `key` was pressed in this frame and no widget has a use for the press.
+///
+/// A held key that repeats is not a press. Escape closes an open popup, and Enter clicks a focused
+/// button.
 fn pressed(ctx: &egui::Context, key: egui::Key) -> bool {
-    ctx.input(|input| input.key_pressed(key))
+    let fresh = ctx.input(|input| {
+        input.events.iter().any(|event| {
+            matches!(event, egui::Event::Key { key: k, pressed: true, repeat: false, .. } if *k == key)
+        })
+    });
+    fresh
+        && match key {
+            egui::Key::Escape => !ctx.memory(|m| m.any_popup_open()),
+            egui::Key::Enter => {
+                let focused = ctx.memory(|m| m.focused());
+                focused.is_none_or(|id| egui::TextEdit::load_state(ctx, id).is_some())
+            }
+            _ => true,
+        }
+}
+
+/// Shows the button that cancels the entry into the world below the loading screen.
+fn entering(ctx: &egui::Context, intents: &mut Vec<Intent>) {
+    let mut cancel = pressed(ctx, egui::Key::Escape);
+    egui::Area::new(egui::Id::new("pregame_entering"))
+        .anchor(egui::Align2::CENTER_BOTTOM, [0.0, -40.0])
+        .show(ctx, |ui| cancel |= ui.button("Cancel").clicked());
+    if cancel {
+        intents.push(Intent::Submit(SessionCommand::Disconnect));
+    }
 }
 
 #[cfg(test)]

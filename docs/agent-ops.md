@@ -90,7 +90,13 @@ An op that changes the world answers `409` unless the phase is `in_world`. `obse
 `session.save_server` and `session.remove_server` edit `~/.config/eqoxide/servers.yaml` and answer
 after the file changes. A save replaces the entry that has the same `name`, and a save with no
 `last_username` stores the user name of that entry. `observe.session` lists the entries in
-`presets`.
+`presets`. A `servers.yaml` that exists and cannot be read is never overwritten. The save, the
+removal and a `session.connect` that names a `server` then fail with the reason, and
+`observe.session` reports the reason in `last_failure`.
+
+If the server drops the zone session, a client with a window or an agent socket returns to the
+`login` phase. `last_failure` then says that the server ended the session, and the client does not
+log in again on its own. A client with neither ends the session.
 
 `server` names an entry of `~/.config/eqoxide/servers.yaml`. Omit `server` to log in to the server
 already selected. `username` defaults to the `last_username` of the entry. Omit `password` to select

@@ -14,14 +14,16 @@ pub struct PregameView {
     screens: Pregame,
     /// The reason that an intent failed, and the phase of the session at that time.
     failure: Option<(SessionPhase, String)>,
+    /// `true` if the last frame showed the server list.
+    listed: bool,
 }
 
 impl PregameView {
     /// Constructs a new [`PregameView`] over `session` that lists the presets of `presets_path`
     /// and fills the login with `username`.
     pub fn new(session: SessionSlots, presets_path: PathBuf, username: String) -> Self {
-        let screens = Pregame::new(servers::load_presets(&presets_path), username);
-        PregameView { session, presets_path, screens, failure: None }
+        let screens = Pregame::new(Vec::new(), username);
+        PregameView { session, presets_path, screens, failure: None, listed: false }
     }
 
     /// Returns `true` while the screens replace the world, in every phase before `InWorld`.
@@ -40,6 +42,14 @@ impl PregameView {
 
     /// Draws the screen of the current phase and returns the intents of this frame.
     pub fn draw(&mut self, ctx: &egui::Context) -> Vec<Intent> {
+        let listed = self.screens.shows_server_list(&self.session.snapshot());
+        // a login or an agent can write the file while another screen is shown
+        if listed && !self.listed {
+            if let Err(reason) = self.reload_presets() {
+                self.failure = Some((self.session.snapshot().phase, reason));
+            }
+        }
+        self.listed = listed;
         let snapshot = self.snapshot();
         self.screens.draw(ctx, &snapshot)
     }
@@ -69,20 +79,25 @@ impl PregameView {
         quit
     }
 
-    fn save(&mut self, preset: ServerPreset) -> Result<(), String> {
-        let saved = servers::remember(&self.presets_path, preset);
-        self.reload_presets();
-        saved.map_err(|e| format!("could not save the server: {e}"))
+    fn save(&mut self, mut preset: ServerPreset) -> Result<(), String> {
+        let failed = |e| format!("could not save the server: {e}");
+        // a login writes the account name to the file, so the name of the form can be stale
+        let filed = servers::load_presets(&self.presets_path).map_err(failed)?;
+        let filed = filed.into_iter().find(|p| p.name == preset.name).and_then(|p| p.last_username);
+        preset.last_username = filed.or(preset.last_username);
+        servers::remember(&self.presets_path, preset).map_err(failed)?;
+        self.reload_presets()
     }
 
     fn remove(&mut self, name: &str) -> Result<(), String> {
-        let removed = servers::forget(&self.presets_path, name);
-        self.reload_presets();
-        removed.map(|_| ()).map_err(|e| format!("could not remove the server: {e}"))
+        servers::forget(&self.presets_path, name).map_err(|e| format!("could not remove the server: {e}"))?;
+        self.reload_presets()
     }
 
-    fn reload_presets(&mut self) {
-        self.screens.set_presets(servers::load_presets(&self.presets_path));
+    fn reload_presets(&mut self) -> Result<(), String> {
+        let presets = servers::load_presets(&self.presets_path).map_err(|e| e.to_string())?;
+        self.screens.set_presets(presets);
+        Ok(())
     }
 
     /// Returns the scene of the character preview and `true` if the camera frames the face, or
@@ -169,10 +184,10 @@ mod tests {
         };
         view.apply(vec![Intent::SavePreset(preset.clone())]);
         let path = dir.path().join("servers.yaml");
-        assert_eq!(servers::load_presets(&path), [preset]);
+        assert_eq!(servers::load_presets(&path).unwrap(), [preset]);
         assert!(!std::fs::read_to_string(&path).unwrap().contains("password"));
         view.apply(vec![Intent::RemovePreset("home".into())]);
-        assert!(servers::load_presets(&path).is_empty());
+        assert!(servers::load_presets(&path).unwrap().is_empty());
     }
 
     #[test]
@@ -254,5 +269,70 @@ mod tests {
             }
         }
         assert_eq!(rows, 1);
+    }
+
+    fn named(name: &str, last_username: Option<&str>) -> ServerPreset {
+        ServerPreset {
+            name: name.into(),
+            login_host: "h".into(),
+            login_port: 1,
+            world_port: 2,
+            asset_server_url: "http://h:8088".into(),
+            last_username: last_username.map(Into::into),
+        }
+    }
+
+    /// Draws one frame and returns the text on screen.
+    fn drawn(ctx: &egui::Context, view: &mut PregameView) -> String {
+        fn collect(shape: &egui::Shape, text: &mut String) {
+            match shape {
+                egui::Shape::Text(t) => text.push_str(t.galley.text()),
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| collect(s, text)),
+                _ => {}
+            }
+        }
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 720.0));
+        let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+        let output = ctx.run(input, |ctx| {
+            view.draw(ctx);
+        });
+        let mut text = String::new();
+        output.shapes.iter().for_each(|clipped| collect(&clipped.shape, &mut text));
+        text
+    }
+
+    #[test]
+    fn the_server_list_reads_the_file_as_the_list_opens() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut view, session) = view(&dir);
+        let ctx = egui::Context::default();
+        publish(&session, SessionPhase::World);
+        drawn(&ctx, &mut view);
+        // an agent or a login writes the file while the client runs
+        servers::remember(&dir.path().join("servers.yaml"), named("later", None)).unwrap();
+        publish(&session, SessionPhase::Server);
+        drawn(&ctx, &mut view);
+        assert!(drawn(&ctx, &mut view).contains("later"));
+    }
+
+    #[test]
+    fn saving_a_preset_keeps_the_account_name_in_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut view, _) = view(&dir);
+        let path = dir.path().join("servers.yaml");
+        servers::remember(&path, named("home", Some("ann"))).unwrap();
+        for stale in [None, Some("old")] {
+            view.apply(vec![Intent::SavePreset(named("home", stale))]);
+            assert_eq!(servers::load_presets(&path).unwrap(), [named("home", Some("ann"))]);
+        }
+    }
+
+    #[test]
+    fn an_unreadable_preset_file_is_shown() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("servers.yaml"), "not a list").unwrap();
+        let (mut view, _) = view(&dir);
+        drawn(&egui::Context::default(), &mut view);
+        assert!(view.snapshot().last_failure.is_some_and(|reason| reason.contains("servers.yaml")));
     }
 }
