@@ -483,6 +483,11 @@ pub struct CharacterCreate {
     pub beardcolor: u32,
     pub eyecolor1:  u32,
     pub eyecolor2:  u32,
+    pub drakkin_heritage: u32,
+    pub drakkin_tattoo:   u32,
+    pub drakkin_details:  u32,
+    /// 1 starts the character in the tutorial zone.
+    pub tutorial: u32,
 }
 
 impl CharacterCreate {
@@ -509,6 +514,10 @@ impl CharacterCreate {
             beardcolor: u("beardcolor", 0),
             eyecolor1:  u("eyecolor1", 0),
             eyecolor2:  u("eyecolor2", 0),
+            drakkin_heritage: u("drakkin_heritage", 0),
+            drakkin_tattoo:   u("drakkin_tattoo", 0),
+            drakkin_details:  u("drakkin_details", 0),
+            tutorial:         u("tutorial", 0),
         })
     }
 }

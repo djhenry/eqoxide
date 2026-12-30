@@ -791,9 +791,9 @@ fn build_char_create(cc: &CharacterCreate) -> Vec<u8> {
         cc.face,       // 0x24 face
         cc.eyecolor1,  // 0x28 eyecolor1
         cc.eyecolor2,  // 0x2C eyecolor2
-        0,             // 0x30 drakkin_heritage (non-Drakkin: 0)
-        0,             // 0x34 drakkin_tattoo
-        0,             // 0x38 drakkin_details
+        cc.drakkin_heritage, // 0x30
+        cc.drakkin_tattoo,   // 0x34
+        cc.drakkin_details,  // 0x38
         cc.str_,       // 0x3C STR
         cc.sta,        // 0x40 STA
         cc.agi,        // 0x44 AGI
@@ -801,7 +801,7 @@ fn build_char_create(cc: &CharacterCreate) -> Vec<u8> {
         cc.wis,        // 0x4C WIS
         cc.int_,       // 0x50 INT
         cc.cha,        // 0x54 CHA
-        0,             // 0x58 tutorial (0 = normal)
+        cc.tutorial,   // 0x58
         0,             // 0x5C unknown0092
     ];
     let mut buf = Vec::with_capacity(96);
@@ -822,7 +822,16 @@ mod charcreate_tests {
             str_: 70, sta: 70, agi: 90, dex: 75, wis: 83, int_: 129, cha: 65,
             face: 0, hairstyle: 0, haircolor: 0, beard: 0, beardcolor: 0,
             eyecolor1: 0, eyecolor2: 0,
+            ..Default::default()
         }
+    }
+
+    #[test]
+    fn char_create_carries_drakkin_and_tutorial_fields() {
+        let cc = CharacterCreate { drakkin_heritage: 3, drakkin_tattoo: 4, drakkin_details: 5, tutorial: 1, ..de_sk() };
+        let pkt = build_char_create(&cc);
+        let field = |i: usize| u32::from_le_bytes(pkt[i * 4..i * 4 + 4].try_into().unwrap());
+        assert_eq!((field(12), field(13), field(14), field(22)), (3, 4, 5, 1));
     }
 
     #[test]

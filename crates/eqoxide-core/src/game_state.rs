@@ -572,6 +572,34 @@ pub struct CharacterEntry {
     pub deity: u32,
     /// Unix time of the last login.
     pub last_login: u32,
+    pub face: u8,
+    pub hair_color: u8,
+    pub beard_color: u8,
+    pub eye_color1: u8,
+    pub eye_color2: u8,
+    pub hair_style: u8,
+    pub beard: u8,
+    pub drakkin_heritage: u32,
+    pub drakkin_tattoo: u32,
+    pub drakkin_details: u32,
+    /// The worn look in the order head, chest, arms, wrist, hands, legs, feet, primary, secondary.
+    pub equipment: [EquipLook; 9],
+    /// Whether the server offers a return to the home city.
+    pub go_home: bool,
+    /// Whether the server offers the tutorial.
+    pub tutorial: bool,
+    pub enabled: bool,
+}
+
+/// The look of one equipment slot on the character select list.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct EquipLook {
+    pub material: u32,
+    pub elite: u32,
+    pub hero_forge: u32,
+    pub material2: u32,
+    /// Tint as `0xUURRGGBB`, with `0xFF` in the top byte where a tint applies.
+    pub color: u32,
 }
 
 /// One worn item in an inspection answer (#1235).
