@@ -69,8 +69,14 @@ pub fn parse_creation_options(p: &[u8]) -> Option<CreationOptions> {
         }
         Some(out)
     };
+    // reorder the STR, DEX, AGI, STA, INT, WIS, CHA of the server into the `StatAllocation` order
+    let ordered = |s: [u32; 7]| [s[0], s[3], s[2], s[1], s[5], s[4], s[6]];
     let allocations = (0..r.u32()?)
-        .map(|_| Some(StatAllocation { index: r.u32()?, base: seven(&mut r)?, default_points: seven(&mut r)? }))
+        .map(|_| {
+            let index = r.u32()?;
+            let base = ordered(seven(&mut r)?);
+            Some(StatAllocation { index, base, default_points: ordered(seven(&mut r)?) })
+        })
         .collect::<Option<Vec<_>>>()?;
     let combos = (0..r.u32()?)
         .map(|_| {
@@ -174,13 +180,21 @@ mod tests {
     }
 
     #[test]
+    fn creation_stats_are_reordered_from_the_server_order() {
+        // the server sends STR, DEX, AGI, STA, INT, WIS, CHA
+        let o = parse_creation_options(&options_payload(1, 0)).unwrap();
+        assert_eq!(o.allocations[0].base, [1, 4, 3, 2, 6, 5, 7]);
+        assert_eq!(o.allocations[0].default_points, [8, 11, 10, 9, 13, 12, 14]);
+    }
+
+    #[test]
     fn creation_options_round_trip() {
         let o = parse_creation_options(&options_payload(2, 3)).unwrap();
         assert_eq!((o.allocations.len(), o.combos.len()), (2, 3));
         assert_eq!(o.allocations[1], StatAllocation {
             index: 100,
-            base: [101, 102, 103, 104, 105, 106, 107],
-            default_points: [108, 109, 110, 111, 112, 113, 114],
+            base: [101, 104, 103, 102, 106, 105, 107],
+            default_points: [108, 111, 110, 109, 113, 112, 114],
         });
         assert_eq!(o.combos[2], CreationCombo { expansion: 20, race: 21, class: 22, deity: 23, allocation_index: 24, zone: 25 });
     }

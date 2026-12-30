@@ -9,7 +9,9 @@ use tokio::time::{Duration, sleep};
 
 use eqoxide_core::game_state::GameState;
 use eqoxide_core::session::{Secret, SessionPhase};
-use eqoxide_ipc::{ControllerSlots, DoorsShared, NetHealthShared, SessionSlots};
+use eqoxide_ipc::{
+    CampCmd, CampReq, CampTarget, ControllerSlots, DoorsShared, NetHealthShared, SessionSlots,
+};
 
 use super::autopilot::{next_command, stall_reason, Profile};
 use super::machine::{Action, Link, SessionMachine};
@@ -49,6 +51,7 @@ pub async fn run_session(
         controller: slots.controller.clone(),
         doors: slots.interact.doors_shared.clone(),
         session,
+        camp: lifecycle.camp.clone(),
         shutdown: lifecycle.shutdown.clone(),
         auth,
     };
@@ -78,7 +81,6 @@ pub async fn run_session(
         // the profile stops here, another run of the profile would enter the same character
         autopilot = false;
         pregame.doors.lock().unwrap().clear();
-        lifecycle.camp.lock().unwrap().take();
         *lifecycle.respawn.lock().unwrap() = false;
         actions = machine.camped();
     }
@@ -97,6 +99,7 @@ struct Pregame {
     controller: ControllerSlots,
     doors: DoorsShared,
     session: SessionSlots,
+    camp: CampReq,
     shutdown: std::sync::Arc<AtomicBool>,
     auth: Option<AuthHook>,
 }
@@ -221,6 +224,13 @@ async fn enter_world(
 
     loop {
         if pregame.shutdown.load(Ordering::Relaxed) {
+            return Ok(None);
+        }
+
+        // there is no zone to camp out of, so drop the command unless the command quits the client
+        let camp = pregame.camp.lock().unwrap().take();
+        if let Some(CampCmd::Start(CampTarget::Desktop) | CampCmd::Toggle(CampTarget::Desktop)) = camp {
+            pregame.shutdown.store(true, Ordering::Relaxed);
             return Ok(None);
         }
 
@@ -396,6 +406,7 @@ mod login_door_publish_tests {
             controller: Default::default(),
             doors,
             session: Default::default(),
+            camp: Default::default(),
             shutdown: Default::default(),
             auth: None,
         };
@@ -584,9 +595,31 @@ mod view_tests {
             controller: Default::default(),
             doors: Default::default(),
             session,
+            camp: Default::default(),
             shutdown: Default::default(),
             auth: None,
         }
+    }
+
+    #[tokio::test]
+    async fn a_desktop_camp_outside_the_world_shuts_the_client_down() {
+        let pregame = pregame(9, None, true, SessionSlots::default());
+        let shutdown = pregame.shutdown.clone();
+        *pregame.camp.lock().unwrap() = Some(CampCmd::Toggle(CampTarget::Desktop));
+        let entered = tokio::time::timeout(Duration::from_secs(5), first_entry(pregame)).await;
+        assert!(matches!(entered, Ok(Ok(None))));
+        assert!(shutdown.load(Ordering::Relaxed));
+    }
+
+    #[tokio::test]
+    async fn a_character_select_camp_outside_the_world_is_dropped() {
+        let pregame = pregame(9, None, true, SessionSlots::default());
+        let (camp, shutdown) = (pregame.camp.clone(), pregame.shutdown.clone());
+        *camp.lock().unwrap() = Some(CampCmd::Start(CampTarget::CharacterSelect));
+        let entered = tokio::time::timeout(Duration::from_millis(200), first_entry(pregame)).await;
+        assert!(entered.is_err(), "the session still waits for a command");
+        assert_eq!(*camp.lock().unwrap(), None);
+        assert!(!shutdown.load(Ordering::Relaxed));
     }
 
     async fn until(session: &SessionSlots, ready: impl Fn(&eqoxide_core::session::SessionSnapshot) -> bool) {
