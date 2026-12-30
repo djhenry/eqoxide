@@ -559,13 +559,13 @@ impl LoginConfig {
                 .unwrap_or(9000) as u16,
             username: cfg
                 .get("account").and_then(|a| a.get("username")).and_then(|v| v.as_str())
-                .unwrap_or("testuser").to_string(),
+                .unwrap_or("").to_string(),
             password: cfg
                 .get("account").and_then(|a| a.get("password")).and_then(|v| v.as_str())
-                .unwrap_or("REDACTED").to_string(),
+                .unwrap_or("").to_string(),
             character_name: cfg
                 .get("account").and_then(|a| a.get("character_name")).and_then(|v| v.as_str())
-                .unwrap_or("Aiquestbot").to_string(),
+                .unwrap_or("").to_string(),
             create: CharacterCreate::from_yaml(&cfg),
         }
     }
@@ -588,6 +588,17 @@ impl LoginConfig {
             return Ok(());
         }
         check_name(&self.character_name)
+    }
+}
+
+#[cfg(test)]
+mod account_tests {
+    use super::*;
+
+    #[test]
+    fn missing_account_loads_as_empty_not_a_default_user() {
+        let config = LoginConfig::load(Path::new("/nonexistent/eqoxide.yaml"));
+        assert_eq!((config.username.as_str(), config.password.as_str(), config.character_name.as_str()), ("", "", ""));
     }
 }
 

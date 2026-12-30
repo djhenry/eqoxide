@@ -44,6 +44,7 @@ pub mod pet;
 pub mod physics;
 pub mod race_class;
 pub mod region_map;
+pub mod servers;
 pub mod session;
 pub mod skills;
 pub mod sound_cue;

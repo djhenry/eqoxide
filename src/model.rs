@@ -257,6 +257,7 @@ pub struct ServerModel {
     config:      LoginConfig,
     max_retries: u32,
     attended:    bool,
+    auth:        Option<crate::eq_net::session::driver::AuthHook>,
 }
 
 impl ServerModel {
@@ -264,7 +265,15 @@ impl ServerModel {
     /// (`main.rs` has always passed `10`).
     /// `attended` is `true` if a view can submit session commands.
     pub fn new(config: LoginConfig, max_retries: u32, attended: bool) -> Self {
-        ServerModel { config, max_retries, attended }
+        ServerModel { config, max_retries, attended, auth: None }
+    }
+}
+
+impl ServerModel {
+    /// Runs `auth` after each login that the login server accepts.
+    pub fn with_auth_hook(mut self, auth: crate::eq_net::session::driver::AuthHook) -> Self {
+        self.auth = Some(auth);
+        self
     }
 }
 
@@ -272,7 +281,7 @@ impl Model for ServerModel {
     async fn run(self, ctx: ModelContext) -> Result<(), String> {
         let profile = crate::eq_net::session::autopilot::Profile::from(&self.config);
         crate::eq_net::run_session(
-            profile, self.max_retries, self.attended, ctx.slots, ctx.lifecycle, ctx.session,
+            profile, self.max_retries, self.attended, ctx.slots, ctx.lifecycle, ctx.session, self.auth,
         ).await
     }
 }

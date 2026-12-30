@@ -60,6 +60,31 @@ fn parse_cli() -> CliArgs {
     }
 }
 
+/// Downloads the sets that startup reads. A set that fails to sync only logs a warning.
+fn sync_startup_sets(
+    url: &str,
+    user: &str,
+    password: &str,
+    headless: bool,
+    cache: &eqoxide::asset_sync::CacheDirs,
+) -> Result<(), String> {
+    let sync = eqoxide::asset_sync::AssetSync::login(url, user, password)
+        .map_err(|e| format!("asset server login failed: {e}"))?;
+    // gamedata is the string table, spells and maps. gameequip is the armor and weapon archives.
+    // a headless run plays no sound
+    let sets: &[&str] = if headless {
+        &["gamedata", "gameequip"]
+    } else {
+        &["gamedata", "gameequip", "sound/common"]
+    };
+    for &set in sets {
+        if let Err(e) = eqoxide::asset_sync::sync_set(&sync, set, cache, &mut |_| {}) {
+            tracing::warn!("{set} sync failed: {e} — related assets may be unavailable");
+        }
+    }
+    Ok(())
+}
+
 fn main() {
     eqoxide::logging::init();
     // Install the panic hook + fatal-signal handlers + heartbeat BEFORE anything else runs, so
@@ -137,28 +162,19 @@ fn main() {
     // degrade rather than aborting. (--testzone is offline, so skip the sync there.)
     let cache = eqoxide::asset_sync::CacheDirs::resolve();
     let data_dir = cache.models_dir();
-    if !testzone_mode {
-        match eqoxide::asset_sync::AssetSync::login(
-            &app_cfg.asset_server_url, &login_cfg.username, &login_cfg.password)
-        {
-            Ok(sync) => {
-                // gamedata = string table / spells / maps; gameequip = worn-armor texture + held-
-                // weapon S3D archives. Both land in the cache so nothing is read from ~/eq_assets.
-                // Sound is skipped when headless: nothing there plays it.
-                let sets: &[&str] = if cli.headless {
-                    &["gamedata", "gameequip"]
-                } else {
-                    &["gamedata", "gameequip", "sound/common"]
-                };
-                for &set in sets {
-                    if let Err(e) = eqoxide::asset_sync::sync_set(
-                        &sync, set, &cache, &mut |_| {})
-                    {
-                        tracing::warn!("{set} sync failed: {e} — related assets may be unavailable");
-                    }
-                }
+    // a config with no account syncs after the login, with the account that a view supplies
+    let has_account = !login_cfg.username.is_empty() && !login_cfg.password.is_empty();
+    let asset_account = eqoxide::app::AssetAccount::default();
+    // --testzone never logs in, so no later account can release a waiting loader
+    if has_account || testzone_mode {
+        asset_account.set(&login_cfg.username, &login_cfg.password);
+        if !testzone_mode {
+            if let Err(e) = sync_startup_sets(
+                &app_cfg.asset_server_url, &login_cfg.username, &login_cfg.password,
+                cli.headless, &cache)
+            {
+                tracing::warn!("{e} — game data/equip not synced");
             }
-            Err(e) => tracing::warn!("asset server login failed: {e} — game data/equip not synced"),
         }
     }
 
@@ -346,8 +362,6 @@ fn main() {
 
     // EQ network task — skipped in --testzone mode (offline debug)
     let character_name = login_cfg.character_name.clone();
-    let asset_user     = login_cfg.username.clone();
-    let asset_pass     = login_cfg.password.clone();
     let asset_server_url = app_cfg.asset_server_url.clone();
     if !testzone_mode {
         // Each bundle below is a shallow `.clone()` of the Arc handles constructed once above —
@@ -382,7 +396,24 @@ fn main() {
         // SAME Arc clones handed to `OpState`/`CommandState` above — identity preserved (see
         // `crate::model`). `ServerModel::run` delegates to `run_session`; B2 (#450) swaps
         // in a `MockModel` behind this same trait with no server.
-        let model = eqoxide::model::ServerModel::new(login_cfg, 10, cli.agent_socket.is_some());
+        let attended = cli.agent_socket.is_some();
+        let mut model = eqoxide::model::ServerModel::new(login_cfg, 10, attended);
+        if !has_account {
+            let url = asset_server_url.clone();
+            let headless = cli.headless;
+            let cache = eqoxide::asset_sync::CacheDirs::resolve();
+            let strings = data_dir.join("eqstr_us.txt");
+            let spells = spells.clone();
+            let spells_path = spells_path.clone();
+            let account = asset_account.clone();
+            model = model.with_auth_hook(Arc::new(move |user: &str, password: &eqoxide::session::Secret| {
+                sync_startup_sets(&url, user, password.expose(), headless, &cache)?;
+                eqstr::load(&strings);
+                spells.fill(&spells_path);
+                account.set(user, password.expose());
+                Ok(())
+            }));
+        }
         let model_ctx = eqoxide::model::ModelContext {
             slots: eqoxide::eq_net::action_loop::ActionLoopSlots {
                 world:           world_b,
@@ -429,6 +460,10 @@ fn main() {
                         model.run(model_ctx).await
                     })
                 });
+                // nothing can supply the missing input without a view
+                if !attended && !sd_exit.load(Ordering::Relaxed) {
+                    eqoxide::crash::exit("session-failed", 1);
+                }
             })
             .expect("spawn eq-net thread");
     } else {
@@ -534,7 +569,7 @@ fn main() {
             acts: app_actions,
             spells: app_spells,
         },
-        eqoxide::app::AssetServerConfig { asset_server_url, asset_user, asset_pass },
+        eqoxide::app::AssetServerConfig { asset_server_url, asset_account },
     );
     if cli.headless {
         // No window: no event loop, no GPU, no display server needed. Returns when shutdown is requested.

@@ -566,8 +566,7 @@ pub struct App {
     /// True once character models have been loaded from the cache (guards one-time load).
     models_loaded: bool,
     asset_server_url: String,
-    asset_user: String,
-    asset_pass: String,
+    asset_account: AssetAccount,
     /// OS window title — "{account} {character} - EQOxide" so side-by-side agent clients are
     /// tellable apart on the taskbar/switcher (#297). Computed once at construction from config.
     window_title: String,
@@ -607,11 +606,35 @@ pub struct SessionHandles {
     pub spells:              std::sync::Arc<crate::spells::SpellDb>,
 }
 
-/// Credentials for the asset-sync agent-ops layer (character model / texture downloads).
+/// The account of the asset server. Clones share one account.
+#[derive(Clone, Default)]
+pub struct AssetAccount(Arc<(Mutex<Option<(String, String)>>, std::sync::Condvar)>);
+
+impl AssetAccount {
+    /// Stores the account and releases every loader that waits for one.
+    pub fn set(&self, user: &str, password: &str) {
+        let (account, changed) = &*self.0;
+        *account.lock().unwrap() = Some((user.to_string(), password.to_string()));
+        changed.notify_all();
+    }
+
+    /// Returns the user name, or `None` if no login has supplied an account.
+    pub fn user(&self) -> Option<String> {
+        self.0 .0.lock().unwrap().as_ref().map(|(user, _)| user.clone())
+    }
+
+    /// Returns the user name and password, and blocks until [`AssetAccount::set`] supplies both.
+    pub fn wait(&self) -> (String, String) {
+        let (account, changed) = &*self.0;
+        let account = changed.wait_while(account.lock().unwrap(), |a| a.is_none()).unwrap();
+        account.clone().expect("the wait ends with an account")
+    }
+}
+
+/// The asset server that supplies models and textures.
 pub struct AssetServerConfig {
     pub asset_server_url: String,
-    pub asset_user:       String,
-    pub asset_pass:       String,
+    pub asset_account:    AssetAccount,
 }
 
 impl App {
@@ -633,11 +656,12 @@ impl App {
         let crate::ipc::ControllerSlots { controller_view, pos_correction } = controller;
         let ZoneHandles { shared_collision, zone_assets } = zone;
         let SessionHandles { game_state_snapshot, net_health, acts, spells } = session;
-        let AssetServerConfig { asset_server_url, asset_user, asset_pass } = asset_server;
+        let AssetServerConfig { asset_server_url, asset_account } = asset_server;
 
         let ui_state = crate::ui::UiState::new(&character_name, eq_ui_dir);
         // Distinct per-client window title (#297): "{account} {character} - EQOxide".
-        let window_title = format!("{} {} - EQOxide", asset_user, character_name);
+        let user = asset_account.user().unwrap_or_default();
+        let window_title = format!("{} {} - EQOxide", user, character_name);
         if testzone_mode {
             // No network thread runs in --testzone mode (it's skipped entirely in main.rs), so
             // nothing else will ever publish into `game_state_snapshot` — it would otherwise sit
@@ -727,7 +751,7 @@ impl App {
             sync_progress: Arc::new(Mutex::new(None)),
             sync_done:     Arc::new(Mutex::new(None)),
             models_loaded: false,
-            asset_server_url, asset_user, asset_pass,
+            asset_server_url, asset_account,
             window_title,
             game_state_snapshot, game_state_view, net_health,
             door_frac: std::collections::HashMap::new(),
@@ -885,8 +909,7 @@ impl App {
         self.load_gen += 1;
         let load_gen = self.load_gen;
         let url  = self.asset_server_url.clone();
-        let user = self.asset_user.clone();
-        let pass = self.asset_pass.clone();
+        let account = self.asset_account.clone();
         // Headless runs never play audio, so they never download it.
         let want_audio = !self.headless;
 
@@ -923,6 +946,7 @@ impl App {
             set_status("Connecting to asset server…");
             let loaded = (|| -> anyhow::Result<assets::ZoneAssets> {
                 // One login covers BOTH sets below.
+                let (user, pass) = account.wait();
                 let sync = crate::asset_sync::AssetSync::login(&url, &user, &pass)?;
                 // Zone music + positional ambience (#226). Best-effort and BEFORE the geometry
                 // sync, so a zone whose geometry fails to load (e.g. an EQG zone the server has
@@ -1290,11 +1314,11 @@ impl App {
         {
             let (model_tx, model_rx) = std::sync::mpsc::channel::<String>();
             let url = self.asset_server_url.clone();
-            let user = self.asset_user.clone();
-            let pass = self.asset_pass.clone();
+            let account = self.asset_account.clone();
             std::thread::Builder::new().name("model-sync-worker".into()).spawn(move || {
                 let wcache = crate::asset_sync::CacheDirs::resolve(); // same XDG path; cheap
                 // One login serves an unbounded queue of `charmodel/<key>` sets.
+                let (user, pass) = account.wait();
                 let sync = match crate::asset_sync::AssetSync::login(&url, &user, &pass) {
                     Ok(s) => s,
                     Err(e) => {
@@ -1317,8 +1341,7 @@ impl App {
         *self.load_status.lock().unwrap() = "Connecting to asset server…".to_string();
 
         let url = self.asset_server_url.clone();
-        let user = self.asset_user.clone();
-        let pass = self.asset_pass.clone();
+        let account = self.asset_account.clone();
         let status = self.load_status.clone();
         let progress = self.sync_progress.clone();
         let done = self.sync_done.clone();
@@ -1331,6 +1354,7 @@ impl App {
             let done_for_body = done.clone();
             run_common_asset_loader(std::panic::AssertUnwindSafe(move || {
                 let result = (|| -> anyhow::Result<()> {
+                    let (user, pass) = account.wait();
                     let sync = crate::asset_sync::AssetSync::login(&url, &user, &pass)?;
                     *status.lock().unwrap() = "Verifying assets…".to_string();
                     crate::asset_sync::sync_set(&sync, "common", &cache, &mut |p| {
@@ -4245,8 +4269,11 @@ mod headless_tests {
             },
             AssetServerConfig {
                 asset_server_url: "http://127.0.0.1:1".into(),
-                asset_user: "u".into(),
-                asset_pass: "p".into(),
+                asset_account: {
+                    let account = super::AssetAccount::default();
+                    account.set("u", "p");
+                    account
+                },
             },
         );
         Rig { app, snapshot, view, frame_req, zone_assets }
@@ -4320,5 +4347,23 @@ mod headless_tests {
         let mut r = rig();
         r.app.shutdown.store(true, std::sync::atomic::Ordering::Relaxed);
         r.app.run_headless();
+    }
+}
+
+#[cfg(test)]
+mod asset_account_tests {
+    use super::AssetAccount;
+
+    #[test]
+    fn a_loader_waits_for_the_account_of_the_login() {
+        let account = AssetAccount::default();
+        let loader = std::thread::spawn({
+            let account = account.clone();
+            move || account.wait()
+        });
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert!(!loader.is_finished());
+        account.set("bob", "pw");
+        assert_eq!(loader.join().unwrap(), ("bob".to_string(), "pw".to_string()));
     }
 }

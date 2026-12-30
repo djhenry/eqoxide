@@ -205,12 +205,10 @@ account:
 `account:`, loaded by `LoginConfig`) have **no such fallback** — with no `--config` flag
 they are read only from `~/.config/eqoxide/config.yaml`, never from a `./config.yaml` in
 the working directory. So a `config.yaml` that exists only in the cwd silently supplies
-renderer settings and *no* login settings: the client connects to `127.0.0.1:5999` as
-username `testuser`, password `REDACTED`, character `Aiquestbot` — the compiled-in
-placeholder defaults, not blanks — with no warning. That looks like a login/account
-problem (wrong password, unknown character) rather than a config-location mistake. Put
-the file in `~/.config/eqoxide/` (or pass `--config`) if it needs to carry
-`server:`/`account:`.
+renderer settings and *no* login settings. The client then has a server address of
+`127.0.0.1:5999` and no account. With `--agent-socket` the client waits at the login phase.
+Without `--agent-socket` the client exits and logs the missing value. Put the file in
+`~/.config/eqoxide/` (or pass `--config`) if it needs to carry `server:`/`account:`.
 
 ### Precedence: per-character config overrides the global one, key by key (#597)
 

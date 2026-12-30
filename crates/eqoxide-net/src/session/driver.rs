@@ -8,7 +8,7 @@ use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use tokio::time::{Duration, sleep};
 
 use eqoxide_core::game_state::GameState;
-use eqoxide_core::session::SessionPhase;
+use eqoxide_core::session::{Secret, SessionPhase};
 use eqoxide_ipc::{ControllerSlots, DoorsShared, NetHealthShared, SessionSlots};
 
 use super::autopilot::{next_command, stall_reason, Profile};
@@ -39,6 +39,7 @@ pub async fn run_session(
     slots: ActionLoopSlots,
     lifecycle: GameplayLifecycle,
     session: SessionSlots,
+    auth: Option<AuthHook>,
 ) -> Result<(), String> {
     let pregame = Pregame {
         profile,
@@ -49,6 +50,7 @@ pub async fn run_session(
         doors: slots.interact.doors_shared.clone(),
         session,
         shutdown: lifecycle.shutdown.clone(),
+        auth,
     };
     let Some(entered) = enter_world(pregame).await? else { return Ok(()) };
     let Entered { stream, net_rx, gs, character, credentials } = entered;
@@ -65,6 +67,10 @@ pub async fn run_session(
     Ok(())
 }
 
+/// Prepares the account that the login server accepted. The hook blocks, so the session driver
+/// runs the hook on a blocking thread. The `Err` value is the reason that ends the login.
+pub type AuthHook = std::sync::Arc<dyn Fn(&str, &Secret) -> Result<(), String> + Send + Sync>;
+
 /// The inputs of [`enter_world`].
 struct Pregame {
     profile: Profile,
@@ -75,6 +81,7 @@ struct Pregame {
     doors: DoorsShared,
     session: SessionSlots,
     shutdown: std::sync::Arc<AtomicBool>,
+    auth: Option<AuthHook>,
 }
 
 /// A zone connection with a character in the world.
@@ -93,12 +100,14 @@ struct Connection {
     net_tx: UnboundedSender<AppPacket>,
     net_rx: UnboundedReceiver<AppPacket>,
     gs: GameState,
+    /// The running [`AuthHook`].
+    auth: Option<tokio::task::JoinHandle<Result<(), String>>>,
 }
 
 impl Connection {
     fn new() -> Self {
         let (net_tx, net_rx) = mpsc::unbounded_channel();
-        Connection { stream: None, link: Link::Login, net_tx, net_rx, gs: GameState::new() }
+        Connection { stream: None, link: Link::Login, net_tx, net_rx, gs: GameState::new(), auth: None }
     }
 }
 
@@ -128,7 +137,14 @@ async fn perform(
                 pregame.doors.lock().unwrap().clear();
                 connection.stream = None;
                 connection.gs = GameState::new();
+                connection.auth = None;
             }
+            Action::Authenticated { username, password } => match pregame.auth.clone() {
+                Some(hook) => {
+                    connection.auth = Some(tokio::task::spawn_blocking(move || hook(&username, &password)));
+                }
+                None => queue.extend(machine.authenticated(Ok(()))),
+            },
             Action::Connect { link, host, port } => {
                 connection.stream = None;
                 match link {
@@ -240,6 +256,14 @@ async fn enter_world(pregame: Pregame) -> Result<Option<Entered>, String> {
             }));
         }
 
+        if connection.auth.as_ref().is_some_and(|hook| hook.is_finished()) {
+            if let Some(hook) = connection.auth.take() {
+                let ready = hook.await.unwrap_or_else(|e| Err(format!("the account setup failed: {e}")));
+                let actions = machine.authenticated(ready);
+                perform(actions, &mut machine, &mut connection, &pregame).await;
+            }
+        }
+
         if connection.stream.is_some() {
             // the guard drops before `machine.lost` runs, `perform` locks `net_health` again
             let drop_cause = pregame.net_health.lock().unwrap().session_drop;
@@ -249,7 +273,8 @@ async fn enter_world(pregame: Pregame) -> Result<Option<Entered>, String> {
             }
         }
 
-        let pending = machine.snapshot().pending;
+        // the request limit starts once the hook ends, a first asset sync downloads every set
+        let pending = machine.snapshot().pending.filter(|_| connection.auth.is_none());
         match (pending, waiting) {
             (Some(command), Some((timed, since))) if command == timed => {
                 let limit = match command {
@@ -348,6 +373,7 @@ mod login_door_publish_tests {
             doors,
             session: Default::default(),
             shutdown: Default::default(),
+            auth: None,
         };
         enter_world(pregame).await.map(|_| ())
     }
@@ -510,7 +536,7 @@ mod login_door_publish_tests {
 mod view_tests {
     use super::*;
     use crate::protocol::{OP_SESSION_REQUEST, OP_SESSION_RESPONSE};
-    use eqoxide_core::session::{Secret, ServerTarget, SessionCommand};
+    use eqoxide_core::session::{ServerTarget, SessionCommand};
 
     fn pregame(login_port: u16, password: Option<&str>, attended: bool, session: SessionSlots) -> Pregame {
         let server = ServerTarget { login_host: "127.0.0.1".into(), login_port, ..Default::default() };
@@ -530,6 +556,7 @@ mod view_tests {
             doors: Default::default(),
             session,
             shutdown: Default::default(),
+            auth: None,
         }
     }
 
@@ -558,6 +585,43 @@ mod view_tests {
         sleep(Duration::from_millis(100)).await;
         assert!(!handle.is_finished());
         handle.abort();
+    }
+
+    #[tokio::test]
+    async fn a_failed_auth_hook_ends_the_login_with_its_reason() {
+        use crate::protocol::{OP_CHAT_MESSAGE, OP_LOGIN_ACCEPTED, OP_PACKET};
+        let server = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let port = server.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let mut plain = [0u8; 32];
+            plain[0] = 1;
+            let mut accepted = vec![0u8; 10];
+            accepted.extend(crate::login::des_encrypt(&plain));
+            let mut buf = [0u8; 4096];
+            while let Ok((n, client)) = server.recv_from(&mut buf).await {
+                if n < 2 || buf[1] != OP_SESSION_REQUEST {
+                    continue;
+                }
+                let mut response = vec![0u8, OP_SESSION_RESPONSE];
+                response.extend_from_slice(&[0u8; 15]);
+                server.send_to(&response, client).await.unwrap();
+                for (seq, opcode, payload) in [(0u16, OP_CHAT_MESSAGE, &[][..]), (1, OP_LOGIN_ACCEPTED, &accepted)] {
+                    let mut datagram = vec![0u8, OP_PACKET];
+                    datagram.extend_from_slice(&seq.to_be_bytes());
+                    datagram.extend_from_slice(&opcode.to_le_bytes());
+                    datagram.extend_from_slice(payload);
+                    server.send_to(&datagram, client).await.unwrap();
+                }
+            }
+        });
+
+        let auth: AuthHook = std::sync::Arc::new(|username, password| {
+            Err(format!("no assets for {username} with {}", password.expose()))
+        });
+        let pregame = Pregame { auth: Some(auth), ..pregame(port, Some("secret"), false, Default::default()) };
+        let ended = tokio::time::timeout(Duration::from_secs(10), enter_world(pregame)).await.unwrap();
+        let reason = ended.err().unwrap();
+        assert!(reason.contains("no assets for tester with secret"), "{reason}");
     }
 
     /// A `Disconnect` from a view must not be answered by a new login from the profile.

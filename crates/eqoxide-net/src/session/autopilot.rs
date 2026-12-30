@@ -13,6 +13,11 @@ pub struct Profile {
     pub create: Option<CharacterCreate>,
 }
 
+/// Returns `value`, or `None` if the config supplies no `value`.
+fn given(value: &str) -> Option<String> {
+    (!value.is_empty()).then(|| value.to_string())
+}
+
 impl From<&LoginConfig> for Profile {
     fn from(config: &LoginConfig) -> Self {
         Profile {
@@ -23,9 +28,9 @@ impl From<&LoginConfig> for Profile {
                 world_port: config.world_port,
                 asset_server_url: String::new(),
             },
-            username: Some(config.username.clone()),
-            password: Some(Secret::new(config.password.clone())),
-            character: Some(config.character_name.clone()),
+            username: given(&config.username),
+            password: given(&config.password).map(Secret::new),
+            character: given(&config.character_name),
             create: config.create.clone(),
         }
     }
@@ -84,6 +89,13 @@ mod tests {
     use super::*;
     use eqoxide_core::game_state::CharacterEntry;
     use eqoxide_core::session::WorldEntry;
+
+    #[test]
+    fn a_config_without_an_account_gives_no_account() {
+        let config = LoginConfig::load(std::path::Path::new("/nonexistent/eqoxide.yaml"));
+        let profile = Profile::from(&config);
+        assert_eq!((profile.username, profile.password, profile.character), (None, None, None));
+    }
 
     fn profile() -> Profile {
         Profile {

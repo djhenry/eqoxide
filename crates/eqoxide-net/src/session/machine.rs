@@ -28,6 +28,9 @@ pub enum Action {
     Connect { link: Link, host: String, port: u16 },
     Send { opcode: u16, payload: Vec<u8> },
     Close,
+    /// Prepares the account that the login server accepted. The driver answers with
+    /// [`SessionMachine::authenticated`].
+    Authenticated { username: String, password: Secret },
     /// Start gameplay on the zone connection.
     EnterGame { character: String },
 }
@@ -318,6 +321,21 @@ impl SessionMachine {
         }
     }
 
+    /// Continues the login once the account is ready to use, or ends the login with the reason
+    /// that `ready` contains.
+    pub fn authenticated(&mut self, ready: Result<(), String>) -> Vec<Action> {
+        if self.view.pending != Some("login") {
+            return Vec::new();
+        }
+        match ready {
+            Ok(()) => send(OP_SERVER_LIST_REQUEST, 4u32.to_le_bytes()),
+            Err(reason) => {
+                self.fail(reason);
+                vec![Action::Close]
+            }
+        }
+    }
+
     fn login_packet(&mut self, opcode: u16, payload: &[u8]) -> Vec<Action> {
         let pending = self.view.pending;
         match opcode {
@@ -330,7 +348,7 @@ impl SessionMachine {
                     self.lsid = lsid;
                     self.ls_key = key;
                     tracing::info!("EQ: login accepted: lsid={lsid}");
-                    send(OP_SERVER_LIST_REQUEST, 4u32.to_le_bytes())
+                    vec![Action::Authenticated { username: self.username.clone(), password: self.password.clone() }]
                 }
                 None => {
                     self.fail("Login credentials rejected");
@@ -566,6 +584,7 @@ mod tests {
     fn at_world() -> SessionMachine {
         let mut m = logging_in();
         m.packet(Link::Login, OP_LOGIN_ACCEPTED, &login_reply(1));
+        m.authenticated(Ok(()));
         m.packet(Link::Login, OP_SERVER_LIST_RESPONSE, &server_list(&["Alpha", "Beta"]));
         m
     }
@@ -591,10 +610,23 @@ mod tests {
     }
 
     #[test]
-    fn login_accepted_requests_the_server_list() {
+    fn login_accepted_requests_the_server_list_once_authenticated() {
         let mut m = logging_in();
         let actions = m.packet(Link::Login, OP_LOGIN_ACCEPTED, &login_reply(1));
-        assert!(sends(&actions, OP_SERVER_LIST_REQUEST));
+        assert_eq!(actions, [Action::Authenticated { username: "bob".into(), password: Secret::new("pw") }]);
+        assert!(sends(&m.authenticated(Ok(())), OP_SERVER_LIST_REQUEST));
+    }
+
+    #[test]
+    fn failed_asset_hook_stays_in_login_with_the_reason() {
+        let mut m = logging_in();
+        m.packet(Link::Login, OP_LOGIN_ACCEPTED, &login_reply(1));
+        let actions = m.authenticated(Err("the asset server is unreachable".into()));
+        let s = m.snapshot();
+        assert_eq!((s.phase, s.pending), (SessionPhase::Login, None));
+        assert_eq!(s.last_failure.as_deref(), Some("the asset server is unreachable"));
+        assert_eq!(actions, [Action::Close]);
+        assert!(!m.transient());
     }
 
     #[test]
