@@ -1267,17 +1267,9 @@ impl EqRenderer {
         }
     }
 
-    /// Encode all render passes for one frame in correct depth order.
-    /// Camera is computed here and stored on self for HUD label projection.
-    pub fn render_frame(
-        &mut self,
-        encoder:    &mut wgpu::CommandEncoder,
-        view:       &wgpu::TextureView,
-        scene:      &crate::scene::SceneState,
-        cam_eye:    [f32; 3],
-        cam_target: [f32; 3],
-        dt:         f32,
-    ) {
+    /// Loads the character models that `scene` draws and advances the animation of each model
+    /// by `dt`. `center` is the point that the models load around.
+    pub(crate) fn prepare_characters(&mut self, scene: &crate::scene::SceneState, center: [f32; 3], dt: f32) {
         use crate::gpu::GpuModel;
 
         // Lazy character-model loading (eqoxide#224): parse + upload the models that the entities
@@ -1291,7 +1283,7 @@ impl EqRenderer {
             let mut needed: Vec<(&'static str, u8)> = Vec::with_capacity(scene.billboards.len() + 1);
             needed.push(crate::models::character_model_key(&scene.player_race, scene.player_gender));
             for b in &scene.billboards {
-                let d = [b.pos[0] - cam_target[0], b.pos[1] - cam_target[1], b.pos[2] - cam_target[2]];
+                let d = [b.pos[0] - center[0], b.pos[1] - center[1], b.pos[2] - center[2]];
                 if d[0] * d[0] + d[1] * d[1] + d[2] * d[2] > dd2 { continue; }
                 needed.push(crate::models::character_model_key(&b.race, b.gender));
             }
@@ -1440,6 +1432,43 @@ impl EqRenderer {
                 .chain(if scene.player_race.is_empty() { None } else { Some(0) })
                 .collect();
         self.anim_states.retain(|id, _| live_ids.contains(id));
+    }
+
+    /// Loads the models of the items that the player and the entities of `scene` hold.
+    pub(crate) fn ensure_held_items(&mut self, scene: &crate::scene::SceneState) {
+        // Ensure the player's equipped weapon models are loaded. Source is unified with every
+        // other spawn: the equipment material array (slots 7/8), with the inventory IDFile
+        // preferred when present — so an off-hand held item broadcast only via material still
+        // loads for the self player (eqoxide#515).
+        let self_keys: Vec<String> = crate::models::self_held_item_keys(
+                &scene.player_equipment,
+                &scene.primary_weapon_idfile,
+                &scene.secondary_weapon_idfile,
+                false,
+            ).into_iter().flatten().map(|(key, _bone)| key).collect();
+        for key in self_keys { self.ensure_weapon(&key); }
+        // Same for every entity's held items (spawn equipment slots 7/8; both hit the
+        // per-IDFile cache, including a negative cache, so this is cheap after first sight).
+        let entity_keys: Vec<String> = scene.billboards.iter()
+            .flat_map(|b| crate::models::held_item_keys(&b.equipment, b.dead))
+            .flatten()
+            .map(|(key, _bone)| key)
+            .collect();
+        for key in entity_keys { self.ensure_weapon(&key); }
+    }
+
+    /// Encode all render passes for one frame in correct depth order.
+    /// Camera is computed here and stored on self for HUD label projection.
+    pub fn render_frame(
+        &mut self,
+        encoder:    &mut wgpu::CommandEncoder,
+        view:       &wgpu::TextureView,
+        scene:      &crate::scene::SceneState,
+        cam_eye:    [f32; 3],
+        cam_target: [f32; 3],
+        dt:         f32,
+    ) {
+        self.prepare_characters(scene, cam_target, dt);
 
         let aspect = self.surface_config.width as f32 / self.surface_config.height as f32;
         let view_proj = crate::camera::look_at_perspective(
@@ -1475,25 +1504,7 @@ impl EqRenderer {
 
         self.ensure_equipment_textures(scene);
         self.note_missing_door_models(scene);
-        // Ensure the player's equipped weapon models are loaded. Source is unified with every
-        // other spawn: the equipment material array (slots 7/8), with the inventory IDFile
-        // preferred when present — so an off-hand held item broadcast only via material still
-        // loads for the self player (eqoxide#515).
-        let self_keys: Vec<String> = crate::models::self_held_item_keys(
-                &scene.player_equipment,
-                &scene.primary_weapon_idfile,
-                &scene.secondary_weapon_idfile,
-                false,
-            ).into_iter().flatten().map(|(key, _bone)| key).collect();
-        for key in self_keys { self.ensure_weapon(&key); }
-        // Same for every entity's held items (spawn equipment slots 7/8; both hit the
-        // per-IDFile cache, including a negative cache, so this is cheap after first sight).
-        let entity_keys: Vec<String> = scene.billboards.iter()
-            .flat_map(|b| crate::models::held_item_keys(&b.equipment, b.dead))
-            .flatten()
-            .map(|(key, _bone)| key)
-            .collect();
-        for key in entity_keys { self.ensure_weapon(&key); }
+        self.ensure_held_items(scene);
 
         // Time-of-day sky gradient (eqoxide#561). Compute the live hour-of-day from the world clock
         // (extrapolated fresh each frame — the snapshot's `received_at` only moves on a packet, so
