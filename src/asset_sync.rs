@@ -384,6 +384,23 @@ impl AssetSync {
             .to_string();
         Ok(Self { base: base.to_string(), token, agent })
     }
+
+    pub(crate) fn get_inspection_response(
+        &self,
+        path: &str,
+        capabilities: Option<&str>,
+    ) -> anyhow::Result<ureq::Response> {
+        let mut request = self
+            .agent
+            .get(&format!("{}{path}", self.base))
+            .set("Authorization", &format!("Bearer {}", self.token));
+        if let Some(capabilities) = capabilities {
+            request = request
+                .set("X-Eqoxide-Asset-Readers", "2")
+                .set("X-Eqoxide-Asset-Capabilities", capabilities);
+        }
+        Ok(request.call()?)
+    }
 }
 
 impl Transport for AssetSync {
