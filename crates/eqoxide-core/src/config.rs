@@ -458,7 +458,7 @@ pub struct LoginConfig {
 /// Appearance + stat allocation for creating a new character. Stats must
 /// satisfy the server's per-class/race floors and total; cosmetic fields
 /// default to 0.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CharacterCreate {
     pub race:       u32,
     pub class:      u32,

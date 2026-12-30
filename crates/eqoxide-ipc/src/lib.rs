@@ -32,6 +32,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use tokio::sync::oneshot;
+use eqoxide_core::session::{accepts, SessionCommand, SessionSnapshot, WrongPhase};
 
 /// The A3 Command-with-result outcome types (#557 — `ipc` owns them because its own await-slot
 /// aliases below reference them; see `result`'s module doc for why they moved down out of
@@ -2670,3 +2671,108 @@ mod world_roster_tests_643 {
 }
 
 mod event_feed;
+
+/// The reason that [`SessionSlots::submit`] refuses a command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SubmitError {
+    WrongPhase(WrongPhase),
+    /// The named command still waits for the net thread or for the server.
+    Busy(&'static str),
+}
+
+impl std::fmt::Display for SubmitError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SubmitError::WrongPhase(refusal) => refusal.fmt(f),
+            SubmitError::Busy(command) => write!(f, "{command} is still pending"),
+        }
+    }
+}
+
+/// The pre-game session slots. Views submit commands and read the snapshot. The net thread takes
+/// commands and publishes the snapshot.
+#[derive(Clone, Default)]
+pub struct SessionSlots {
+    command: Arc<Mutex<Option<SessionCommand>>>,
+    snapshot: Arc<arc_swap::ArcSwap<SessionSnapshot>>,
+}
+
+impl SessionSlots {
+    /// Stores `command` for the net thread, or returns why the session cannot run `command` now.
+    ///
+    /// `Disconnect` replaces a pending command.
+    pub fn submit(&self, command: SessionCommand) -> Result<(), SubmitError> {
+        let mut slot = self.command.lock().unwrap();
+        let snapshot = self.snapshot.load();
+        accepts(snapshot.phase, &command).map_err(SubmitError::WrongPhase)?;
+        if !matches!(command, SessionCommand::Disconnect) {
+            if let Some(busy) = slot.as_ref().map(SessionCommand::name).or(snapshot.pending) {
+                return Err(SubmitError::Busy(busy));
+            }
+        }
+        *slot = Some(command);
+        Ok(())
+    }
+
+    /// Removes and returns the submitted command, or `None` if no command waits.
+    pub fn take(&self) -> Option<SessionCommand> {
+        self.command.lock().unwrap().take()
+    }
+
+    /// Replaces the snapshot.
+    pub fn publish(&self, snapshot: SessionSnapshot) {
+        self.snapshot.store(Arc::new(snapshot));
+    }
+
+    /// Returns the latest published snapshot.
+    pub fn snapshot(&self) -> Arc<SessionSnapshot> {
+        self.snapshot.load_full()
+    }
+}
+
+#[cfg(test)]
+mod session_slot_tests {
+    use super::*;
+    use eqoxide_core::session::SessionPhase;
+
+    fn slots_in(phase: SessionPhase) -> SessionSlots {
+        let slots = SessionSlots::default();
+        slots.publish(SessionSnapshot { phase, ..Default::default() });
+        slots
+    }
+
+    fn enter(name: &str) -> SessionCommand {
+        SessionCommand::Enter { name: name.into() }
+    }
+
+    #[test]
+    fn submit_refuses_a_command_in_the_wrong_phase() {
+        let slots = slots_in(SessionPhase::Login);
+        let refusal = slots.submit(enter("Aldric")).unwrap_err();
+        assert_eq!(refusal.to_string(), "enter is not allowed in login");
+        assert!(slots.take().is_none());
+    }
+
+    #[test]
+    fn submit_refuses_a_second_command_while_one_is_pending() {
+        let slots = slots_in(SessionPhase::CharacterSelect);
+        slots.submit(enter("Aldric")).unwrap();
+        assert_eq!(slots.submit(enter("Brom")), Err(SubmitError::Busy("enter")));
+        assert!(matches!(slots.take(), Some(SessionCommand::Enter { name }) if name == "Aldric"));
+
+        slots.publish(SessionSnapshot {
+            phase: SessionPhase::CharacterSelect,
+            pending: Some("delete"),
+            ..Default::default()
+        });
+        assert_eq!(slots.submit(enter("Brom")), Err(SubmitError::Busy("delete")));
+    }
+
+    #[test]
+    fn disconnect_replaces_a_pending_command() {
+        let slots = slots_in(SessionPhase::CharacterSelect);
+        slots.submit(enter("Aldric")).unwrap();
+        slots.submit(SessionCommand::Disconnect).unwrap();
+        assert!(matches!(slots.take(), Some(SessionCommand::Disconnect)));
+    }
+}
