@@ -151,6 +151,8 @@ pub fn empty_state() -> OpState {
         group_slots: Default::default(),
         guild_slots: Default::default(),
         frame_req: Default::default(),
+        session: Default::default(),
+        presets: std::path::PathBuf::from("/nonexistent/servers.yaml"),
     }
 }
 

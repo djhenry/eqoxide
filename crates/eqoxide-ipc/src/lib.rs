@@ -2693,30 +2693,42 @@ impl std::fmt::Display for SubmitError {
 /// commands and publishes the snapshot.
 #[derive(Clone, Default)]
 pub struct SessionSlots {
-    command: Arc<Mutex<Option<SessionCommand>>>,
+    command: Arc<Mutex<std::collections::VecDeque<SessionCommand>>>,
     snapshot: Arc<arc_swap::ArcSwap<SessionSnapshot>>,
 }
 
 impl SessionSlots {
     /// Stores `command` for the net thread, or returns why the session cannot run `command` now.
     ///
-    /// `Disconnect` replaces a pending command.
+    /// `Disconnect` replaces every waiting command.
     pub fn submit(&self, command: SessionCommand) -> Result<(), SubmitError> {
-        let mut slot = self.command.lock().unwrap();
+        self.store([command])
+    }
+
+    /// Stores `first` and `second` for the net thread to take in that order, or returns why the
+    /// session cannot run `first` now.
+    pub fn submit_pair(&self, first: SessionCommand, second: SessionCommand) -> Result<(), SubmitError> {
+        self.store([first, second])
+    }
+
+    fn store<const N: usize>(&self, commands: [SessionCommand; N]) -> Result<(), SubmitError> {
+        let mut queue = self.command.lock().unwrap();
         let snapshot = self.snapshot.load();
-        accepts(snapshot.phase, &command).map_err(SubmitError::WrongPhase)?;
-        if !matches!(command, SessionCommand::Disconnect) {
-            if let Some(busy) = slot.as_ref().map(SessionCommand::name).or(snapshot.pending) {
+        if let Some(first) = commands.first() {
+            accepts(snapshot.phase, first).map_err(SubmitError::WrongPhase)?;
+            if matches!(first, SessionCommand::Disconnect) {
+                queue.clear();
+            } else if let Some(busy) = queue.front().map(SessionCommand::name).or(snapshot.pending) {
                 return Err(SubmitError::Busy(busy));
             }
         }
-        *slot = Some(command);
+        queue.extend(commands);
         Ok(())
     }
 
-    /// Removes and returns the submitted command, or `None` if no command waits.
+    /// Removes and returns the oldest submitted command, or `None` if no command waits.
     pub fn take(&self) -> Option<SessionCommand> {
-        self.command.lock().unwrap().take()
+        self.command.lock().unwrap().pop_front()
     }
 
     /// Replaces the snapshot.
@@ -2766,6 +2778,22 @@ mod session_slot_tests {
             ..Default::default()
         });
         assert_eq!(slots.submit(enter("Brom")), Err(SubmitError::Busy("delete")));
+    }
+
+    #[test]
+    fn a_pair_is_taken_in_order_and_blocks_other_commands() {
+        let slots = slots_in(SessionPhase::Server);
+        let select = SessionCommand::SelectServer(Default::default());
+        let login = SessionCommand::Login { username: "bob".into(), password: eqoxide_core::session::Secret::new("pw") };
+        slots.submit_pair(select, login).unwrap();
+        assert!(matches!(slots.take(), Some(SessionCommand::SelectServer(_))));
+        slots.publish(SessionSnapshot { phase: SessionPhase::Login, ..Default::default() });
+        assert_eq!(
+            slots.submit(SessionCommand::SelectServer(Default::default())),
+            Err(SubmitError::Busy("login"))
+        );
+        assert!(matches!(slots.take(), Some(SessionCommand::Login { .. })));
+        assert!(slots.take().is_none());
     }
 
     #[test]

@@ -33,6 +33,7 @@ pub mod interact;
 mod merchant;
 mod events;
 mod social;
+mod session;
 // #347/B1: the single polarity site for "queued or refused" — see `refusal.rs`.
 mod refusal;
 // #952/#956: the single site for "you sent two mutually exclusive forms of one argument" — plus the
@@ -340,6 +341,10 @@ pub struct OpState {
     pub guild_slots:     eqoxide_ipc::GuildSlots,
     /// The pending frame capture that the render thread services.
     pub frame_req:       eqoxide_ipc::FrameReq,
+    /// The pre-game session slots that `session.*` writes and `observe.session` reads.
+    pub session:         eqoxide_ipc::SessionSlots,
+    /// The server preset file that `session.connect` reads.
+    pub presets:         std::path::PathBuf,
 }
 
 impl OpState {

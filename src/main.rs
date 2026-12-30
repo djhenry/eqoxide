@@ -360,6 +360,9 @@ fn main() {
     let net_health_shared: ipc::NetHealthShared =
         Arc::new(Mutex::new(ipc::NetHealth::default()));
 
+    // pre-game session slots that the net thread and the agent ops share
+    let session_slots = eqoxide::ipc::SessionSlots::default();
+
     // EQ network task — skipped in --testzone mode (offline debug)
     let character_name = login_cfg.character_name.clone();
     let asset_server_url = app_cfg.asset_server_url.clone();
@@ -438,7 +441,7 @@ fn main() {
                 game_state_snapshot: gss,
                 net_health:          nh,
             },
-            session: eqoxide::ipc::SessionSlots::default(),
+            session: session_slots.clone(),
         };
         // #634: the thread body runs inside `run_net_thread`, which catches a panic AND publishes an
         // explicit terminal reason into `net_thread_dead` on EVERY exit path (panic, fatal `Err`,
@@ -524,6 +527,8 @@ fn main() {
     // something every launch exposes via an undocumented default path.
     if let (Some(agent_socket_path), Some(agent_listener)) = (cli.agent_socket.clone(), agent_listener) {
         let op_state = agent_ops::OpState {
+            session: session_slots.clone(),
+            presets: config::config_dir().join("servers.yaml"),
             world,
             zone_assets: zone_assets.clone(),
             net_thread_dead,

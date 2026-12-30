@@ -374,6 +374,60 @@ pub struct ItemText {
     pub snapshot_age_ms: u64,
 }
 
+/// `observe.session`: the pre-game session.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionView {
+    /// `server`, `login`, `world`, `character_select`, `character_create`, `entering_world` or
+    /// `in_world`.
+    pub phase: String,
+    pub server: Option<String>,
+    pub worlds: Vec<SessionWorld>,
+    pub characters: Vec<CharacterSummary>,
+    /// The creation tables, present in `character_create` only.
+    pub options: Option<CreationTables>,
+    pub rolled_name: Option<String>,
+    /// The command that waits for a server answer.
+    pub pending: Option<String>,
+    pub last_failure: Option<String>,
+}
+
+/// One world of the server list.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionWorld {
+    pub id: u32,
+    pub name: String,
+    /// The status value that the login server sends.
+    pub status: i32,
+    pub players: u32,
+}
+
+/// The character creation tables of the server.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CreationTables {
+    pub allocations: Vec<StatTable>,
+    pub combos: Vec<CreationChoice>,
+}
+
+/// The stats of one allocation, in the order STR, STA, AGI, DEX, WIS, INT, CHA.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StatTable {
+    pub index: u32,
+    pub base: [u32; 7],
+    /// The points to add on top of `base`.
+    pub default_points: [u32; 7],
+}
+
+/// One race, class, deity and start zone that the server accepts.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CreationChoice {
+    pub race: u32,
+    pub class: u32,
+    pub deity: u32,
+    pub start_zone: u32,
+    /// The `index` of the [`StatTable`] that applies.
+    pub allocation_index: u32,
+}
+
 /// `observe.characters`: the account's character-select list from login (#1238).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CharacterList {
@@ -762,6 +816,7 @@ pub enum Reply {
     ItemText(ItemText),
     RezOffer(RezOffer),
     CharacterList(CharacterList),
+    SessionView(SessionView),
     PlayerInspect(PlayerInspect),
     Who(Who),
     Frame(Frame),
@@ -788,7 +843,7 @@ macro_rules! reply_from {
 
 reply_from!(
     Receipt, GroupRoster, GuildRoster, MerchantList, QuestLog, QuestsCompleted, QuestOffers, Friends,
-    TrainerList, Events, ItemText, RezOffer, CharacterList, Who, Frame, Inventory, Messages, Dialogue, Spells,
+    TrainerList, Events, ItemText, RezOffer, CharacterList, SessionView, Who, Frame, Inventory, Messages, Dialogue, Spells,
     Skills, Doors, ZoneEntrances, ZoneExits, RaidRoster, Hotbar, Ground, PlayerInspect, DuelStatus,
 );
 
@@ -853,6 +908,7 @@ impl Reply {
             Op::ObserveItemText => read(body, Reply::ItemText),
             Op::ObserveRezOffer => read(body, Reply::RezOffer),
             Op::ObserveCharacters => read(body, Reply::CharacterList),
+            Op::ObserveSession => read(body, Reply::SessionView),
             Op::ObserveInspect => read(body, Reply::PlayerInspect),
             Op::ObserveWho => read(body, Reply::Who),
             Op::ObserveFrame => read(body, Reply::Frame),
