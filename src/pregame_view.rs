@@ -104,7 +104,8 @@ impl PregameView {
     /// `None` for a screen with no preview.
     pub fn scene(&self) -> Option<(SceneState, bool)> {
         let PreviewSubject {
-            race, gender, face, hair_color, hair_style, equipment, tint, heading, close_up,
+            race, gender, face, hair_color, hair_style, beard, beard_color, eye_color1, eye_color2,
+            equipment, tint, heading, close_up,
         } = self.screens.preview(&self.session.snapshot())?;
         let scene = SceneState {
             player_race: race,
@@ -112,6 +113,10 @@ impl PregameView {
             player_face: face,
             player_haircolor: hair_color,
             player_hairstyle: hair_style,
+            player_beard: beard,
+            player_beard_color: beard_color,
+            player_eye_color1: eye_color1,
+            player_eye_color2: eye_color2,
             player_equipment: equipment,
             player_equipment_tint: tint,
             player_heading: heading,
@@ -121,9 +126,9 @@ impl PregameView {
         Some((scene, close_up))
     }
 
-    /// Replaces the faces that the creation screen offers.
-    pub fn set_face_variants(&mut self, faces: Vec<u8>) {
-        self.screens.set_face_variants(faces);
+    /// Replaces the appearance choices that the creation screen offers.
+    pub fn set_appearance_options(&mut self, options: crate::models::Available) {
+        self.screens.set_appearance_options(options);
     }
 }
 
@@ -214,6 +219,10 @@ mod tests {
             face: 3,
             hair_color: 4,
             hair_style: 2,
+            beard: 5,
+            beard_color: 6,
+            eye_color1: 7,
+            eye_color2: 8,
             equipment: [EquipLook { material: 5, color: 0xFF01_0203, ..Default::default() }; 9],
             ..Default::default()
         };
@@ -229,7 +238,9 @@ mod tests {
         let (scene, close_up) = view.scene().unwrap();
         assert!(!close_up);
         assert_eq!((scene.player_race.as_str(), scene.player_gender), ("HUM", 1));
-        assert_eq!((scene.player_face, scene.player_haircolor, scene.player_hairstyle), (3, 4, 2));
+        assert_eq!(scene.player_appearance(), crate::head::Appearance {
+            face: 3, hairstyle: 2, hair_color: 4, beard: 5, beard_color: 6, eyes: [7, 8],
+        });
         assert_eq!(scene.player_equipment, [5; 9]);
         // an empty action leaves the renderer on the walking clip
         assert_eq!(scene.player_action, "standing");

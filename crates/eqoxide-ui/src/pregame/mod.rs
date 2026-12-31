@@ -34,6 +34,12 @@ pub struct PreviewSubject {
     pub face: u8,
     pub hair_color: u8,
     pub hair_style: u8,
+    pub beard: u8,
+    pub beard_color: u8,
+    /// Color of the left eye.
+    pub eye_color1: u8,
+    /// Color of the right eye.
+    pub eye_color2: u8,
     /// The worn materials in the order of `CharacterEntry::equipment`.
     pub equipment: [u32; 9],
     /// The RGB tint of each worn material.
@@ -101,9 +107,9 @@ impl Pregame {
             && (session.server.is_none() || self.browsing)
     }
 
-    /// Replaces the faces that the creation screen offers.
-    pub fn set_face_variants(&mut self, faces: Vec<u8>) {
-        self.create.faces = faces;
+    /// Replaces the appearance choices that the creation screen offers.
+    pub fn set_appearance_options(&mut self, options: eqoxide_renderer::models::Available) {
+        self.create.options = options;
     }
 
     /// Returns the character that the screen of the phase of `session` previews, or `None` for a

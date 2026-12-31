@@ -322,17 +322,34 @@ type SharedCamera = Arc<Mutex<SharedCameraState>>;
 type SharedWireframe = Arc<Mutex<bool>>;
 type SharedWindow = Arc<Mutex<Option<Arc<Window>>>>;
 
-/// Live head-part selection (0-indexed face, 0-indexed hairstyle: 0=bald) for iterating on
-/// face/hair rendering. Set at launch by `--face N`/`--hairstyle N` and live via `POST /head`.
-/// The skinned draw loop reads these and applies `models::head_part_visible`.
+/// Live head part selection for iterating on face and hair rendering. Set at launch by
+/// `--face N` and `--hairstyle N` and live by `POST /head`. The skinned draw loop reads these
+/// and applies `models::visible_meshes`.
 static SEL_FACE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 static SEL_HAIR: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
-/// Haircolor tint index (0-23; >=24 = no tint) applied to painted-hair scalp prims.
+/// Haircolor tint index (0-23; >=24 = no tint) applied to hair models.
 static SEL_HAIRCOLOR: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(255);
+/// Beard style and beard color index (255 = none), and the eye color of both eyes.
+static SEL_BEARD: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(255);
+static SEL_BEARDCOLOR: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(255);
+static SEL_EYE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 /// Camera focus height as a percentage of model height (0 = feet, 50 = center, 100 = top of head).
 /// The orbit camera keeps this point centered, so ~85-95 frames the head for face/hair inspection.
 /// Set via `POST /head {"target":N}`.
 static SEL_TARGET: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(50);
+
+/// Returns the appearance that the live head part selection names.
+fn selected_appearance() -> eqoxide::head::Appearance {
+    use std::sync::atomic::Ordering::Relaxed;
+    eqoxide::head::Appearance {
+        face: SEL_FACE.load(Relaxed),
+        hairstyle: SEL_HAIR.load(Relaxed),
+        hair_color: SEL_HAIRCOLOR.load(Relaxed),
+        beard: SEL_BEARD.load(Relaxed),
+        beard_color: SEL_BEARDCOLOR.load(Relaxed),
+        eyes: [SEL_EYE.load(Relaxed); 2],
+    }
+}
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct SharedCameraState {
@@ -360,6 +377,8 @@ fn main() {
         eprintln!("Options:");
         eprintln!("  --markers    Render colored cubes at body-part centers with labels");
         eprintln!("  --parts      Exploded view: render each primitive side-by-side");
+        eprintln!("  --face N, --hairstyle N, --haircolor N, --beard N, --beardcolor N, --eye N");
+        eprintln!("               — head choices to draw");
         eprintln!();
         eprintln!("HTTP API (default port 8766):");
         eprintln!("  GET  /camera       — current camera state");
@@ -406,7 +425,7 @@ fn main() {
         .unwrap_or(8766);
     let show_markers = args.contains(&"--markers".to_string());
     let parts_mode   = args.contains(&"--parts".to_string());
-    // Head-part selection for face/hair iteration (0-indexed; hairstyle 0 = bald).
+    // head part selection for face and hair iteration
     if let Some(f) = args.iter().position(|a| a == "--face").and_then(|i| args.get(i + 1)).and_then(|s| s.parse().ok()) {
         SEL_FACE.store(f, std::sync::atomic::Ordering::Relaxed);
     }
@@ -415,6 +434,11 @@ fn main() {
     }
     if let Some(c) = args.iter().position(|a| a == "--haircolor").and_then(|i| args.get(i + 1)).and_then(|s| s.parse().ok()) {
         SEL_HAIRCOLOR.store(c, std::sync::atomic::Ordering::Relaxed);
+    }
+    for (flag, selected) in [("--beard", &SEL_BEARD), ("--beardcolor", &SEL_BEARDCOLOR), ("--eye", &SEL_EYE)] {
+        if let Some(v) = args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).and_then(|s| s.parse().ok()) {
+            selected.store(v, std::sync::atomic::Ordering::Relaxed);
+        }
     }
 
     let frame_req:     FrameReq         = Arc::new(Mutex::new(None));
@@ -666,8 +690,7 @@ struct SkinnedView {
     joints_buf: wgpu::Buffer,
     joints_bg:  wgpu::BindGroup,
     race:       String,
-    /// 0 = male, 1 = female — with `race`, drives the native hair-tint race gate
-    /// exactly like the live client (`head::hair_tint_applies`, #519).
+    /// 0 = male, 1 = female. With `race`, selects the painted beard color as the client does.
     gender:     u8,
     arch:       String,
     /// Resolved `--clip` index. `None` = the ordinary idle-with-walk-fallback the client uses.
@@ -687,7 +710,7 @@ struct ModelViewerApp {
     /// When set, render skinned with the client's race-driven scale (matches the live
     /// client). The 3-letter race code (e.g. "HUM") drives target_height_for.
     race:           Option<String>,
-    /// 0 = male, 1 = female (from `--gender`); feeds the hair-tint race gate.
+    /// 0 = male, 1 = female (from `--gender`); selects the painted beard color.
     gender:         u8,
     shared_camera:  SharedCamera,
     shared_wire:    SharedWireframe,
@@ -903,11 +926,8 @@ impl ApplicationHandler for ModelViewerApp {
         let mut meshes: Vec<gpu::GpuMesh>                              = Vec::new();
         let mut static_slots: Vec<Option<eqoxide::models::EquipSlot>> = Vec::new();
         let mut static_head_parts: Vec<Option<eqoxide::models::HeadPart>> = Vec::new();
-        let mut static_head_hidden: Vec<bool>                         = Vec::new();
-        for (mesh, (&slot, (&hp, &dh))) in asset.meshes.iter()
-            .zip(asset.equip_slots.iter()
-                .zip(asset.head_parts.iter()
-                    .zip(asset.head_default_hidden.iter())))
+        for (mesh, (&slot, &hp)) in asset.meshes.iter()
+            .zip(asset.equip_slots.iter().zip(asset.head_parts.iter()))
         {
             if mesh.positions.is_empty() || mesh.indices.is_empty() { continue; }
             let vertices: Vec<gpu::Vertex> = mesh.positions.iter().enumerate()
@@ -929,7 +949,6 @@ impl ApplicationHandler for ModelViewerApp {
                             render_mode: eqoxide::assets::RenderMode::Opaque, anim: None });
             static_slots.push(slot);
             static_head_parts.push(hp);
-            static_head_hidden.push(dh);
         }
 
         let model = GpuStaticModel {
@@ -940,7 +959,6 @@ impl ApplicationHandler for ModelViewerApp {
             },
             prefix: asset.prefix.clone(), equip_slots: static_slots,
             head_parts: static_head_parts,
-            head_default_hidden: static_head_hidden,
             true_height: asset.true_height,
             clip_bounds: vec![],
             feet_offset: 0.0,
@@ -968,13 +986,10 @@ impl ApplicationHandler for ModelViewerApp {
                     let mut smeshes: Vec<GpuSkinnedMesh>                          = Vec::new();
                     let mut sslots: Vec<Option<eqoxide::models::EquipSlot>>       = Vec::new();
                     let mut shead_parts: Vec<Option<eqoxide::models::HeadPart>>   = Vec::new();
-                    let mut shead_hidden: Vec<bool>                               = Vec::new();
-                    for (((mesh, sd_opt), &mesh_node_scale), (&slot, (&hp, &dh))) in asset.meshes.iter()
+                    for (((mesh, sd_opt), &mesh_node_scale), (&slot, &hp)) in asset.meshes.iter()
                         .zip(asset.skin_meshes.iter())
                         .zip(asset.skinned_mesh_scales.iter())
-                        .zip(asset.equip_slots.iter()
-                            .zip(asset.head_parts.iter()
-                                .zip(asset.head_default_hidden.iter())))
+                        .zip(asset.equip_slots.iter().zip(asset.head_parts.iter()))
                     {
                         if mesh.positions.is_empty() || mesh.indices.is_empty() { continue; }
                         let sd = sd_opt.as_ref();
@@ -995,14 +1010,13 @@ impl ApplicationHandler for ModelViewerApp {
                             base_color: mesh.base_color, mesh_node_scale });
                         sslots.push(slot);
                         shead_parts.push(hp);
-                        shead_hidden.push(dh);
                     }
                     let smodel = GpuSkinnedModel {
                         meshes: smeshes, texture_bind_groups: sk_tex_bgs, skin,
                         node_scale: asset.skinned_node_scale, y_bottom: asset.y_bottom,
                         x_center: asset.x_center, z_center: asset.z_center,
                         prefix: asset.prefix.clone(), equip_slots: sslots,
-                        head_parts: shead_parts, head_default_hidden: shead_hidden,
+                        head_parts: shead_parts,
                         true_height: asset.true_height, clip_bounds: asset.clip_bounds.clone(),
                         feet_offset: asset.feet_offset,
                     };
@@ -1019,7 +1033,7 @@ impl ApplicationHandler for ModelViewerApp {
                     // CPU skinned AABB at the idle pose (frame 0) — should EXACTLY match what the
                     // GPU renders (skin_point mirrors the shader). If this != the visible GPU size,
                     // the divergence is in the joint buffer / shader, not the scale math.
-                    {
+                    if !smodel.skin.clips.is_empty() {
                         use glam::Mat4;
                         let idle = smodel.skin.clip_for_action("idle")
                             .or_else(|| smodel.skin.clip_for_action("walking")).unwrap_or(0);
@@ -1056,7 +1070,7 @@ impl ApplicationHandler for ModelViewerApp {
                     // GPU readback: run the real GPU skinning math over the same verts +
                     // frame-0 matrices and measure the result. If this != the CPU extent,
                     // the GPU pipeline itself diverges.
-                    {
+                    if !smodel.skin.clips.is_empty() {
                         let idle0 = smodel.skin.clip_for_action("idle")
                             .or_else(|| smodel.skin.clip_for_action("walking")).unwrap_or(0);
                         let m0 = smodel.skin.evaluate(idle0, 0.0);
@@ -1420,10 +1434,10 @@ fn render_frame(s: &mut ViewerState) {
     // Write entity uniform for each mesh. Painted-hair scalp prims get the
     // haircolor tint, exactly like the live client's pass (models::head_part_tint).
     if let Some(sk) = s.skinned.as_ref() {
-        let haircolor = SEL_HAIRCOLOR.load(std::sync::atomic::Ordering::Relaxed);
+        let appearance = selected_appearance();
         for (i, (mesh, (buf, _))) in sk.model.meshes.iter().zip(s.uniform_pool.iter()).enumerate() {
             let tint = sk.model.head_parts.get(i).copied().flatten()
-                .and_then(|p| eqoxide::models::head_part_tint(Some(p), haircolor, &sk.race, sk.gender))
+                .and_then(|p| eqoxide::models::head_part_tint(Some(p), &appearance, &sk.race, sk.gender))
                 .unwrap_or(mesh.base_color);
             s.queue.write_buffer(buf, 0, bytemuck::bytes_of(&EntityUniform {
                 model: mat, tint,
@@ -1488,16 +1502,18 @@ fn render_frame(s: &mut ViewerState) {
         pass.set_pipeline(&s.pipelines.skinned);
         pass.set_bind_group(0, &s.camera_uniform.bind_group, &[]);
         pass.set_bind_group(3, &sk.joints_bg, &[]);
-        let sel_face = SEL_FACE.load(std::sync::atomic::Ordering::Relaxed);
-        let sel_hair = SEL_HAIR.load(std::sync::atomic::Ordering::Relaxed);
-        for (i, mesh) in sk.model.meshes.iter().enumerate() {
-            if i >= s.uniform_pool.len() { break; }
-            // Apply the same face/hair head-part selection the game client uses, so we can
-            // iterate on hair rendering here (much faster than the full game-client cycle).
-            if i < sk.model.head_parts.len() && !eqoxide::models::head_part_visible(
-                sk.model.head_parts[i], sk.model.head_default_hidden[i], sel_face, sel_hair) {
-                continue;
-            }
+        let visible = eqoxide::models::visible_meshes(
+            &sk.model.head_parts, &selected_appearance(), &sk.race, false);
+        // the face details go last with the overlay pipeline of the game client to draw over the head
+        let is_detail = |i: &usize| matches!(
+            sk.model.head_parts.get(*i), Some(Some(eqoxide::models::HeadPart::Detail(_))));
+        let (details, mut order): (Vec<usize>, Vec<usize>) = visible.iter().partition(|i| is_detail(i));
+        let first_detail = order.len();
+        order.extend(details);
+        for (slot, &i) in order.iter().enumerate() {
+            if i >= s.uniform_pool.len() { continue; }
+            if slot == first_detail { pass.set_pipeline(&s.pipelines.skinned_overlay); }
+            let mesh = &sk.model.meshes[i];
             pass.set_bind_group(2, &s.uniform_pool[i].1, &[]);
             let bg = match mesh.texture_idx {
                 Some(idx) if idx < sk.model.texture_bind_groups.len() => &sk.model.texture_bind_groups[idx],

@@ -111,6 +111,42 @@ The optional appearance fields of `session.create` are `face`, `hairstyle`, `hai
 `beardcolor`, `eyecolor1`, `eyecolor2`, `drakkin_heritage`, `drakkin_tattoo`, `drakkin_details` and
 `tutorial`. Each defaults to 0.
 
+### Appearance values of `session.create`
+
+The server stores each appearance value without a check. A value that the model lacks draws nothing
+or draws the default, so send only the values below. `observe.session` does not list the values.
+
+| Field | Values |
+|---|---|
+| `face` | `face + 10 * detail`. `face` is 0 to 7. `detail` is 0 for none, or a value from the detail table |
+| `hairstyle` | 0 to 2 for a hair model, 255 for no hair |
+| `beard` | 0 to 4 for a beard model, 255 for no beard |
+| `haircolor`, `beardcolor` | 0 to 23. A higher value draws untinted |
+| `eyecolor1`, `eyecolor2` | 0 to 10. Froglok has no eye colors |
+
+| Race (`race` id) | Hair model | Beard model | `detail` |
+|---|---|---|---|
+| Human (1) | both genders | male | none |
+| Barbarian (2) | both genders | male | tattoo 1 to 8 |
+| Erudite (3) | none | male | hair, male 1 to 5, female 1 to 8 |
+| Wood Elf (4) | both genders | none | none |
+| High Elf (5) | both genders | none | male painted beard 1 to 3 |
+| Dark Elf (6) | both genders | none | male painted beard 1 to 3 |
+| Half Elf (7) | both genders | none | male painted beard 1 to 3 |
+| Dwarf (8) | both genders | male | female painted beard 1 |
+| Troll (9) | female | none | none |
+| Ogre (10) | female | none | none |
+| Halfling (11) | both genders | male | none |
+| Gnome (12) | both genders | male | none |
+| Iksar (128), Vah Shir (130), Froglok (330) | none | none | none |
+
+An Erudite `detail` is a hair style, so send the same number in `hairstyle`. A painted beard
+`detail` is a beard, so send the same number in `beard`. Send 255 in that field for `detail` 0. For
+example, a male Erudite with face 2 and hair 3 sends `face` 32 and `hairstyle` 3.
+
+`hairstyle` and `beard` default to 0, and 0 selects the first model. Gender 0 is male and gender 1
+is female.
+
 ## `combat`
 
 | Op | Body | Description |

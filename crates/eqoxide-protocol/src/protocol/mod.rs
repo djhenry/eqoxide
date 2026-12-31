@@ -683,11 +683,17 @@ pub struct SpawnInfo {
     /// Rendered face has `eq_part_index == face + 1`.
     pub face:            u8,
     /// Hair style (from the `hairstyle` wire byte in the curHp..beard block).
-    /// 0 = bald (all hair primitives hidden).
+    /// 255 draws no hair model.
     pub hairstyle:       u8,
-    /// Hair color index (0-23; >=24 → no tint). Only used to runtime-tint synthetic hair shells
-    /// (the app crate's `models::HeadPart::Hair`); classic textured hair ignores it (eqoxide#98).
+    /// Hair color index (0-23; >=24 → no tint). Colors the hair model.
     pub haircolor:       u8,
+    pub beard_color:     u8,
+    /// Beard style. 255 draws no beard model.
+    pub beard:           u8,
+    /// Color of the left eye.
+    pub eye_color1:      u8,
+    /// Color of the right eye.
+    pub eye_color2:      u8,
     pub stand_state:     u8,   // 0x64 = normal standing
     /// EQ `flymode` (GravityBehavior) wire code: Ground=0, Flying=1, Levitating=2, Water=3,
     /// Floating=4. Only `Flying` (1) matters to eqoxide: the server skips its Z-offset, so it must
@@ -861,6 +867,10 @@ impl SpawnInfo {
             face:           0,
             hairstyle:      0,
             haircolor:      0,
+            beard_color:    0,
+            beard:          0,
+            eye_color1:     0,
+            eye_color2:     0,
             stand_state:    100,
             flymode:        0,
             pet_owner_id:   0,
@@ -980,14 +990,12 @@ pub fn parse_rof2_spawn(buf: &[u8]) -> Option<(SpawnInfo, usize)> {
 
     // 12-18. curHp haircolor beardcolor eyecolor1 eyecolor2 hairstyle beard (7×u8)
     let cur_hp = rd_u8!();
-    // haircolor is consumed to runtime-tint the synthetic hair SHELLS asset-server #8 emits
-    // (eqoxide#98) — those grey shells are NOT baked-color like classic humhe* hair, so the client
-    // must tint them. Classic textured scalp regions remain untinted regardless (see the app
-    // crate's head module and HeadPart::HairstyleVariant vs Hair). beardcolor/eyecolor1/2 stay unused.
     let haircolor = rd_u8!();
-    skip!(3); // beardcolor eyecolor1 eyecolor2
-    let hairstyle = rd_u8!(); // hairstyle (0-indexed; 0=bald)
-    skip!(1); // beard
+    let beard_color = rd_u8!();
+    let eye_color1 = rd_u8!();
+    let eye_color2 = rd_u8!();
+    let hairstyle = rd_u8!();
+    let beard = rd_u8!();
 
     // 19-21. drakkin_heritage/tattoo/details (3×u32)
     skip!(12);
@@ -1145,7 +1153,7 @@ pub fn parse_rof2_spawn(buf: &[u8]) -> Option<(SpawnInfo, usize)> {
     Some((SpawnInfo {
         walkspeed,
         spawn_id, name, last_name, level, npc, gender, race, class_, guild_id, guild_rank,
-        body_type, cur_hp, helm, show_helm, face, hairstyle, haircolor, stand_state,
+        body_type, cur_hp, helm, show_helm, face, hairstyle, haircolor, beard_color, beard, eye_color1, eye_color2, stand_state,
         flymode, pet_owner_id, player_state,
         x, y, z, heading, animation,
         equipment, equipment_tint, npc_tint_index,
@@ -1207,13 +1215,17 @@ pub fn build_zone_change(name: &str, zone_id: u16, instance_id: u16, x: f32, y: 
     buf
 }
 
-/// WearChange_Struct (Titanium, 9 bytes). Runtime equip/unequip of one slot.
+/// RoF2 `WearChange_Struct`, an equip or unequip of one slot.
 #[repr(C, packed)]
 #[derive(Debug, Copy, Clone)]
 #[allow(non_snake_case)]
 pub struct WearChange_S {
     pub spawn_id: u16,
-    pub material: u16,
+    pub material: u32,
+    pub unknown06: u32,
+    pub elite_material: u32,
+    pub hero_forge_model: u32,
+    pub unknown18: u32,
     pub color: [u8; 4],   // Tint_Struct: Blue, Green, Red, UseTint
     pub wear_slot_id: u8,
 }
@@ -1541,6 +1553,20 @@ mod tests {
         assert_eq!(info.equipment[0], 0, "armor slots zero for non-playable");
         // Animation from word4 bits 0-9
         assert_eq!(info.animation, 100);
+    }
+
+    #[test]
+    fn parse_rof2_spawn_reads_every_appearance_field() {
+        use super::parse_rof2_spawn;
+        let mut buf = build_npc_spawn_buf("Orc", 1, 54, 0.0, 0.0, 0.0, 0);
+        // curHp follows the property count and the body type
+        let cur_hp = buf.windows(6).position(|w| w == [1, 1, 0, 0, 0, 80]).unwrap() + 5;
+        // haircolor beardcolor eyecolor1 eyecolor2 hairstyle beard
+        buf[cur_hp + 1..cur_hp + 7].copy_from_slice(&[11, 12, 13, 14, 15, 16]);
+        let (info, _) = parse_rof2_spawn(&buf).expect("parse must succeed");
+        assert_eq!(
+            (info.haircolor, info.beard_color, info.eye_color1, info.eye_color2, info.hairstyle, info.beard),
+            (11, 12, 13, 14, 15, 16));
     }
 
     #[test]

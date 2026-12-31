@@ -688,6 +688,24 @@ fn skin_base_tex<'a>(
     }
 }
 
+/// Returns the bind group that the overlay pass draws for the mesh `i` of `model`, or `None` if
+/// the mesh has no overlay.
+///
+/// A face detail mesh has no opaque layer and draws its own texture. Any other mesh draws the
+/// texture of its `equipment`.
+fn overlay_tex<'a>(
+    r: &'a EqRenderer, model: &'a crate::gpu::GpuSkinnedModel, i: usize, equipment: &[u32; 9],
+) -> Option<&'a wgpu::BindGroup> {
+    if is_detail(model.head_parts[i]) {
+        return Some(skin_base_tex(r, &model.texture_bind_groups, model.meshes[i].texture_idx));
+    }
+    resolve_overlay_tex(r, &model.prefix, model.equip_slots[i], equipment)
+}
+
+fn is_detail(part: Option<crate::models::HeadPart>) -> bool {
+    matches!(part, Some(crate::models::HeadPart::Detail(_)))
+}
+
 /// The cloth/armor OVERLAY bind group for a body slot, if a usable swapped texture is cached.
 /// Unlike `resolve_equip_tex`, this returns `None` (rather than the baked skin) when there is no
 /// overlay — material-0 skin regions, rejected transparent stubs, and missing textures. The
@@ -1296,6 +1314,17 @@ pub fn encode_billboard_pass(
     pass.draw_indexed(0..idx_count, 0, 0..1);
 }
 
+/// Returns the meshes of the player model to draw. A head armor item shows a helm.
+fn player_visible_meshes(
+    head_parts: &[Option<crate::models::HeadPart>],
+    scene: &SceneState,
+) -> Vec<usize> {
+    let mut visible = crate::models::visible_meshes(
+        head_parts, &scene.player_appearance(), &scene.player_race, crate::scene::shows_helm(&scene.player_equipment));
+    visible.truncate(crate::renderer::PLAYER_UNIFORM_SLOTS);
+    visible
+}
+
 /// Player pass. Renders a 3D model when scene.player_race maps to a loaded archetype.
 /// Draws nothing if no race is set or no model is loaded.
 ///
@@ -1307,7 +1336,6 @@ pub fn encode_player_pass(
     view:      &wgpu::TextureView,
     scene:     &SceneState,
 ) {
-    use crate::renderer::PLAYER_UNIFORM_SLOTS;
     use crate::models::race_to_archetype;
     use crate::gpu::{EntityUniform, GpuModel};
 
@@ -1346,8 +1374,10 @@ pub fn encode_player_pass(
                 let dominant_mesh_scale = placement.mesh_scale;
                 let visual_scale = placement.visual_scale;
 
-                for (i, mesh) in model.meshes.iter().enumerate() {
-                    if i >= PLAYER_UNIFORM_SLOTS { break; }
+                // one uniform slot for each drawn mesh
+                let visible = player_visible_meshes(&model.head_parts, scene);
+                for (slot, &i) in visible.iter().enumerate() {
+                    let mesh = &model.meshes[i];
                     let mat = crate::camera::entity_model_matrix_heading(
                         scene.player_pos, scene.player_heading,
                         crate::camera::ModelAnchor {
@@ -1364,11 +1394,11 @@ pub fn encode_player_pass(
                         _ => mesh.base_color,
                     };
                     // Runtime-tint synthetic hair shells by the player's hair color (eqoxide#98).
-                    let tint = crate::models::head_part_tint(model.head_parts[i], scene.player_haircolor,
+                    let tint = crate::models::head_part_tint(model.head_parts[i], &scene.player_appearance(),
                         &scene.player_race, scene.player_gender)
                         .unwrap_or(tint);
                     r.queue.write_buffer(
-                        &r.entity_uniform_pool[i].0, 0,
+                        &r.entity_uniform_pool[slot].0, 0,
                         bytemuck::bytes_of(&EntityUniform { model: mat, tint }),
                     );
                 }
@@ -1396,30 +1426,22 @@ pub fn encode_player_pass(
                 // texture) for every visible mesh; pass 2 composites the cloth/armor overlay on top
                 // (alpha-blended, LessEqual depth) so exposed skin shows where the overlay is
                 // transparent (e.g. the elf-female midriff). See docs/equipment-textures-findings.md.
-                for (i, mesh) in model.meshes.iter().enumerate() {
-                    if i >= PLAYER_UNIFORM_SLOTS { break; }
+                for (slot, &i) in visible.iter().enumerate() {
+                    let mesh = &model.meshes[i];
                     if equip_mesh_hidden(r, &model.prefix, model.equip_slots[i], &scene.player_equipment) { continue; }
-                    if !crate::models::head_part_visible(
-                        model.head_parts[i], model.head_default_hidden[i],
-                        scene.player_face, scene.player_hairstyle,
-                    ) { continue; }
-                    pass.set_bind_group(2, &r.entity_uniform_pool[i].1, &[]);
+                    if is_detail(model.head_parts[i]) { continue; }
+                    pass.set_bind_group(2, &r.entity_uniform_pool[slot].1, &[]);
                     pass.set_bind_group(1, skin_base_tex(r, &model.texture_bind_groups, mesh.texture_idx), &[]);
                     pass.set_vertex_buffer(0, mesh.vertex_buf.slice(..));
                     pass.set_index_buffer(mesh.index_buf.slice(..), wgpu::IndexFormat::Uint32);
                     pass.draw_indexed(0..mesh.index_count, 0, 0..1);
                 }
                 pass.set_pipeline(&r.pipelines.skinned_overlay);
-                for (i, mesh) in model.meshes.iter().enumerate() {
-                    if i >= PLAYER_UNIFORM_SLOTS { break; }
+                for (slot, &i) in visible.iter().enumerate() {
+                    let mesh = &model.meshes[i];
                     if equip_mesh_hidden(r, &model.prefix, model.equip_slots[i], &scene.player_equipment) { continue; }
-                    if !crate::models::head_part_visible(
-                        model.head_parts[i], model.head_default_hidden[i],
-                        scene.player_face, scene.player_hairstyle,
-                    ) { continue; }
-                    let Some(overlay) = resolve_overlay_tex(r, &model.prefix,
-                        model.equip_slots[i], &scene.player_equipment) else { continue };
-                    pass.set_bind_group(2, &r.entity_uniform_pool[i].1, &[]);
+                    let Some(overlay) = overlay_tex(r, model, i, &scene.player_equipment) else { continue };
+                    pass.set_bind_group(2, &r.entity_uniform_pool[slot].1, &[]);
                     pass.set_bind_group(1, overlay, &[]);
                     pass.set_vertex_buffer(0, mesh.vertex_buf.slice(..));
                     pass.set_index_buffer(mesh.index_buf.slice(..), wgpu::IndexFormat::Uint32);
@@ -1519,8 +1541,9 @@ pub fn encode_player_pass(
                     scene.player_pos, scene.player_heading, &p,
                     crate::models::archetype_correction(archetype),
                 );
-                for (i, mesh) in model.meshes.iter().enumerate() {
-                    if i >= PLAYER_UNIFORM_SLOTS { break; }
+                let visible = player_visible_meshes(&model.head_parts, scene);
+                for (slot, &i) in visible.iter().enumerate() {
+                    let mesh = &model.meshes[i];
                     let tint = match model.equip_slots[i] {
                         Some(ref es) if scene.player_equipment_tint[es.slot] != [0, 0, 0] => {
                             let t = scene.player_equipment_tint[es.slot];
@@ -1529,11 +1552,11 @@ pub fn encode_player_pass(
                         _ => mesh.base_color,
                     };
                     // Runtime-tint synthetic hair shells by the player's hair color (eqoxide#98).
-                    let tint = crate::models::head_part_tint(model.head_parts[i], scene.player_haircolor,
+                    let tint = crate::models::head_part_tint(model.head_parts[i], &scene.player_appearance(),
                         &scene.player_race, scene.player_gender)
                         .unwrap_or(tint);
                     r.queue.write_buffer(
-                        &r.entity_uniform_pool[i].0, 0,
+                        &r.entity_uniform_pool[slot].0, 0,
                         bytemuck::bytes_of(&EntityUniform { model: mat, tint }),
                     );
                 }
@@ -1555,9 +1578,9 @@ pub fn encode_player_pass(
                 pass.set_pipeline(&r.pipelines.character);
                 pass.set_bind_group(0, &r.camera_uniform.bind_group, &[]);
                 pass.set_bind_group(1, &r.fallback_texture_bg, &[]);
-                for (i, mesh) in model.meshes.iter().enumerate() {
-                    if i >= PLAYER_UNIFORM_SLOTS { break; }
-                    pass.set_bind_group(2, &r.entity_uniform_pool[i].1, &[]);
+                for (slot, &i) in visible.iter().enumerate() {
+                    let mesh = &model.meshes[i];
+                    pass.set_bind_group(2, &r.entity_uniform_pool[slot].1, &[]);
                     let bg = resolve_equip_tex(r, &model.texture_bind_groups, mesh.texture_idx,
                         &model.prefix, model.equip_slots[i], &scene.player_equipment);
                     pass.set_bind_group(1, bg, &[]);
@@ -1654,7 +1677,7 @@ pub fn encode_entity_pass(
     use crate::models::race_to_archetype;
     use crate::gpu::GpuModel;
 
-    struct DrawCmd { archetype: &'static str, mesh_idx: usize, uniform_slot: usize, equipment: [u32; 9], gender: u8, face: u8, hairstyle: u8 }
+    struct DrawCmd { archetype: &'static str, mesh_idx: usize, uniform_slot: usize, equipment: [u32; 9], gender: u8 }
 
     let mut draws: Vec<DrawCmd> = Vec::new();
     let pool_half = r.entity_uniform_pool.len() / 2;
@@ -1673,7 +1696,10 @@ pub fn encode_entity_pass(
             archetype, &model.bounds, b.floating);
         let mat = crate::camera::entity_model_matrix_static(b.pos, b.heading, &p,
             crate::models::archetype_correction(archetype));
-        for (mesh_idx, mesh) in model.meshes.iter().enumerate() {
+        for mesh_idx in crate::models::visible_meshes(
+            &model.head_parts, &b.appearance(), &b.race, b.helm_shown())
+        {
+            let mesh = &model.meshes[mesh_idx];
             if slot >= slot_end { break; }
             let slot_meta = model.equip_slots[mesh_idx];
             let tint: [f32; 4] = if b.dead { [0.5, 0.5, 0.5, 1.0] }
@@ -1690,13 +1716,13 @@ pub fn encode_entity_pass(
             // Runtime-tint synthetic hair shells by the NPC's hair color (eqoxide#98) — unless the
             // whole model is dead-greyed or target-highlighted (those overrides win).
             let tint = if !b.dead && !b.is_target {
-                crate::models::head_part_tint(model.head_parts[mesh_idx], b.haircolor, &b.race, b.gender).unwrap_or(tint)
+                crate::models::head_part_tint(model.head_parts[mesh_idx], &b.appearance(), &b.race, b.gender).unwrap_or(tint)
             } else { tint };
             r.queue.write_buffer(
                 &r.entity_uniform_pool[slot].0, 0,
                 bytemuck::bytes_of(&crate::gpu::EntityUniform { model: mat, tint }),
             );
-            draws.push(DrawCmd { archetype, mesh_idx, uniform_slot: slot, equipment: b.equipment, gender: b.gender, face: b.face, hairstyle: b.hairstyle });
+            draws.push(DrawCmd { archetype, mesh_idx, uniform_slot: slot, equipment: b.equipment, gender: b.gender });
             slot += 1;
         }
         if slot >= slot_end { break; }
@@ -1724,11 +1750,6 @@ pub fn encode_entity_pass(
         let Some(GpuModel::Static(model)) = r.model_for(draw.archetype, draw.gender) else { continue };
         let mesh = &model.meshes[draw.mesh_idx];
         if equip_mesh_hidden(r, &model.prefix, model.equip_slots[draw.mesh_idx], &draw.equipment) { continue; }
-        if !crate::models::head_part_visible(
-            model.head_parts[draw.mesh_idx],
-            model.head_default_hidden[draw.mesh_idx],
-            draw.face, draw.hairstyle,
-        ) { continue; }
         pass.set_bind_group(2, &r.entity_uniform_pool[draw.uniform_slot].1, &[]);
         let bg = resolve_equip_tex(r, &model.texture_bind_groups, mesh.texture_idx,
             &model.prefix, model.equip_slots[draw.mesh_idx], &draw.equipment);
@@ -1753,7 +1774,7 @@ pub fn encode_skinned_entity_pass(
     use crate::models::race_to_archetype;
     use crate::gpu::{EntityUniform, GpuModel};
 
-    struct DrawCmd { model_key: &'static str, model_slot: u8, mesh_idx: usize, uniform_slot: usize, joint_slot: usize, equipment: [u32; 9], face: u8, hairstyle: u8 }
+    struct DrawCmd { model_key: &'static str, model_slot: u8, mesh_idx: usize, uniform_slot: usize, joint_slot: usize, equipment: [u32; 9] }
 
     let mut draws: Vec<DrawCmd> = Vec::new();
     // Held items (spawn equipment slots 7/8) drawn at the rig's attach bones, same
@@ -1789,7 +1810,9 @@ pub fn encode_skinned_entity_pass(
         // Skip (don't break) if this model doesn't fully fit — a later, smaller model
         // (e.g. an 8-mesh rat) may still fit in the remaining slots.
         if j_slot >= r.joint_buf_pool.len() { continue; }
-        if u_slot + model.meshes.len() > r.entity_uniform_pool.len() { continue; }
+        let visible = crate::models::visible_meshes(
+            &model.head_parts, &b.appearance(), &b.race, b.helm_shown());
+        if u_slot + visible.len() > r.entity_uniform_pool.len() { continue; }
 
         // Use the animation state's clip and time for all actions including "dead":
         // the renderer plays the D05 death clip once and holds the last frame.
@@ -1814,7 +1837,8 @@ pub fn encode_skinned_entity_pass(
         // Ground by the model's own feet: lift = -feet_offset * mesh_scale.
         let visual_scale = -2.0 * model.feet_offset * dominant_scale;
 
-        for (mesh_idx, mesh) in model.meshes.iter().enumerate() {
+        for mesh_idx in visible {
+            let mesh = &model.meshes[mesh_idx];
             let mat = crate::camera::entity_model_matrix_heading(
                 b.pos, b.heading,
                 crate::camera::ModelAnchor {
@@ -1838,13 +1862,13 @@ pub fn encode_skinned_entity_pass(
             // Runtime-tint synthetic hair shells by the NPC's hair color (eqoxide#98) — unless the
             // whole model is dead-greyed or target-highlighted (those overrides win).
             let tint = if !b.dead && !b.is_target {
-                crate::models::head_part_tint(model.head_parts[mesh_idx], b.haircolor, &b.race, b.gender).unwrap_or(tint)
+                crate::models::head_part_tint(model.head_parts[mesh_idx], &b.appearance(), &b.race, b.gender).unwrap_or(tint)
             } else { tint };
             r.queue.write_buffer(
                 &r.entity_uniform_pool[u_slot].0, 0,
                 bytemuck::bytes_of(&EntityUniform { model: mat, tint }),
             );
-            draws.push(DrawCmd { model_key, model_slot, mesh_idx, uniform_slot: u_slot, joint_slot: j_slot, equipment: b.equipment, face: b.face, hairstyle: b.hairstyle });
+            draws.push(DrawCmd { model_key, model_slot, mesh_idx, uniform_slot: u_slot, joint_slot: j_slot, equipment: b.equipment });
             u_slot += 1;
         }
 
@@ -1910,11 +1934,7 @@ pub fn encode_skinned_entity_pass(
             cur_joint = draw.joint_slot;
         }
         if equip_mesh_hidden(r, &model.prefix, model.equip_slots[draw.mesh_idx], &draw.equipment) { continue; }
-        if !crate::models::head_part_visible(
-            model.head_parts[draw.mesh_idx],
-            model.head_default_hidden[draw.mesh_idx],
-            draw.face, draw.hairstyle,
-        ) { continue; }
+        if is_detail(model.head_parts[draw.mesh_idx]) { continue; }
         pass.set_bind_group(2, &r.entity_uniform_pool[draw.uniform_slot].1, &[]);
         pass.set_bind_group(1, skin_base_tex(r, &model.texture_bind_groups, mesh.texture_idx), &[]);
         pass.set_vertex_buffer(0, mesh.vertex_buf.slice(..));
@@ -1931,13 +1951,7 @@ pub fn encode_skinned_entity_pass(
             cur_joint = draw.joint_slot;
         }
         if equip_mesh_hidden(r, &model.prefix, model.equip_slots[draw.mesh_idx], &draw.equipment) { continue; }
-        if !crate::models::head_part_visible(
-            model.head_parts[draw.mesh_idx],
-            model.head_default_hidden[draw.mesh_idx],
-            draw.face, draw.hairstyle,
-        ) { continue; }
-        let Some(overlay) = resolve_overlay_tex(r, &model.prefix,
-            model.equip_slots[draw.mesh_idx], &draw.equipment) else { continue };
+        let Some(overlay) = overlay_tex(r, model, draw.mesh_idx, &draw.equipment) else { continue };
         pass.set_bind_group(2, &r.entity_uniform_pool[draw.uniform_slot].1, &[]);
         pass.set_bind_group(1, overlay, &[]);
         pass.set_vertex_buffer(0, mesh.vertex_buf.slice(..));
@@ -1984,8 +1998,8 @@ pub fn encode_shadow_pass(
     use crate::gpu::{EntityUniform, GpuModel};
 
     enum Caster<'a> {
-        Skinned { model: &'a crate::gpu::GpuSkinnedModel, u_slot: usize, j_slot: usize },
-        Static  { model: &'a crate::gpu::GpuStaticModel,  u_slot: usize },
+        Skinned { model: &'a crate::gpu::GpuSkinnedModel, u_slot: usize, j_slot: usize, visible: Vec<usize> },
+        Static  { model: &'a crate::gpu::GpuStaticModel,  u_slot: usize, visible: Vec<usize> },
     }
 
     let mut casters: Vec<Caster> = Vec::new();
@@ -2082,7 +2096,8 @@ pub fn encode_shadow_pass(
                                 correction: archetype_correction(archetype),
                             });
                         write_model(step.u_slot, mat);
-                        casters.push(Caster::Skinned { model, u_slot: step.u_slot, j_slot });
+                        let visible = player_visible_meshes(&model.head_parts, scene);
+                        casters.push(Caster::Skinned { model, u_slot: step.u_slot, j_slot, visible });
                     }
                     (Some(GpuModel::Static(model)), ShadowCasterDraw::Static) => {
                         // Same placement call as the color pass, so the shadow tracks the body
@@ -2092,7 +2107,8 @@ pub fn encode_shadow_pass(
                             scene.player_pos, scene.player_heading, &p,
                             archetype_correction(archetype));
                         write_model(step.u_slot, mat);
-                        casters.push(Caster::Static { model, u_slot: step.u_slot });
+                        let visible = player_visible_meshes(&model.head_parts, scene);
+                        casters.push(Caster::Static { model, u_slot: step.u_slot, visible });
                     }
                     _ => {}
                 }
@@ -2119,7 +2135,9 @@ pub fn encode_shadow_pass(
                                 correction: archetype_correction(archetype),
                             });
                         write_model(step.u_slot, mat);
-                        casters.push(Caster::Skinned { model, u_slot: step.u_slot, j_slot });
+                        let visible = crate::models::visible_meshes(
+                            &model.head_parts, &b.appearance(), &b.race, b.helm_shown());
+                        casters.push(Caster::Skinned { model, u_slot: step.u_slot, j_slot, visible });
                     }
                     (Some(GpuModel::Static(model)), ShadowCasterDraw::Static) => {
                         // Same placement call as the color pass, so a floating hull's shadow
@@ -2130,7 +2148,9 @@ pub fn encode_shadow_pass(
                             b.pos, b.heading, &p,
                             archetype_correction(archetype));
                         write_model(step.u_slot, mat);
-                        casters.push(Caster::Static { model, u_slot: step.u_slot });
+                        let visible = crate::models::visible_meshes(
+                            &model.head_parts, &b.appearance(), &b.race, b.helm_shown());
+                        casters.push(Caster::Static { model, u_slot: step.u_slot, visible });
                     }
                     _ => {}
                 }
@@ -2262,15 +2282,15 @@ pub fn encode_shadow_pass(
             // One draw per mesh of the caster's model. Mesh count is not a routing decision, so it
             // is not in the plan.
             match &self.casters[caster] {
-                Caster::Skinned { model, .. } => {
-                    for mesh in &model.meshes {
+                Caster::Skinned { model, visible, .. } => {
+                    for mesh in visible.iter().map(|&i| &model.meshes[i]) {
                         self.pass.set_vertex_buffer(0, mesh.vertex_buf.slice(..));
                         self.pass.set_index_buffer(mesh.index_buf.slice(..), wgpu::IndexFormat::Uint32);
                         self.pass.draw_indexed(0..mesh.index_count, 0, 0..1);
                     }
                 }
-                Caster::Static { model, .. } => {
-                    for mesh in &model.meshes {
+                Caster::Static { model, visible, .. } => {
+                    for mesh in visible.iter().map(|&i| &model.meshes[i]) {
                         self.pass.set_vertex_buffer(0, mesh.vertex_buf.slice(..));
                         self.pass.set_index_buffer(mesh.index_buf.slice(..), wgpu::IndexFormat::Uint32);
                         self.pass.draw_indexed(0..mesh.index_count, 0, 0..1);

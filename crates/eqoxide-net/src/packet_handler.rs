@@ -1920,14 +1920,20 @@ fn apply_player_profile(gs: &mut GameState, payload: &[u8]) {
         }
     }
 
-    // ── Face + hair style (rof2_structs.h PlayerProfile_Struct) ────────────────
+    // ── Appearance (rof2_structs.h PlayerProfile_Struct) ──────────────────────
+    // /*00888*/ haircolor  /*00889*/ beardcolor  /*00894*/ eyecolor1  /*00895*/ eyecolor2
     // /*00896*/ hairstyle  /*00897*/ beard  /*00898*/ face
     if payload.len() >= 899 {
         gs.player_hairstyle = payload[896];
         gs.player_face      = payload[898];
-        gs.player_haircolor = payload[888]; // rof2 PlayerProfile_Struct /*00888*/ haircolor (u8)
-        tracing::debug!("EQ: PlayerProfile: face={} hairstyle={} haircolor={}",
-            gs.player_face, gs.player_hairstyle, gs.player_haircolor);
+        gs.player_haircolor = payload[888];
+        gs.player_beard_color = payload[889];
+        gs.player_eye_color1 = payload[894];
+        gs.player_eye_color2 = payload[895];
+        gs.player_beard = payload[897];
+        tracing::debug!("EQ: PlayerProfile: face={} hairstyle={} haircolor={} beard={} beardcolor={} eyes={}/{}",
+            gs.player_face, gs.player_hairstyle, gs.player_haircolor, gs.player_beard,
+            gs.player_beard_color, gs.player_eye_color1, gs.player_eye_color2);
     }
 
     // ── Equipment materials @184 + i*20, tints @812 + i*4 ──────────────────────
@@ -3543,7 +3549,7 @@ pub fn apply_wear_change(gs: &mut GameState, p: &[u8]) {
     let slot = wc.wear_slot_id as usize;
     if slot >= 9 { return; }
     let spawn_id = wc.spawn_id as u32;
-    let material = wc.material as u32;
+    let material = wc.material;
     let color = wc.color; // [B, G, R, UseTint]
     let tint = [color[2], color[1], color[0]]; // store RGB
     // The local player is registered separately (not in `entities`), so a WearChange
@@ -3825,6 +3831,11 @@ pub fn register_spawn(gs: &mut GameState, info: SpawnInfo) {
         gs.player_equipment_tint = info.equipment_tint;
         gs.player_face           = info.face;
         gs.player_hairstyle      = info.hairstyle;
+        gs.player_haircolor      = info.haircolor;
+        gs.player_beard_color    = info.beard_color;
+        gs.player_beard          = info.beard;
+        gs.player_eye_color1     = info.eye_color1;
+        gs.player_eye_color2     = info.eye_color2;
         // Our own guild identity, from the self-spawn stream (#295). 0xFFFFFFFF/0 = no guild.
         gs.player_guild_id       = info.guild_id;
         gs.player_guild_rank     = info.guild_rank;
@@ -3909,11 +3920,13 @@ pub fn register_spawn(gs: &mut GameState, info: SpawnInfo) {
         equipment:      info.equipment,
         equipment_tint: info.equipment_tint,
         gender:         info.gender,
-        helm:           info.helm,
-        showhelm:       info.show_helm as u8,
         face:           info.face,
         hairstyle:      info.hairstyle,
         haircolor:      info.haircolor,
+        beard_color:    info.beard_color,
+        beard:          info.beard,
+        eye_color1:     info.eye_color1,
+        eye_color2:     info.eye_color2,
         // Corpses use the Lying pose so the scene renderer picks the "dead"/D05 clip.
         pose:           if is_corpse { Pose::Lying } else { Pose::from_wire(info.stand_state as u32) },
         // #643: no gait until this entity actually sends a position update. `None` means
@@ -4108,8 +4121,8 @@ mod tests {
             spawn_id: id, name: name.to_string(), level: 1, is_npc: true,
             x: 0.0, y: 0.0, z: 0.0, hp_pct, cur_hp: 100, max_hp: 100,
             race: String::new(), race_id: 0, heading: 0.0, dead: false,
-            equipment: [0; 9], equipment_tint: [[0; 3]; 9], gender: 0, helm: 0, showhelm: 0,
-            face: 0, hairstyle: 0, haircolor: 0, pose: Pose::Standing, gait: None, is_boat: false, flymode: 0,
+            equipment: [0; 9], equipment_tint: [[0; 3]; 9], gender: 0, 
+            face: 0, hairstyle: 0, haircolor: 0, beard_color: 0, beard: 0, eye_color1: 0, eye_color2: 0, pose: Pose::Standing, gait: None, is_boat: false, flymode: 0,
             npc_tint_index: 0, motion: eqoxide_core::entity_motion::EntityMotion::default(), untargetable: false,
         }
     }
@@ -5897,6 +5910,25 @@ mod tests {
     }
 
     #[test]
+    fn player_profile_appearance_is_read_from_the_rof2_offsets() {
+        use super::apply_player_profile;
+        let mut buf = vec![0u8; 1000];
+        buf[888] = 1; // haircolor
+        buf[889] = 2; // beardcolor
+        buf[894] = 3; // eyecolor1
+        buf[895] = 4; // eyecolor2
+        buf[896] = 5; // hairstyle
+        buf[897] = 6; // beard
+        buf[898] = 7; // face
+        let mut gs = GameState::new();
+        apply_player_profile(&mut gs, &buf);
+        assert_eq!(
+            (gs.player_haircolor, gs.player_beard_color, gs.player_eye_color1, gs.player_eye_color2),
+            (1, 2, 3, 4));
+        assert_eq!((gs.player_hairstyle, gs.player_beard, gs.player_face), (5, 6, 7));
+    }
+
+    #[test]
     fn parse_player_profile_reads_offsets() {
         // Too short → None (need at least @980 for WIS).
         assert!(parse_player_profile(&[0u8; 100]).is_none());
@@ -6388,6 +6420,25 @@ mod tests {
         assert_eq!(gs.guild_members[0].zone_id, 0);
     }
 
+    /// Builds an `OP_WearChange` packet in the RoF2 layout. `color` is Blue, Green, Red, UseTint.
+    fn wear_change_packet(spawn_id: u16, material: u32, color: [u8; 4], slot: u8) -> [u8; 27] {
+        let mut p = [0u8; 27];
+        p[0..2].copy_from_slice(&spawn_id.to_le_bytes());
+        p[2..6].copy_from_slice(&material.to_le_bytes());
+        p[22..26].copy_from_slice(&color);
+        p[26] = slot;
+        p
+    }
+
+    #[test]
+    fn apply_wear_change_keeps_a_held_item_off_the_head() {
+        use super::apply_wear_change;
+        let mut gs = GameState::new();
+        gs.player_id = 7;
+        apply_wear_change(&mut gs, &wear_change_packet(7, 48, [0; 4], 8));
+        assert_eq!(gs.player_equipment, [0, 0, 0, 0, 0, 0, 0, 0, 48]);
+    }
+
     #[test]
     fn apply_wear_change_updates_one_slot() {
         use super::{register_spawn, apply_wear_change};
@@ -6400,8 +6451,8 @@ mod tests {
         };
         register_spawn(&mut gs, info);
 
-        // spawn_id=42, material=17, color B,G,R=(1,2,3),UseTint=0xFF, wear_slot_id=1 (chest)
-        let pkt = [42u8, 0, 17, 0, 1, 2, 3, 0xFF, 1];
+        // material 17 on the chest (slot 1)
+        let pkt = wear_change_packet(42, 17, [1, 2, 3, 0xFF], 1);
         apply_wear_change(&mut gs, &pkt);
 
         let e = gs.world.entities.get(&42).unwrap();
@@ -6415,36 +6466,13 @@ mod tests {
         use super::apply_wear_change;
         use crate::protocol::SIZE_WEAR_CHANGE;
         let mut gs = GameState::new();
-        // Craft a packet whose bytes, if the short-packet length guard were removed, would
-        // zero-pad (via `safe_read`) into a VALID-looking WearChange for the local player:
-        //   spawn_id = 0x0201 (= player_id), material = 17, slot/color = 0 (padded).
-        // #355 M2: the guard deletion survived because this test had ZERO assertions and
-        // `safe_read`'s zero-padding guarantees no panic — so "must not panic" proved nothing.
-        // A truncated packet must be REJECTED, not decoded into garbage equipment.
-        // WearChange_S is #[repr(C, packed)] => SIZE_WEAR_CHANGE is exactly 9.
+        // one byte short of the struct drops only the slot, so a relaxed length guard would
+        // zero pad the slot and put the material on the head (#355 M2)
         gs.player_id = 0x0201;
-        let short = [0x01u8, 0x02, 17, 0]; // len 4, well below SIZE_WEAR_CHANGE (9)
-        assert!(short.len() < SIZE_WEAR_CHANGE, "test premise: packet is genuinely short");
-        apply_wear_change(&mut gs, &short); // must not panic AND must not mutate state
-        assert_eq!(gs.player_equipment, [0u32; 9],
-            "a short WearChange must be rejected by the length guard, not zero-pad-decoded \
-             into garbage equipment for the local player (#355 M2)");
-        assert_eq!(gs.player_equipment_tint, [[0u8; 3]; 9], "tint must also stay untouched");
-
-        // Boundary case — pin the EXACT cutoff, not just "very short". A packet of
-        // SIZE_WEAR_CHANGE-1 (8) bytes already fills every field that matters here
-        // (spawn_id@0, material@2, color@4..8 — only the trailing wear_slot_id@8 is
-        // missing, so it zero-pads to slot 0). It must STILL be rejected. Without this case
-        // the test catches a guard DELETE but not a guard RELAX (e.g. `< SIZE_WEAR_CHANGE`
-        // -> `< 5`), which would let lengths 5..=8 decode into valid-looking garbage
-        // equipment — the very "silent garbage from a short packet" impact M2 exists to prevent.
-        let boundary = [0x01u8, 0x02, 17, 0, 0, 0, 0, 0]; // len 8 = SIZE_WEAR_CHANGE-1; material 17, slot 0 (padded)
-        assert_eq!(boundary.len(), SIZE_WEAR_CHANGE - 1, "test premise: one byte short of the full struct");
-        apply_wear_change(&mut gs, &boundary);
-        assert_eq!(gs.player_equipment, [0u32; 9],
-            "a WearChange one byte short of SIZE_WEAR_CHANGE must be rejected too — the guard must \
-             pin the exact cutoff, not merely 'very short' (#355 M2, overfit guard)");
-        assert_eq!(gs.player_equipment_tint, [[0u8; 3]; 9], "tint must also stay untouched at the boundary");
+        let full = wear_change_packet(0x0201, 17, [1, 2, 3, 0xFF], 1);
+        apply_wear_change(&mut gs, &full[..SIZE_WEAR_CHANGE - 1]);
+        assert_eq!(gs.player_equipment, [0u32; 9]);
+        assert_eq!(gs.player_equipment_tint, [[0u8; 3]; 9]);
     }
 
     #[test]
@@ -6759,8 +6787,8 @@ mod tests {
         use super::apply_wear_change;
         let mut gs = GameState::new();
         gs.player_id = 7; // local player's spawn id
-        // spawn_id=7 (player), material=17, color B,G,R=(1,2,3), wear_slot_id=1 (chest)
-        let pkt = [7u8, 0, 17, 0, 1, 2, 3, 0xFF, 1];
+        // material 17 on the chest (slot 1)
+        let pkt = wear_change_packet(7, 17, [1, 2, 3, 0xFF], 1);
         apply_wear_change(&mut gs, &pkt);
         assert_eq!(gs.player_equipment[1], 17);
         assert_eq!(gs.player_equipment_tint[1], [3, 2, 1]); // stored RGB
@@ -9556,8 +9584,8 @@ mod tests {
             cur_hp: 50, max_hp: 100, hp_pct: 50.0,
             dead: false,
             equipment: [0; 9], equipment_tint: [[0; 3]; 9],
-            helm: 0, showhelm: 0,
-            face: 0, hairstyle: 0, haircolor: 0, npc_tint_index: 0, motion: eqoxide_core::entity_motion::EntityMotion::default(), untargetable: false,
+            
+            face: 0, hairstyle: 0, haircolor: 0, beard_color: 0, beard: 0, eye_color1: 0, eye_color2: 0, npc_tint_index: 0, motion: eqoxide_core::entity_motion::EntityMotion::default(), untargetable: false,
         });
         // Build a 32-byte Death_Struct payload: spawn_id=42, killer_id=1 (player)
         let mut pkt = [0u8; 32];

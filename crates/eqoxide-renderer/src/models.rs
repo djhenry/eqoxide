@@ -2,110 +2,176 @@
 //! and animation clips, per-clip posed bounds (used to recenter + ground a model on its current
 //! pose rather than its bind pose), and archetype scale. See `docs/character-models.md`.
 
+use crate::head::Appearance;
 use anyhow::{Context, Result};
 use std::path::Path;
 use eqoxide_assets::{MeshData, TextureData};
 use crate::anim::{AnimClip, GroundProbe, JointChannel, JointProperty, SkinData};
 
-/// A head primitive belonging to a Luclin head-region variant. RoF2 swaps the head regions
-/// 1/4/5 (face+scalp, nose bridge, nose tip on humans; layout varies per race) by the spawn's
-/// **face** value, which selects the head material set. Hairstyle is a dead actor-attach path
-/// for S3D races (no
-/// `*_HEAD_HAIR` actor ships in RoF2), so it selects nothing here. Hair itself is PAINTED
-/// into these textures as a neutral light base, colored at runtime by the `haircolor` tint
-/// table (see [`crate::head::hair_tint`]). The converter splits each region into a facial-skin
-/// prim and a painted-hair scalp prim so only the hair texels get tinted.
-///
-/// Body, eyes, ears and the other fixed head regions carry no extras and are `None` in
-/// `ModelAsset::head_parts` (always drawn, untinted).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The head part of a mesh primitive, read from the glTF `extras`. A primitive with no head part
+/// is always drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HeadPart {
-    /// Facial-skin part of face variant `F`; visible only when `face == F`, never tinted.
-    /// Emitted as `{ "eq_face": F }`.
+    /// The facial skin of one face variant.
     Face(u8),
-    /// Painted-hair scalp part, runtime-tinted by `haircolor`. `Some(F)` = the scalp half of
-    /// face variant `F` (visible when `face == F`); `None` = an always-visible fixed hair
-    /// region (e.g. the sculpted crown strip across the skull top). Emitted as
-    /// `{ "eq_head_part": "hair" [, "eq_face": F] }`.
-    Hair(Option<u8>),
+    /// The hair model of one hairstyle.
+    HairModel(u8),
+    /// The beard model of one beard.
+    BeardModel(u8),
+    /// One eye in one color. `side` is 0 for the left eye and 1 for the right eye. Color 0 is the
+    /// eye of the model.
+    Eye { side: usize, color: u8 },
+    /// The overlay of one face detail, drawn over the head.
+    Detail(u8),
 }
 
-/// Whether a mesh primitive should render given its head-part tag and the character's face.
-/// - `None` (body, eyes, ears, fixed head regions): always visible.
-/// - `Face(F)` / `Hair(Some(F))`: visible only when `face == F` (F=0 is the default).
-/// - `Hair(None)` (fixed crown hair): always visible.
+impl HeadPart {
+    /// Whether the primitive comes from the appearance mesh. The bounds of a model leave these
+    /// primitives out.
+    fn in_appearance_mesh(self) -> bool {
+        match self {
+            HeadPart::HairModel(_) | HeadPart::BeardModel(_) | HeadPart::Detail(_) => true,
+            HeadPart::Eye { color, .. } => color != 0,
+            HeadPart::Face(_) => false,
+        }
+    }
+}
+
+/// The choices that one model can draw, each list sorted.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Available {
+    pub faces: Vec<u8>,
+    pub hair_styles: Vec<u8>,
+    pub beards: Vec<u8>,
+    pub eye_colors: Vec<u8>,
+    /// The face details that have an overlay.
+    pub details: Vec<u8>,
+}
+
+impl Available {
+    /// Returns the choices that `parts` contains.
+    pub fn of(parts: &[Option<HeadPart>]) -> Self {
+        let mut available = Available::default();
+        for part in parts.iter().flatten() {
+            match *part {
+                HeadPart::Face(face) => available.faces.push(face),
+                HeadPart::HairModel(style) => available.hair_styles.push(style),
+                HeadPart::BeardModel(beard) => available.beards.push(beard),
+                HeadPart::Eye { color, .. } => available.eye_colors.push(color),
+                HeadPart::Detail(detail) => available.details.push(detail),
+            }
+        }
+        for list in [&mut available.faces, &mut available.hair_styles, &mut available.beards,
+            &mut available.eye_colors, &mut available.details]
+        {
+            list.sort_unstable();
+            list.dedup();
+        }
+        available
+    }
+}
+
+/// Whether a primitive with the head part `part` is drawn for a character of `race` with
+/// `appearance`.
 ///
-/// `_hairstyle` is retained in the signature (callers pass the spawn `hairstyle`) but is
-/// unused: RoF2 ships no hairstyle geometry or textures for S3D player races, so hairstyle
-/// has no visual effect on them (authentic client behavior). `_default_hidden` is likewise
-/// unneeded — the default `face == 0` already selects the base variant via the match below.
+/// `available` lists the choices of the model. An eye color that the model lacks draws the eye of
+/// the model. A shown helm hides the hair model.
 pub fn head_part_visible(
     part: Option<HeadPart>,
-    _default_hidden: bool,
-    face: u8,
-    _hairstyle: u8,
+    appearance: &Appearance,
+    available: &Available,
+    race: &str,
+    helm_shown: bool,
 ) -> bool {
     match part {
         None => true,
-        Some(HeadPart::Face(f)) => f == face,
-        Some(HeadPart::Hair(Some(f))) => f == face,
-        Some(HeadPart::Hair(None)) => true,
+        Some(HeadPart::Face(face)) => {
+            face == crate::head::split_face(appearance.face).0
+        }
+        Some(HeadPart::Detail(detail)) => detail == crate::head::split_face(appearance.face).1,
+        // Vah Shir draws a hair model with face 7 only
+        Some(HeadPart::HairModel(style)) => {
+            let face = crate::head::split_face(appearance.face).0;
+            style == appearance.hairstyle && !helm_shown && (race != "VAH" || face == 7)
+        }
+        Some(HeadPart::BeardModel(beard)) => beard == appearance.beard,
+        Some(HeadPart::Eye { side, color }) => {
+            let chosen = appearance.eyes[side];
+            color == if available.eye_colors.contains(&chosen) { chosen } else { 0 }
+        }
     }
 }
 
-/// Runtime tint for a head primitive, as a multiplicative RGBA (1.0 = no change), or `None` to
-/// keep the mesh's own base/equipment tint. Only painted-hair scalp parts ([`HeadPart::Hair`])
-/// are ever tinted — by the character's `haircolor` via [`crate::head::hair_tint`] — and only
-/// for the race/gender subset the native RoF2 client tints
-/// ([`crate::head::hair_tint_applies`]: HIE/DKE/HEF + female DWF). For every other race a hair
-/// prim returns explicit WHITE (drawn untinted, and never inheriting an equipment tint):
-/// tinting e.g. HUM multiplied the skin-toned scalp/eye-band texels by a near-black brown and
-/// produced #519's "raccoon-mask". `haircolor >= 24` → white for tinted races too (the
-/// authentic neutral base). Facial skin and body parts are never tinted (`None`).
+/// Returns the indices into `parts` of the primitives that are drawn, as [`head_part_visible`]
+/// describes.
+pub fn visible_meshes(
+    parts: &[Option<HeadPart>],
+    appearance: &Appearance,
+    race: &str,
+    helm_shown: bool,
+) -> Vec<usize> {
+    let available = Available::of(parts);
+    (0..parts.len())
+        .filter(|&i| head_part_visible(parts[i], appearance, &available, race, helm_shown))
+        .collect()
+}
+
+/// Returns the multiplicative RGBA tint of a primitive with the head part `part`, or `None` to
+/// keep the tint of the mesh.
+///
+/// Hair and beard models take the hair color and the beard color for every race except Vah Shir.
+/// A painted beard takes the beard color for the races that [`crate::head::has_painted_beard`]
+/// accepts. The other details are white.
 pub fn head_part_tint(
     part: Option<HeadPart>,
-    haircolor: u8,
+    appearance: &Appearance,
     race: &str,
     gender: u8,
 ) -> Option<[f32; 4]> {
-    match part {
-        Some(HeadPart::Hair(_)) => {
-            if crate::head::hair_tint_applies(race, gender) {
-                let t = crate::head::hair_tint(haircolor);
-                Some([t[0] as f32 / 255.0, t[1] as f32 / 255.0, t[2] as f32 / 255.0, 1.0])
-            } else {
-                Some([1.0, 1.0, 1.0, 1.0])
-            }
+    let (color, tinted) = match part? {
+        HeadPart::HairModel(_) => (appearance.hair_color, race != "VAH"),
+        HeadPart::BeardModel(_) => (appearance.beard_color, race != "VAH"),
+        // a painted beard takes the beard color, a tattoo and a painted hair style keep their own
+        HeadPart::Detail(_) => {
+            let beard = crate::head::has_painted_beard(race, gender);
+            (appearance.beard_color, beard)
         }
-        _ => None,
+        HeadPart::Face(_) | HeadPart::Eye { .. } => return None,
+    };
+    let rgb = if tinted { crate::head::hair_tint(color) } else { [255; 3] };
+    let [r, g, b] = rgb.map(|c| c as f32 / 255.0);
+    Some([r, g, b, 1.0])
+}
+
+/// Returns the head part that the glTF `extras` of a primitive name, or `None` if they name none.
+///
+/// - `eq_head_part` `hair_model` or `beard_model` with `eq_style`
+/// - `eq_eye` `l` or `r` with `eq_color`
+/// - `eq_face` for the head of one face variant
+///
+/// `eq_hairstyle` reads as `eq_face`.
+pub(crate) fn parse_head_extras(v: &serde_json::Value) -> Option<HeadPart> {
+    let number = |key: &str| v.get(key).and_then(|n| n.as_u64()).map(|n| n as u8);
+    let kind = v.get("eq_head_part").and_then(|p| p.as_str());
+    if let Some(side) = v.get("eq_eye").and_then(|s| s.as_str()) {
+        let side = match side {
+            "l" => 0,
+            "r" => 1,
+            _ => return None,
+        };
+        return Some(HeadPart::Eye { side, color: number("eq_color")? });
+    }
+    let face = number("eq_face").or_else(|| number("eq_hairstyle"));
+    match kind {
+        Some("hair_model") => number("eq_style").map(HeadPart::HairModel),
+        Some("beard_model") => number("eq_style").map(HeadPart::BeardModel),
+        Some("detail") => number("eq_detail").map(HeadPart::Detail),
+        _ => face.map(HeadPart::Face),
     }
 }
 
-/// Classify a primitive's glTF `extras` object into a head-part tag + its default-hidden flag,
-/// or `None` for untagged primitives (body/eyes/ears/fixed skin regions → always drawn).
-///
-/// Contract (asset-server face-variant bake):
-/// - `{ "eq_face": F }` → [`HeadPart::Face`] (facial skin of face variant F).
-/// - `{ "eq_face": F, "eq_head_part": "hair" }` → [`HeadPart::Hair`]`(Some(F))` (tinted scalp).
-/// - `{ "eq_head_part": "hair" }` alone → [`HeadPart::Hair`]`(None)` (fixed crown hair).
-///
-/// Legacy GLBs (pre-fix) tagged the same textures `eq_hairstyle` — accepted as the face index
-/// so old bakes still select a single variant instead of rendering all 8 overlapped.
-pub(crate) fn parse_head_extras(v: &serde_json::Value) -> Option<(HeadPart, bool)> {
-    let face = v
-        .get("eq_face")
-        .or_else(|| v.get("eq_hairstyle"))
-        .and_then(|f| f.as_u64())
-        .map(|f| f as u8);
-    let is_hair = v.get("eq_head_part").and_then(|p| p.as_str()) == Some("hair");
-    let dflt_hidden = v.get("eq_default_hidden").and_then(|b| b.as_bool()).unwrap_or(false);
-    let part = match (is_hair, face) {
-        (true, f) => HeadPart::Hair(f),
-        (false, Some(f)) => HeadPart::Face(f),
-        (false, None) => return None,
-    };
-    Some((part, dflt_hidden))
-}
+/// The name of the mesh that contains the hair models, the beard models and the eye colors.
+const APPEARANCE_MESH: &str = "__appearance__";
 
 /// Per-vertex joint skinning data for one mesh primitive (parallel to MeshData positions).
 pub struct SkinnedMeshData {
@@ -154,8 +220,6 @@ pub struct ModelAsset {
     /// Per-mesh head-appearance tag, parallel to `meshes`. `None` = body/eyes (always visible).
     pub head_parts: Vec<Option<HeadPart>>,
     /// Per-mesh default-hidden flag from the converter's `eq_default_hidden` extras field.
-    /// Parallel to `meshes`. Used alongside `head_parts` by `head_part_visible`.
-    pub head_default_hidden: Vec<bool>,
     /// True model height in EQ units, from the `eq_height` extras field written by the
     /// converter into the glTF ROOT node. Falls back to `y_extent` (measured vertex bounds)
     /// when the extras field is absent (e.g. chr.s3d static models).
@@ -383,7 +447,6 @@ impl ModelAsset {
         let mut skinned_mesh_scales: Vec<f32>                   = Vec::new();
         let mut equip_slots: Vec<Option<EquipSlot>> = Vec::new();
         let mut head_parts: Vec<Option<HeadPart>> = Vec::new();
-        let mut head_default_hidden: Vec<bool> = Vec::new();
         let mut model_prefix: String = String::new();
 
         let mut collision_meshes: Vec<MeshData> = Vec::new();
@@ -414,7 +477,12 @@ impl ModelAsset {
                 }
                 continue;
             }
-            let this_mesh_scale = if is_skinned {
+            // the node scale of the appearance mesh differs from the body so that a client with no
+            // appearance support skips the mesh
+            let appearance_mesh = mesh.name() == Some(APPEARANCE_MESH);
+            let this_mesh_scale = if appearance_mesh {
+                skinned_node_scale
+            } else if is_skinned {
                 skinned_per_mesh_scale.get(&mesh.index()).copied().unwrap_or(1.0)
             } else {
                 1.0 // static: already baked, scale is 1 at render time
@@ -482,30 +550,30 @@ impl ModelAsset {
                 });
                 skin_meshes.push(sd_opt);
                 skinned_mesh_scales.push(this_mesh_scale);
-                let parsed = primitive.material().name().and_then(parse_equip_material);
+                // armor never swaps the texture of an appearance choice
+                let parsed = primitive.material().name()
+                    .filter(|_| !appearance_mesh)
+                    .and_then(parse_equip_material);
                 if model_prefix.is_empty() {
                     if let Some((ref p, _)) = parsed { model_prefix = p.clone(); }
                 }
                 equip_slots.push(parsed.map(|(_, s)| s));
 
-                // Parse head-part extras. Two contracts coexist:
-                //  • asset-server #8 synthetic hair SHELLS: `{ "eq_head_part": "hair",
-                //    "eq_hairstyle": H, "eq_default_hidden": true }` → `HeadPart::Hair(H)`
-                //    (runtime-tinted by haircolor, hidden under a helm).
-                //  • classic swappable scalp textures: plain `{ "eq_hairstyle": H }` (no
-                //    `eq_head_part`) → `HeadPart::HairstyleVariant(H)` (color baked in, untinted).
-                // Untagged primitives (body/eyes/ears/fixed head, and the always-visible bald base
-                // scalp under the new contract) stay `None` and always render, untinted.
-                let head_tag: Option<(HeadPart, bool)> = primitive.extras().as_ref().and_then(|ex| {
+                head_parts.push(primitive.extras().as_ref().and_then(|ex| {
                     let v: serde_json::Value = serde_json::from_str(ex.get()).ok()?;
                     parse_head_extras(&v)
-                });
-                head_parts.push(head_tag.map(|(p, _)| p));
-                head_default_hidden.push(head_tag.map(|(_, h)| h).unwrap_or(false));
+                }));
             }
         }
 
         anyhow::ensure!(!meshes.is_empty(), "glTF file has no renderable primitives");
+
+        // the meshes that size the model. accessory meshes have another node scale and the
+        // appearance choices are not part of the body
+        let sizes_model: Vec<bool> = skinned_mesh_scales.iter().zip(&head_parts)
+            .map(|(&ms, part)| (ms - skinned_node_scale).abs() < skinned_node_scale * 0.5
+                && !part.is_some_and(HeadPart::in_appearance_mesh))
+            .collect();
 
         // ── Ground probes ─────────────────────────────────────────────────────
         // Skin the bind pose, find the lowest-Z vertices in render space (the feet),
@@ -520,9 +588,7 @@ impl ModelAsset {
             // feet are lowest. Sampling across the whole body covers every extremity.
             let mut all: Vec<GroundProbe> = Vec::new();
             for (i, (mesh, sd_opt)) in meshes.iter().zip(skin_meshes.iter()).enumerate() {
-                if (skinned_mesh_scales[i] - skinned_node_scale).abs() >= skinned_node_scale * 0.5 {
-                    continue;
-                }
+                if !sizes_model[i] { continue; }
                 let Some(smesh) = sd_opt else { continue };
                 for (vi, pos) in mesh.positions.iter().enumerate() {
                     let joints  = smesh.joint_indices.get(vi).copied().unwrap_or([0; 4]);
@@ -539,8 +605,8 @@ impl ModelAsset {
         // Compute bounds from dominant-scale meshes only (skips accessory meshes like weapons
         // whose node_scale differs from the body, preventing inflated lift values).
         // For static models all entries in skinned_mesh_scales are 1.0 so the filter always passes.
-        let dominant_positions: Vec<[f32; 3]> = meshes.iter().zip(skinned_mesh_scales.iter())
-            .filter(|(_, &ms)| (ms - skinned_node_scale).abs() < skinned_node_scale * 0.5)
+        let dominant_positions: Vec<[f32; 3]> = meshes.iter().zip(&sizes_model)
+            .filter(|(_, &sizes)| sizes)
             .flat_map(|(m, _)| m.positions.iter().copied())
             .collect();
 
@@ -559,9 +625,7 @@ impl ModelAsset {
             let (mut xmin, mut xmax, mut zmin, mut zmax) =
                 (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
             for (i, (mesh, sd_opt)) in meshes.iter().zip(skin_meshes.iter()).enumerate() {
-                if (skinned_mesh_scales[i] - skinned_node_scale).abs() >= skinned_node_scale * 0.5 {
-                    continue;
-                }
+                if !sizes_model[i] { continue; }
                 let Some(smesh) = sd_opt else { continue };
                 for (vi, pos) in mesh.positions.iter().enumerate() {
                     let joints  = smesh.joint_indices.get(vi).copied().unwrap_or([0; 4]);
@@ -595,7 +659,7 @@ impl ModelAsset {
                     .map(glam::Mat4::from_cols_array_2d).collect();
                 let (mut xmin, mut xmax, mut zmin, mut zmax) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
                 for (i, (mesh, sd_opt)) in meshes.iter().zip(skin_meshes.iter()).enumerate() {
-                    if (skinned_mesh_scales[i] - skinned_node_scale).abs() >= skinned_node_scale * 0.5 { continue; }
+                    if !sizes_model[i] { continue; }
                     let Some(smesh) = sd_opt else { continue };
                     for (vi, pos) in mesh.positions.iter().enumerate() {
                         let joints  = smesh.joint_indices.get(vi).copied().unwrap_or([0; 4]);
@@ -636,7 +700,7 @@ impl ModelAsset {
                     .map(glam::Mat4::from_cols_array_2d).collect();
                 let mut ys: Vec<f32> = Vec::new();
                 for (i, (mesh, sd_opt)) in meshes.iter().zip(skin_meshes.iter()).enumerate() {
-                    if (skinned_mesh_scales[i] - skinned_node_scale).abs() >= skinned_node_scale * 0.5 { continue; }
+                    if !sizes_model[i] { continue; }
                     let Some(smesh) = sd_opt else { continue };
                     for (vi, pos) in mesh.positions.iter().enumerate() {
                         let joints  = smesh.joint_indices.get(vi).copied().unwrap_or([0; 4]);
@@ -658,7 +722,7 @@ impl ModelAsset {
         // Prefer the measured idle extent for scaling; fall back to eq_height/measured bounds.
         let true_height = if idle_extent > 0.001 { idle_extent } else { true_height };
 
-        Ok(ModelAsset { loaded_from: path.to_path_buf(), meshes, collision_meshes, textures, skin: skin_data, skin_meshes, skinned_node_scale, skinned_mesh_scales, y_bottom, y_extent, x_center, z_center, prefix: model_prefix, equip_slots, head_parts, head_default_hidden, true_height, clip_bounds, feet_offset })
+        Ok(ModelAsset { loaded_from: path.to_path_buf(), meshes, collision_meshes, textures, skin: skin_data, skin_meshes, skinned_node_scale, skinned_mesh_scales, y_bottom, y_extent, x_center, z_center, prefix: model_prefix, equip_slots, head_parts, true_height, clip_bounds, feet_offset })
     }
 
 }
@@ -2151,143 +2215,257 @@ mod tests {
         let path = std::path::PathBuf::from(
             concat!(env!("CARGO_MANIFEST_DIR"), "/assets/models/humanoid.glb"));
         let asset = ModelAsset::load(&path).expect("load failed");
-        // The player pass draws one uniform slot per mesh and breaks past
-        // PLAYER_UNIFORM_SLOTS — if the model has more meshes than slots, the player loses
-        // its later primitives (head/feet). Guards the 16→32 slot-cap fix.
-        assert!(asset.meshes.len() <= crate::renderer::PLAYER_UNIFORM_SLOTS,
-            "humanoid has {} meshes but PLAYER_UNIFORM_SLOTS is {}",
-            asset.meshes.len(), crate::renderer::PLAYER_UNIFORM_SLOTS);
+        // the player pass draws one uniform slot for each visible mesh up to
+        // PLAYER_UNIFORM_SLOTS
+        let visible = visible_meshes(
+            &asset.head_parts, &Appearance::default(), "HUM", false);
+        assert!(visible.len() <= crate::renderer::PLAYER_UNIFORM_SLOTS,
+            "humanoid draws {} meshes but PLAYER_UNIFORM_SLOTS is {}",
+            visible.len(), crate::renderer::PLAYER_UNIFORM_SLOTS);
     }
 
-    // ── head_part_visible truth table ───────────────────────────────────────
+    // ── head parts ─────────────────────────────────────────────────────────
 
-    #[test]
-    fn head_part_visible_untagged_always_visible() {
-        // body/eye/ear/fixed-head primitives have no tag → always visible
-        assert!(head_part_visible(None, false, 0, 0));
-        assert!(head_part_visible(None, true,  7, 7));
-        assert!(head_part_visible(None, false, 3, 5));
+    fn available() -> Available {
+        Available { faces: vec![0, 3], hair_styles: vec![0, 1, 2], beards: vec![0, 1],
+            eye_colors: vec![0, 1, 4], details: vec![] }
+    }
+
+    fn visible(part: HeadPart, appearance: Appearance) -> bool {
+        head_part_visible(Some(part), &appearance, &available(), "HUM", false)
     }
 
     #[test]
-    fn head_part_visible_face_zero_shows_only_base() {
-        // default face 0 → only the F=0 variants render
-        assert!( head_part_visible(Some(HeadPart::Face(0)), false, 0, 0));
-        for f in 1u8..=7 {
-            assert!(!head_part_visible(Some(HeadPart::Face(f)), true, 0, 0),
-                "Face({f}) should be hidden when face=0");
+    fn only_the_chosen_face_shows() {
+        let chosen = Appearance { face: 3, ..Default::default() };
+        assert!(visible(HeadPart::Face(3), chosen));
+        assert!(!visible(HeadPart::Face(0), chosen));
+        assert!(head_part_visible(None, &chosen, &available(), "HUM", false));
+    }
+
+    #[test]
+    fn only_the_chosen_hair_and_beard_models_show() {
+        let chosen = Appearance { hairstyle: 1, beard: 0, ..Default::default() };
+        assert!(visible(HeadPart::HairModel(1), chosen));
+        assert!(!visible(HeadPart::HairModel(0), chosen));
+        assert!(visible(HeadPart::BeardModel(0), chosen));
+        assert!(!visible(HeadPart::BeardModel(1), chosen));
+        for none in [7, 255] {
+            let chosen = Appearance { hairstyle: none, beard: none, ..Default::default() };
+            for style in 0..3 {
+                assert!(!visible(HeadPart::HairModel(style), chosen), "{none} {style}");
+                assert!(!visible(HeadPart::BeardModel(style), chosen), "{none} {style}");
+            }
         }
     }
 
     #[test]
-    fn head_part_visible_face_n_shows_only_n() {
-        // face=3 → only the F=3 variants render; base and others hidden
-        assert!( head_part_visible(Some(HeadPart::Face(3)), true, 3, 0));
-        assert!( head_part_visible(Some(HeadPart::Hair(Some(3))), true, 3, 0));
-        for f in [0u8, 1, 2, 4, 7] {
-            assert!(!head_part_visible(Some(HeadPart::Face(f)), false, 3, 0),
-                "Face({f}) should be hidden when face=3");
-            assert!(!head_part_visible(Some(HeadPart::Hair(Some(f))), false, 3, 0),
-                "Hair(Some({f})) should be hidden when face=3");
-        }
+    fn each_eye_follows_its_own_color_and_falls_back_to_the_models_eye() {
+        let chosen = Appearance { eyes: [4, 9], ..Default::default() };
+        assert!(visible(HeadPart::Eye { side: 0, color: 4 }, chosen));
+        assert!(!visible(HeadPart::Eye { side: 0, color: 0 }, chosen));
+        assert!(!visible(HeadPart::Eye { side: 0, color: 1 }, chosen));
+        // the model has no color 9
+        assert!(visible(HeadPart::Eye { side: 1, color: 0 }, chosen));
+        assert!(!visible(HeadPart::Eye { side: 1, color: 4 }, chosen));
     }
 
     #[test]
-    fn head_part_visible_ignores_hairstyle() {
-        // hairstyle selects nothing: RoF2 ships no hairstyle geometry/textures for
-        // S3D player races (the client's actor-attach path finds no actor).
-        assert!(head_part_visible(Some(HeadPart::Face(2)), false, 2, 5));
-        assert!(head_part_visible(Some(HeadPart::Face(2)), false, 2, 0));
-        assert!(head_part_visible(Some(HeadPart::Hair(None)), false, 2, 5));
+    fn a_shown_helm_hides_the_hair_model_and_keeps_the_beard() {
+        let chosen = Appearance::default();
+        let shown = |part| head_part_visible(Some(part), &chosen, &available(), "HUM", true);
+        assert!(!shown(HeadPart::HairModel(0)));
+        assert!(shown(HeadPart::BeardModel(0)));
+        assert!(shown(HeadPart::Face(0)));
     }
 
     #[test]
-    fn crown_hair_always_visible() {
-        // fixed crown-strip hair (no face variant) renders for every face value
-        for f in 0u8..=7 {
-            assert!(head_part_visible(Some(HeadPart::Hair(None)), false, f, 0));
-        }
+    fn vah_shir_hair_shows_only_with_face_7() {
+        let shown = |face| head_part_visible(Some(HeadPart::HairModel(0)),
+            &Appearance { face, ..Default::default() }, &available(), "VAH", false);
+        assert!(shown(7));
+        assert!(!shown(0));
     }
 
     #[test]
-    fn head_part_visible_default_hidden_flag_ignored_when_face_matches() {
-        // default_hidden=true on the F=0 variant, but face=0 matches → visible anyway
-        assert!(head_part_visible(Some(HeadPart::Face(0)), true, 0, 0));
-    }
-
-    // ── face-variant + painted-hair contract (asset-server hair fix) ────────────────────────
-
-    #[test]
-    fn parse_head_extras_classifies_hair_vs_face_vs_none() {
+    fn parse_head_extras_reads_every_tag() {
         use serde_json::json;
-        // eq_face + eq_head_part=="hair" → tinted scalp half of face variant F.
-        assert_eq!(
-            parse_head_extras(&json!({"eq_head_part":"hair","eq_face":3,"eq_default_hidden":true})),
-            Some((HeadPart::Hair(Some(3)), true)));
-        // plain eq_face → facial skin variant, untinted.
-        assert_eq!(
-            parse_head_extras(&json!({"eq_face":2})),
-            Some((HeadPart::Face(2), false)));
-        // eq_head_part=="hair" alone → always-visible fixed crown hair.
-        assert_eq!(
-            parse_head_extras(&json!({"eq_head_part":"hair"})),
-            Some((HeadPart::Hair(None), false)));
-        // legacy pre-fix GLBs used eq_hairstyle for the same variants → read as face.
-        assert_eq!(
-            parse_head_extras(&json!({"eq_hairstyle":2})),
-            Some((HeadPart::Face(2), false)));
-        assert_eq!(
-            parse_head_extras(&json!({"eq_head_part":"hair","eq_hairstyle":4,"eq_default_hidden":true})),
-            Some((HeadPart::Hair(Some(4)), true)));
-        // no tags → untagged (body/eyes/fixed skin) → None.
-        assert_eq!(parse_head_extras(&json!({"foo":1})), None);
-    }
-
-    #[test]
-    fn only_hair_parts_are_tinted_by_haircolor() {
-        // Tint-eligible race (Dark Elf): painted-hair scalp → hair_tint(haircolor);
-        // index 0 = [46,26,12].
-        assert_eq!(head_part_tint(Some(HeadPart::Hair(Some(1))), 0, "DKE", 0),
-            Some([46.0/255.0, 26.0/255.0, 12.0/255.0, 1.0]));
-        assert_eq!(head_part_tint(Some(HeadPart::Hair(None)), 0, "DKE", 0),
-            Some([46.0/255.0, 26.0/255.0, 12.0/255.0, 1.0]));
-        // haircolor >= 24 → white (no visible tint) but still Some for hair.
-        assert_eq!(head_part_tint(Some(HeadPart::Hair(Some(1))), 24, "DKE", 0),
-            Some([1.0, 1.0, 1.0, 1.0]));
-        // facial skin + untagged prims are never tinted.
-        assert_eq!(head_part_tint(Some(HeadPart::Face(1)), 0, "DKE", 0), None);
-        assert_eq!(head_part_tint(None, 0, "DKE", 0), None);
-    }
-
-    /// #519 raccoon-mask regression guard: the native RoF2 client never tints HUM hair
-    /// (or any race outside male HIE/DKE/HEF + female DWF). A HUM male hair prim with a dark
-    /// haircolor must render WHITE (untinted) — multiplying the skin-toned scalp/eye-band
-    /// texels by hair_tint(0) ≈ near-black is exactly what painted the dark band across
-    /// the eyes and the black scalp cap.
-    #[test]
-    fn hum_hair_is_never_tinted_native_gate() {
-        for hc in [0u8, 1, 18, 23] {
-            assert_eq!(head_part_tint(Some(HeadPart::Hair(Some(0))), hc, "HUM", 0),
-                Some([1.0, 1.0, 1.0, 1.0]),
-                "HUM male hair must be untinted for haircolor {hc}");
-            assert_eq!(head_part_tint(Some(HeadPart::Hair(None)), hc, "HUM", 1),
-                Some([1.0, 1.0, 1.0, 1.0]),
-                "HUM female fixed-crown hair must be untinted for haircolor {hc}");
+        let cases = [
+            (json!({"eq_head_part":"hair","eq_face":3}), Some(HeadPart::Face(3))),
+            (json!({"eq_face":2}), Some(HeadPart::Face(2))),
+            (json!({"eq_head_part":"hair"}), None),
+            (json!({"eq_hairstyle":2}), Some(HeadPart::Face(2))),
+            (json!({"eq_head_part":"hair_model","eq_style":2}), Some(HeadPart::HairModel(2))),
+            (json!({"eq_head_part":"beard_model","eq_style":4}), Some(HeadPart::BeardModel(4))),
+            (json!({"eq_head_part":"detail","eq_detail":8}), Some(HeadPart::Detail(8))),
+            (json!({"eq_eye":"l","eq_color":0}), Some(HeadPart::Eye { side: 0, color: 0 })),
+            (json!({"eq_eye":"r","eq_color":19}), Some(HeadPart::Eye { side: 1, color: 19 })),
+            (json!({"foo":1}), None),
+        ];
+        for (extras, expected) in cases {
+            assert_eq!(parse_head_extras(&extras), expected, "{extras}");
         }
-        // Dwarf: only the FEMALE model is tinted in the native client.
-        assert_eq!(head_part_tint(Some(HeadPart::Hair(Some(0))), 0, "DWF", 0),
-            Some([1.0, 1.0, 1.0, 1.0]));
-        assert_eq!(head_part_tint(Some(HeadPart::Hair(Some(0))), 0, "DWF", 1),
+    }
+
+    #[test]
+    fn a_face_with_a_detail_draws_the_face_and_the_overlay() {
+        let parts = [
+            Some(HeadPart::Face(0)),
+            Some(HeadPart::Face(7)),
+            Some(HeadPart::Detail(1)),
+            Some(HeadPart::Detail(2)),
+        ];
+        let appearance = Appearance { face: 17, ..Default::default() };
+        assert_eq!(visible_meshes(&parts, &appearance, "BAR", false), [1, 2]);
+        let appearance = Appearance { face: 7, ..Default::default() };
+        assert_eq!(visible_meshes(&parts, &appearance, "BAR", false), [1]);
+        assert_eq!(Available::of(&parts).details, [1, 2]);
+    }
+
+    #[test]
+    fn a_painted_beard_takes_the_beard_color_and_other_details_are_untinted() {
+        let part = Some(HeadPart::Detail(1));
+        let appearance = Appearance { beard_color: 0, hair_color: 4, ..Default::default() };
+        let [r, g, b] = crate::head::hair_tint(0).map(|c| c as f32 / 255.0);
+        for (race, gender) in [("DKE", 0), ("DWF", 1)] {
+            assert_eq!(head_part_tint(part, &appearance, race, gender), Some([r, g, b, 1.0]), "{race}");
+        }
+        for (race, gender) in [("BAR", 0), ("ERU", 1), ("DKE", 1)] {
+            assert_eq!(head_part_tint(part, &appearance, race, gender), Some([1.0; 4]), "{race}");
+        }
+    }
+
+    #[test]
+    fn available_lists_the_choices_of_a_model() {
+        let parts = [
+            None,
+            Some(HeadPart::Face(3)),
+            Some(HeadPart::Face(0)),
+            Some(HeadPart::HairModel(1)),
+            Some(HeadPart::HairModel(1)),
+            Some(HeadPart::BeardModel(4)),
+            Some(HeadPart::Eye { side: 0, color: 2 }),
+            Some(HeadPart::Eye { side: 1, color: 0 }),
+        ];
+        assert_eq!(Available::of(&parts), Available { faces: vec![0, 3], hair_styles: vec![1],
+            beards: vec![4], eye_colors: vec![0, 2], details: vec![] });
+        assert_eq!(Available::of(&[None]), Available::default());
+    }
+
+    #[test]
+    fn visible_meshes_lists_the_drawn_meshes_in_order() {
+        let parts = [None, Some(HeadPart::Face(1)), Some(HeadPart::HairModel(0)),
+            Some(HeadPart::HairModel(1)), None];
+        let chosen = Appearance { hairstyle: 1, ..Default::default() };
+        assert_eq!(visible_meshes(&parts, &chosen, "HUM", false), vec![0, 3, 4]);
+    }
+
+    #[test]
+    fn hair_and_beard_models_take_their_own_colors() {
+        let chosen = Appearance { hair_color: 0, beard_color: 4, ..Default::default() };
+        let tint = |part, race| head_part_tint(Some(part), &chosen, race, 0);
+        assert_eq!(tint(HeadPart::HairModel(0), "HUM"),
             Some([46.0/255.0, 26.0/255.0, 12.0/255.0, 1.0]));
-        // Elves: only the MALE model is tinted in the native client. A tint on the
-        // FEMALE model would relocate #519's raccoon-mask bug onto her instead of
-        // fixing it (review follow-up on PR #524).
-        assert_eq!(head_part_tint(Some(HeadPart::Hair(Some(0))), 0, "DKE", 1),
-            Some([1.0, 1.0, 1.0, 1.0]),
-            "female DKE hair must be untinted");
-        // Untinted races still return Some(white) — hair prims must not fall back to an
-        // equipment tint.
-        assert_eq!(head_part_tint(Some(HeadPart::Hair(Some(2))), 5, "BAR", 0),
-            Some([1.0, 1.0, 1.0, 1.0]));
+        assert_eq!(tint(HeadPart::BeardModel(0), "HUM"),
+            Some([101.0/255.0, 11.0/255.0, 6.0/255.0, 1.0]));
+        assert_eq!(tint(HeadPart::HairModel(0), "VAH"), Some([1.0; 4]));
+        assert_eq!(tint(HeadPart::Eye { side: 0, color: 1 }, "HUM"), None);
+    }
+
+    #[test]
+    fn the_base_head_takes_no_hair_color() {
+        use serde_json::json;
+        let appearance = Appearance { hair_color: 0, beard_color: 0, ..Default::default() };
+        for extras in [json!({"eq_head_part":"hair","eq_face":0}), json!({"eq_head_part":"hair"})] {
+            for (race, gender) in [("HIE", 0), ("DKE", 0), ("HEF", 0), ("DWF", 1)] {
+                let part = parse_head_extras(&extras);
+                assert_eq!(head_part_tint(part, &appearance, race, gender), None, "{race} {extras}");
+            }
+        }
+    }
+
+    // ── appearance mesh ────────────────────────────────────────────────────
+
+    /// Returns a skinned GLB with a body triangle from height 0 to 2 and an `__appearance__`
+    /// mesh of node scale 0.5 with a hair triangle and an eye triangle far above the body.
+    fn glb_with_appearance_mesh() -> Vec<u8> {
+        use serde_json::json;
+        let mut bin: Vec<u8> = Vec::new();
+        let mut views = Vec::new();
+        let mut accessors = Vec::new();
+        let mut push = |bytes: Vec<u8>, kind: &str, component: u32, count: usize| {
+            views.push(json!({"buffer":0,"byteOffset":bin.len(),"byteLength":bytes.len()}));
+            let mut accessor = json!({"bufferView":views.len()-1,"componentType":component,
+                "count":count,"type":kind});
+            if kind == "VEC3" {
+                accessor["min"] = json!([0.0, 0.0, 0.0]);
+                accessor["max"] = json!([99.0, 99.0, 99.0]);
+            }
+            accessors.push(accessor);
+            bin.extend(bytes);
+            accessors.len() - 1
+        };
+        let floats = |v: &[f32]| v.iter().flat_map(|f| f.to_le_bytes()).collect::<Vec<u8>>();
+        let mut triangle = |y: f32| {
+            let positions = push(floats(&[0.0, y, 0.0, 1.0, y, 0.0, 0.0, y + 2.0, 0.0]),
+                "VEC3", 5126, 3);
+            let joints = push(vec![0u8; 24], "VEC4", 5123, 3);
+            let weights = push(floats(&[1.0, 0.0, 0.0, 0.0].repeat(3)), "VEC4", 5126, 3);
+            let indices = push([0u32, 1, 2].iter().flat_map(|i| i.to_le_bytes()).collect(),
+                "SCALAR", 5125, 3);
+            json!({"attributes":{"POSITION":positions,"JOINTS_0":joints,"WEIGHTS_0":weights},
+                "indices":indices})
+        };
+        let body = triangle(0.0);
+        let mut hair = triangle(50.0);
+        hair["extras"] = json!({"eq_head_part":"hair_model","eq_style":1});
+        hair["material"] = json!(0);
+        let mut eye = triangle(80.0);
+        eye["extras"] = json!({"eq_eye":"r","eq_color":4});
+        let identity = glam::Mat4::IDENTITY.to_cols_array();
+        let inverse_bind = push(floats(&identity), "MAT4", 5126, 1);
+        let doc = json!({
+            "asset":{"version":"2.0"},
+            "scene":0,
+            "scenes":[{"nodes":[0,1,2]}],
+            "nodes":[{"name":"root"},{"mesh":0,"skin":0},
+                {"mesh":1,"skin":0,"scale":[0.5,0.5,0.5]}],
+            "meshes":[{"name":"combined","primitives":[body]},
+                {"name":"__appearance__","primitives":[hair, eye]}],
+            "materials":[{"name":"HUMHE0001_MDF"}],
+            "skins":[{"joints":[0],"inverseBindMatrices":inverse_bind}],
+            "buffers":[{"byteLength":bin.len()}],
+            "bufferViews":views,
+            "accessors":accessors,
+        });
+        let mut text = serde_json::to_vec(&doc).unwrap();
+        text.resize(text.len().next_multiple_of(4), b' ');
+        bin.resize(bin.len().next_multiple_of(4), 0);
+        let total = 12 + 8 + text.len() + 8 + bin.len();
+        let mut glb = Vec::new();
+        for word in [0x4654_6C67u32, 2, total as u32, text.len() as u32, 0x4E4F_534A] {
+            glb.extend(word.to_le_bytes());
+        }
+        glb.extend(text);
+        glb.extend((bin.len() as u32).to_le_bytes());
+        glb.extend(0x004E_4942u32.to_le_bytes());
+        glb.extend(bin);
+        glb
+    }
+
+    #[test]
+    fn the_appearance_mesh_loads_without_changing_the_size_of_the_model() {
+        let path = std::env::temp_dir().join(format!("eqoxide-appearance-{}.glb", std::process::id()));
+        std::fs::write(&path, glb_with_appearance_mesh()).unwrap();
+        let asset = ModelAsset::load(&path).expect("load failed");
+        std::fs::remove_file(&path).ok();
+        assert_eq!(asset.head_parts, vec![None, Some(HeadPart::HairModel(1)),
+            Some(HeadPart::Eye { side: 1, color: 4 })]);
+        assert_eq!(asset.y_extent, 2.0);
+        assert_eq!(asset.skinned_node_scale, 1.0);
+        assert_eq!(asset.skinned_mesh_scales, vec![1.0; 3]);
+        assert!(asset.equip_slots.iter().all(Option::is_none), "armor must not swap a choice");
+        let probes = &asset.skin.as_ref().unwrap().ground_probes;
+        assert!(!probes.is_empty() && probes.iter().all(|p| p.pos[1] <= 2.0));
     }
 }

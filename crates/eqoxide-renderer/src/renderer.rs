@@ -406,13 +406,8 @@ pub struct EqRenderer {
     /// The common set is fully synced before render begins, so a missing file here is a genuinely
     /// absent race, not one still downloading. (eqoxide#224)
     model_load_tried:        std::collections::HashSet<(&'static str, u8)>,
-    /// Channel to the background model-sync worker: send a race model KEY (e.g. "race_hum") to
-    /// fetch its `charmodel/<key>` set on demand the first time a spawn of that race is seen, so
-    /// the client never downloads the ~450 MB of race models it doesn't need. None until wired in
-    /// (e.g. offline/test). (eqoxide#224)
-    model_sync_tx:           Option<std::sync::mpsc::Sender<String>>,
-    /// Race keys already requested from the sync worker, so each is fetched at most once.
-    model_sync_requested:    std::collections::HashSet<&'static str>,
+    // on-demand sync of `charmodel/<key>` sets
+    model_sync:              crate::model_sync::ModelSync,
     pub anim_states:         std::collections::HashMap<u32, EntityAnimState>,
     /// The model that the last preview drew.
     pub(crate) preview_model: Option<(&'static str, u8)>,
@@ -658,8 +653,7 @@ impl EqRenderer {
             fallback_texture_bg,
             gpu_character_models: std::collections::HashMap::new(),
             model_load_tried:     std::collections::HashSet::new(),
-            model_sync_tx:        None,
-            model_sync_requested: std::collections::HashSet::new(),
+            model_sync:           Default::default(),
             anim_states:     std::collections::HashMap::new(),
             preview_model:   None,
             last_view_proj: [
@@ -880,21 +874,16 @@ impl EqRenderer {
     /// falls back to the base `<key>.glb` (matching the female→male lookup fallback). The common set
     /// is fully synced before rendering, so a missing file is a genuinely absent race. (eqoxide#224)
     pub fn ensure_character_model(&mut self, key: &'static str, gender: u8) {
+        // a cached file can be older than the set on the asset server
+        self.model_sync.request(key);
         if self.gpu_character_models.contains_key(&(key, gender)) { return; }
         if !self.model_load_tried.insert((key, gender)) { return; } // already attempted
         let path = resolve_character_model_path(&self.assets_path, key, gender);
         if !path.exists() {
-            // Race models are fetched ON DEMAND: request the `charmodel/<key>` sync once and retry
-            // loading on a later frame (do NOT mark tried, so it isn't given up on). Archetypes ship
-            // in the always-synced `common` set, so a missing one there is genuinely absent.
+            // a missing race model is still in the requested sync, so allow a retry. the other
+            // models ship in the `common` set, so a missing one is absent for good
             if key.starts_with("race_") {
-                self.model_load_tried.remove(&(key, gender)); // allow a retry once it's synced
-                if self.model_sync_requested.insert(key) {
-                    if let Some(tx) = &self.model_sync_tx {
-                        let _ = tx.send(key.to_string());
-                        tracing::debug!("renderer: requested on-demand sync of character model '{key}'");
-                    }
-                }
+                self.model_load_tried.remove(&(key, gender));
                 return;
             }
             tracing::warn!("renderer: character model '{key}' (gender {gender}) absent — that spawn won't render");
@@ -919,10 +908,15 @@ impl EqRenderer {
         }
     }
 
-    /// Wire the renderer to the background model-sync worker so missing race models are fetched on
-    /// demand (see `ensure_character_model`). Called once after the worker thread is spawned. (#224)
-    pub fn set_model_sync_tx(&mut self, tx: std::sync::mpsc::Sender<String>) {
-        self.model_sync_tx = Some(tx);
+    /// Connects the worker that syncs `charmodel/<key>` sets, see [`ModelSync::connect`].
+    ///
+    /// [`ModelSync::connect`]: crate::model_sync::ModelSync::connect
+    pub fn connect_model_sync(
+        &mut self,
+        request: std::sync::mpsc::Sender<String>,
+        changed: std::sync::mpsc::Receiver<String>,
+    ) {
+        self.model_sync.connect(request, changed);
     }
 
     /// Upload one `ModelAsset` to the GPU as a `GpuModel` (skinned when it has a
@@ -953,13 +947,10 @@ impl EqRenderer {
             let mut meshes: Vec<GpuSkinnedMesh>                       = Vec::new();
             let mut skinned_slots: Vec<Option<crate::models::EquipSlot>> = Vec::new();
             let mut skinned_head_parts: Vec<Option<crate::models::HeadPart>> = Vec::new();
-            let mut skinned_head_hidden: Vec<bool>                    = Vec::new();
-            for (((mesh, sd_opt), &mesh_node_scale), (&slot, (&hp, &dh))) in asset.meshes.iter()
+            for (((mesh, sd_opt), &mesh_node_scale), (&slot, &hp)) in asset.meshes.iter()
                 .zip(asset.skin_meshes.iter())
                 .zip(asset.skinned_mesh_scales.iter())
-                .zip(asset.equip_slots.iter()
-                    .zip(asset.head_parts.iter()
-                        .zip(asset.head_default_hidden.iter())))
+                .zip(asset.equip_slots.iter().zip(asset.head_parts.iter()))
             {
                 if mesh.positions.is_empty() || mesh.indices.is_empty() { continue; }
                 let sd = sd_opt.as_ref();
@@ -992,20 +983,16 @@ impl EqRenderer {
                                              mesh_node_scale });
                 skinned_slots.push(slot);
                 skinned_head_parts.push(hp);
-                skinned_head_hidden.push(dh);
             }
             tracing::info!("renderer: loaded skinned model '{}' ({} joints, {} clips)",
                       label, skin.joint_count, skin.clips.len());
-            GpuModel::Skinned(GpuSkinnedModel { meshes, texture_bind_groups: tex_bgs, skin, node_scale: asset.skinned_node_scale, y_bottom: asset.y_bottom, x_center: asset.x_center, z_center: asset.z_center, prefix: asset.prefix.clone(), equip_slots: skinned_slots, head_parts: skinned_head_parts, head_default_hidden: skinned_head_hidden, true_height: asset.true_height, clip_bounds: asset.clip_bounds.clone(), feet_offset: asset.feet_offset })
+            GpuModel::Skinned(GpuSkinnedModel { meshes, texture_bind_groups: tex_bgs, skin, node_scale: asset.skinned_node_scale, y_bottom: asset.y_bottom, x_center: asset.x_center, z_center: asset.z_center, prefix: asset.prefix.clone(), equip_slots: skinned_slots, head_parts: skinned_head_parts, true_height: asset.true_height, clip_bounds: asset.clip_bounds.clone(), feet_offset: asset.feet_offset })
         } else {
             let mut meshes: Vec<GpuMesh>                              = Vec::new();
             let mut static_slots: Vec<Option<crate::models::EquipSlot>> = Vec::new();
             let mut static_head_parts: Vec<Option<crate::models::HeadPart>> = Vec::new();
-            let mut static_head_hidden: Vec<bool>                     = Vec::new();
-            for (mesh, (&slot, (&hp, &dh))) in asset.meshes.iter()
-                .zip(asset.equip_slots.iter()
-                    .zip(asset.head_parts.iter()
-                        .zip(asset.head_default_hidden.iter())))
+            for (mesh, (&slot, &hp)) in asset.meshes.iter()
+                .zip(asset.equip_slots.iter().zip(asset.head_parts.iter()))
             {
                 if mesh.positions.is_empty() || mesh.indices.is_empty() { continue; }
                 let vertices: Vec<Vertex> = mesh.positions.iter().enumerate()
@@ -1030,10 +1017,9 @@ impl EqRenderer {
                            render_mode: eqoxide_assets::RenderMode::Opaque, anim: None });
                 static_slots.push(slot);
                 static_head_parts.push(hp);
-                static_head_hidden.push(dh);
             }
             tracing::info!("renderer: loaded static model '{}'", label);
-            GpuModel::Static(GpuStaticModel { meshes, texture_bind_groups: tex_bgs, bounds: crate::models::ModelBounds { y_bottom: asset.y_bottom, y_extent: asset.y_extent, x_center: asset.x_center, z_center: asset.z_center }, prefix: asset.prefix.clone(), equip_slots: static_slots, head_parts: static_head_parts, head_default_hidden: static_head_hidden, true_height: asset.true_height, clip_bounds: vec![], feet_offset: 0.0 })
+            GpuModel::Static(GpuStaticModel { meshes, texture_bind_groups: tex_bgs, bounds: crate::models::ModelBounds { y_bottom: asset.y_bottom, y_extent: asset.y_extent, x_center: asset.x_center, z_center: asset.z_center }, prefix: asset.prefix.clone(), equip_slots: static_slots, head_parts: static_head_parts, true_height: asset.true_height, clip_bounds: vec![], feet_offset: 0.0 })
         }
     }
 
@@ -1290,6 +1276,8 @@ impl EqRenderer {
                 if d[0] * d[0] + d[1] * d[1] + d[2] * d[2] > dd2 { continue; }
                 needed.push(crate::models::character_model_key(&b.race, b.gender));
             }
+            // a loaded model is skipped below, so drop the outdated ones first
+            self.model_sync.drop_changed(&mut self.gpu_character_models, &mut self.model_load_tried);
             let mut budget = LOADS_PER_FRAME;
             for (key, slot) in needed {
                 if budget == 0 { break; }
