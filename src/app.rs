@@ -561,7 +561,8 @@ pub struct App {
     /// The window system: registry-driven windows, per-character layout
     /// persistence, icon atlases, chat state (#162).
     ui_state: crate::ui::UiState,
-    /// Zone music, positional ambience and effects (#226). `None` when `--headless`: no output
+    /// Zone music, positional ambience and effects (#226). `None` when `--headless` or the window
+    /// is never shown: no output
     /// device is opened and no audio assets are read. Without a device it is a silent no-op.
     audio: Option<eqoxide_audio::AudioSystem>,
     /// When the audio settings last changed in the UI and have not been written to disk yet.
@@ -605,6 +606,8 @@ pub struct AppStartupConfig {
     pub testzone_mode:  bool,
     /// No window or GPU: [`App::run_headless`] drives the simulation instead of the winit loop.
     pub headless:       bool,
+    /// The window is never shown ([`crate::hidden_display`]), so the run is silent.
+    pub hidden_display: bool,
     pub eq_ui_dir:      Option<String>,
     pub shutdown:       std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
@@ -683,7 +686,7 @@ impl App {
         asset_account: AssetAccount,
     ) -> Self {
         let AppStartupConfig {
-            models_path, character_name, testzone_mode, headless, eq_ui_dir, shutdown,
+            models_path, character_name, testzone_mode, headless, hidden_display, eq_ui_dir, shutdown,
         } = config;
         let crate::ipc::CameraSlots {
             manual_move,
@@ -768,7 +771,7 @@ impl App {
             testzone_mode,
             headless,
             show_debug: false,
-            audio: (!headless).then(|| {
+            audio: (!headless && !hidden_display).then(|| {
                 eqoxide_audio::AudioSystem::new(
                     crate::asset_sync::CacheDirs::resolve().models_dir(),
                     ui_state.audio,
@@ -974,8 +977,8 @@ impl App {
         self.load_gen += 1;
         let load_gen = self.load_gen;
         let account = self.asset_account.clone();
-        // Headless runs never play audio, so they never download it.
-        let want_audio = !self.headless;
+        // A silent run never plays audio, so it never downloads it.
+        let want_audio = self.audio.is_some();
 
         *load_status.lock().unwrap() = "Connecting to asset server…".to_string();
 
@@ -4479,6 +4482,10 @@ mod headless_tests {
     /// A headless `App` whose asset server is an unreachable loopback port, so a zone load fails
     /// fast and never touches a real network.
     fn rig() -> Rig {
+        rig_with(true, false)
+    }
+
+    fn rig_with(headless: bool, hidden_display: bool) -> Rig {
         let snapshot: crate::ipc::GameStateSnapshot =
             Arc::new(arc_swap::ArcSwap::from_pointee(GameState::new()));
         let camera = crate::ipc::CameraSlots { manual_move: Default::default(), frame_req: Default::default() };
@@ -4491,7 +4498,8 @@ mod headless_tests {
                 models_path: std::path::PathBuf::new(),
                 character_name: "Tester".into(),
                 testzone_mode: false,
-                headless: true,
+                headless,
+                hidden_display,
                 eq_ui_dir: None,
                 shutdown: Arc::new(AtomicBool::new(false)),
             },
@@ -4591,6 +4599,12 @@ mod headless_tests {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         assert!(!r.app.loading, "loading must clear once the verdict is in");
+    }
+
+    #[test]
+    fn a_window_that_is_never_shown_loads_no_audio() {
+        let r = rig_with(false, true);
+        assert!(r.app.audio.is_none(), "an unseen client must not open an audio device");
     }
 
     #[test]

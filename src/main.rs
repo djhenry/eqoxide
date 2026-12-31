@@ -65,14 +65,14 @@ fn sync_startup_sets(
     url: &str,
     user: &str,
     password: &str,
-    headless: bool,
+    silent: bool,
     cache: &eqoxide::asset_sync::CacheDirs,
 ) -> Result<(), String> {
     let sync = eqoxide::asset_sync::AssetSync::login(url, user, password)
         .map_err(|e| format!("asset server login failed: {e}"))?;
     // gamedata is the string table, spells and maps. gameequip is the armor and weapon archives.
-    // a headless run plays no sound
-    let sets: &[&str] = if headless {
+    // a silent run never reads sound
+    let sets: &[&str] = if silent {
         &["gamedata", "gameequip"]
     } else {
         &["gamedata", "gameequip", "sound/common"]
@@ -92,6 +92,12 @@ fn main() {
     eqoxide::crash::install();
 
     let cli = parse_cli();
+    // no sound where no one can see the client: no window at all, or a window that is never shown
+    let hidden_display = !cli.headless && eqoxide::hidden_display::inside_headless_compositor();
+    if hidden_display {
+        tracing::info!("audio disabled: running inside a headless gamescope");
+    }
+    let silent = cli.headless || hidden_display;
     if let StartupMode::Preview(path) = &cli.mode {
         match eqoxide::preview::run(
             path.clone(),
@@ -175,7 +181,7 @@ fn main() {
         if !testzone_mode {
             if let Err(e) = sync_startup_sets(
                 &app_cfg.asset_server_url, &login_cfg.username, &login_cfg.password,
-                cli.headless, &cache)
+                silent, &cache)
             {
                 tracing::warn!("{e} — game data/equip not synced");
             }
@@ -416,7 +422,6 @@ fn main() {
         // a window or an agent socket can submit session commands
         let attended = cli.agent_socket.is_some() || !cli.headless;
         let mut model = eqoxide::model::ServerModel::new(login_cfg, 10, attended);
-        let headless = cli.headless;
         let cache = eqoxide::asset_sync::CacheDirs::resolve();
         let strings = data_dir.join("eqstr_us.txt");
         let spells = spells.clone();
@@ -426,7 +431,7 @@ fn main() {
             asset_server_url.clone(),
             config::config_dir().join("servers.yaml"),
             move |login| {
-                sync_startup_sets(&login.url, &login.user, &login.password, headless, &cache)?;
+                sync_startup_sets(&login.url, &login.user, &login.password, silent, &cache)?;
                 eqstr::load(&strings);
                 spells.fill(&spells_path);
                 Ok(())
@@ -578,6 +583,7 @@ fn main() {
             character_name,
             testzone_mode,
             headless: cli.headless,
+            hidden_display,
             eq_ui_dir: app_cfg.eq_ui_dir,
             shutdown: shutdown.clone(),
         },

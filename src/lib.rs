@@ -73,6 +73,7 @@ pub mod app;
 pub mod asset_sync;
 pub mod auth_hook;
 pub mod debug_zone;
+pub mod hidden_display;
 pub mod lift_surfaces;
 pub mod boat_surfaces;
 #[cfg(test)]

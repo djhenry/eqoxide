@@ -16,6 +16,11 @@ leaves the game silent. With no output device the audio system is a no-op.
 `--headless` loads no audio at all: no output device is opened, none of the sets above are
 downloaded, and `App.audio` is `None`.
 
+A windowed client inside `gamescope --backend headless` is silent in the same way, since its window
+is never shown (agents run it like that to take screenshots). The client finds this from the command
+lines of its parent processes (`src/hidden_display.rs`), so it works on Linux only. Other hidden
+displays, such as Xvfb, are not detected.
+
 Audio manifests that require `audio-ogg-v1` need a client that advertises it alongside
 `legacy-assets-v1`. The client still requests reader version 1 and accepts legacy-only
 manifests. Deploy a compatible client before publishing audio sets that require the new token.
