@@ -874,7 +874,6 @@ impl EqRenderer {
     /// falls back to the base `<key>.glb` (matching the female→male lookup fallback). The common set
     /// is fully synced before rendering, so a missing file is a genuinely absent race. (eqoxide#224)
     pub fn ensure_character_model(&mut self, key: &'static str, gender: u8) {
-        self.model_sync.drop_changed(&mut self.gpu_character_models, &mut self.model_load_tried);
         // a cached file can be older than the set on the asset server
         self.model_sync.request(key);
         if self.gpu_character_models.contains_key(&(key, gender)) { return; }
@@ -1277,6 +1276,8 @@ impl EqRenderer {
                 if d[0] * d[0] + d[1] * d[1] + d[2] * d[2] > dd2 { continue; }
                 needed.push(crate::models::character_model_key(&b.race, b.gender));
             }
+            // a loaded model is skipped below, so drop the outdated ones first
+            self.model_sync.drop_changed(&mut self.gpu_character_models, &mut self.model_load_tried);
             let mut budget = LOADS_PER_FRAME;
             for (key, slot) in needed {
                 if budget == 0 { break; }
