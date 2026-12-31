@@ -1216,13 +1216,17 @@ pub fn build_zone_change(name: &str, zone_id: u16, instance_id: u16, x: f32, y: 
     buf
 }
 
-/// WearChange_Struct (Titanium, 9 bytes). Runtime equip/unequip of one slot.
+/// RoF2 `WearChange_Struct`, an equip or unequip of one slot.
 #[repr(C, packed)]
 #[derive(Debug, Copy, Clone)]
 #[allow(non_snake_case)]
 pub struct WearChange_S {
     pub spawn_id: u16,
-    pub material: u16,
+    pub material: u32,
+    pub unknown06: u32,
+    pub elite_material: u32,
+    pub hero_forge_model: u32,
+    pub unknown18: u32,
     pub color: [u8; 4],   // Tint_Struct: Blue, Green, Red, UseTint
     pub wear_slot_id: u8,
 }

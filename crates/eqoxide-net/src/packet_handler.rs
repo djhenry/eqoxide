@@ -3549,7 +3549,7 @@ pub fn apply_wear_change(gs: &mut GameState, p: &[u8]) {
     let slot = wc.wear_slot_id as usize;
     if slot >= 9 { return; }
     let spawn_id = wc.spawn_id as u32;
-    let material = wc.material as u32;
+    let material = wc.material;
     let color = wc.color; // [B, G, R, UseTint]
     let tint = [color[2], color[1], color[0]]; // store RGB
     // The local player is registered separately (not in `entities`), so a WearChange
@@ -6422,6 +6422,25 @@ mod tests {
         assert_eq!(gs.guild_members[0].zone_id, 0);
     }
 
+    /// Builds an `OP_WearChange` packet in the RoF2 layout. `color` is Blue, Green, Red, UseTint.
+    fn wear_change_packet(spawn_id: u16, material: u32, color: [u8; 4], slot: u8) -> [u8; 27] {
+        let mut p = [0u8; 27];
+        p[0..2].copy_from_slice(&spawn_id.to_le_bytes());
+        p[2..6].copy_from_slice(&material.to_le_bytes());
+        p[22..26].copy_from_slice(&color);
+        p[26] = slot;
+        p
+    }
+
+    #[test]
+    fn apply_wear_change_keeps_a_held_item_off_the_head() {
+        use super::apply_wear_change;
+        let mut gs = GameState::new();
+        gs.player_id = 7;
+        apply_wear_change(&mut gs, &wear_change_packet(7, 48, [0; 4], 8));
+        assert_eq!(gs.player_equipment, [0, 0, 0, 0, 0, 0, 0, 0, 48]);
+    }
+
     #[test]
     fn apply_wear_change_updates_one_slot() {
         use super::{register_spawn, apply_wear_change};
@@ -6434,8 +6453,8 @@ mod tests {
         };
         register_spawn(&mut gs, info);
 
-        // spawn_id=42, material=17, color B,G,R=(1,2,3),UseTint=0xFF, wear_slot_id=1 (chest)
-        let pkt = [42u8, 0, 17, 0, 1, 2, 3, 0xFF, 1];
+        // material 17 on the chest (slot 1)
+        let pkt = wear_change_packet(42, 17, [1, 2, 3, 0xFF], 1);
         apply_wear_change(&mut gs, &pkt);
 
         let e = gs.world.entities.get(&42).unwrap();
@@ -6449,36 +6468,13 @@ mod tests {
         use super::apply_wear_change;
         use crate::protocol::SIZE_WEAR_CHANGE;
         let mut gs = GameState::new();
-        // Craft a packet whose bytes, if the short-packet length guard were removed, would
-        // zero-pad (via `safe_read`) into a VALID-looking WearChange for the local player:
-        //   spawn_id = 0x0201 (= player_id), material = 17, slot/color = 0 (padded).
-        // #355 M2: the guard deletion survived because this test had ZERO assertions and
-        // `safe_read`'s zero-padding guarantees no panic — so "must not panic" proved nothing.
-        // A truncated packet must be REJECTED, not decoded into garbage equipment.
-        // WearChange_S is #[repr(C, packed)] => SIZE_WEAR_CHANGE is exactly 9.
+        // one byte short of the struct drops only the slot, so a relaxed length guard would
+        // zero pad the slot and put the material on the head (#355 M2)
         gs.player_id = 0x0201;
-        let short = [0x01u8, 0x02, 17, 0]; // len 4, well below SIZE_WEAR_CHANGE (9)
-        assert!(short.len() < SIZE_WEAR_CHANGE, "test premise: packet is genuinely short");
-        apply_wear_change(&mut gs, &short); // must not panic AND must not mutate state
-        assert_eq!(gs.player_equipment, [0u32; 9],
-            "a short WearChange must be rejected by the length guard, not zero-pad-decoded \
-             into garbage equipment for the local player (#355 M2)");
-        assert_eq!(gs.player_equipment_tint, [[0u8; 3]; 9], "tint must also stay untouched");
-
-        // Boundary case — pin the EXACT cutoff, not just "very short". A packet of
-        // SIZE_WEAR_CHANGE-1 (8) bytes already fills every field that matters here
-        // (spawn_id@0, material@2, color@4..8 — only the trailing wear_slot_id@8 is
-        // missing, so it zero-pads to slot 0). It must STILL be rejected. Without this case
-        // the test catches a guard DELETE but not a guard RELAX (e.g. `< SIZE_WEAR_CHANGE`
-        // -> `< 5`), which would let lengths 5..=8 decode into valid-looking garbage
-        // equipment — the very "silent garbage from a short packet" impact M2 exists to prevent.
-        let boundary = [0x01u8, 0x02, 17, 0, 0, 0, 0, 0]; // len 8 = SIZE_WEAR_CHANGE-1; material 17, slot 0 (padded)
-        assert_eq!(boundary.len(), SIZE_WEAR_CHANGE - 1, "test premise: one byte short of the full struct");
-        apply_wear_change(&mut gs, &boundary);
-        assert_eq!(gs.player_equipment, [0u32; 9],
-            "a WearChange one byte short of SIZE_WEAR_CHANGE must be rejected too — the guard must \
-             pin the exact cutoff, not merely 'very short' (#355 M2, overfit guard)");
-        assert_eq!(gs.player_equipment_tint, [[0u8; 3]; 9], "tint must also stay untouched at the boundary");
+        let full = wear_change_packet(0x0201, 17, [1, 2, 3, 0xFF], 1);
+        apply_wear_change(&mut gs, &full[..SIZE_WEAR_CHANGE - 1]);
+        assert_eq!(gs.player_equipment, [0u32; 9]);
+        assert_eq!(gs.player_equipment_tint, [[0u8; 3]; 9]);
     }
 
     #[test]
@@ -6793,8 +6789,8 @@ mod tests {
         use super::apply_wear_change;
         let mut gs = GameState::new();
         gs.player_id = 7; // local player's spawn id
-        // spawn_id=7 (player), material=17, color B,G,R=(1,2,3), wear_slot_id=1 (chest)
-        let pkt = [7u8, 0, 17, 0, 1, 2, 3, 0xFF, 1];
+        // material 17 on the chest (slot 1)
+        let pkt = wear_change_packet(7, 17, [1, 2, 3, 0xFF], 1);
         apply_wear_change(&mut gs, &pkt);
         assert_eq!(gs.player_equipment[1], 17);
         assert_eq!(gs.player_equipment_tint[1], [3, 2, 1]); // stored RGB

@@ -102,11 +102,10 @@ Already present and parseable:
 - `equip_chest2: u8`, `helm: u8`, `showhelm: u8`, `gender: u8`, `class_: u8`,
   `bodytype: u8`, `race: u32`.
 
-`WearChange` packet (`OP_WearChange`) carries runtime equip/unequip: spawn_id, material,
-color, wear_slot_id. **Verify the opcode hex against EQEmu's
-[`utils/patches/patch_Titanium.conf`](https://github.com/EQEmu/Server/blob/master/utils/patches/patch_Titanium.conf)** and the struct against
-EQEmu's [`common/patches/titanium_structs.h`](https://github.com/EQEmu/Server/blob/master/common/patches/titanium_structs.h) before trusting any constant — an earlier
-plan's `0x6427` is unverified.
+`WearChange` packet (`OP_WearChange`) carries runtime equip and unequip. The RoF2 struct is 27 bytes
+with spawn_id, a `u32` material, four unused `u32` fields, color and wear_slot_id. Check the opcode
+against EQEmu's `utils/patches/patch_RoF2.conf` and the struct against
+`common/patches/rof2_structs.h`.
 
 ## Texture decoding
 
