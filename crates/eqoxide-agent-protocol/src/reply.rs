@@ -381,6 +381,8 @@ pub struct SessionView {
     /// `in_world`.
     pub phase: String,
     pub server: Option<String>,
+    /// The servers that `session.connect` accepts by name.
+    pub presets: Vec<SessionPreset>,
     pub worlds: Vec<SessionWorld>,
     pub characters: Vec<CharacterSummary>,
     /// The number of characters that the account allows, or null before the server sends it.
@@ -439,7 +441,7 @@ pub struct CharacterList {
     pub snapshot_age_ms: u64,
 }
 
-/// One character of the list. `class`, `race` and `deity` are the raw EQ ids.
+/// One character of the list. `class`, `race`, `deity` and the appearance values are the raw EQ ids.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CharacterSummary {
     pub name: String,
@@ -450,6 +452,44 @@ pub struct CharacterSummary {
     pub gender: u8,
     pub deity: u32,
     pub last_login: u32,
+    /// The name of `zone`, or null for a zone id with no known name.
+    pub zone_name: Option<String>,
+    pub face: u8,
+    pub hair_style: u8,
+    pub hair_color: u8,
+    pub beard: u8,
+    pub beard_color: u8,
+    pub eye_color1: u8,
+    pub eye_color2: u8,
+    pub drakkin_heritage: u32,
+    pub drakkin_tattoo: u32,
+    pub drakkin_details: u32,
+    /// The worn look in the order head, chest, arms, wrist, hands, legs, feet, primary, secondary.
+    pub equipment: [WornLook; 9],
+    /// Whether the server accepts an entry with the character.
+    pub enabled: bool,
+}
+
+/// The look of one equipment slot of a [`CharacterSummary`].
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct WornLook {
+    pub material: u32,
+    pub elite: u32,
+    pub hero_forge: u32,
+    pub material2: u32,
+    /// Tint as `0xUURRGGBB`, with `0xFF` in the top byte where a tint applies.
+    pub color: u32,
+}
+
+/// One entry of `servers.yaml`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionPreset {
+    pub name: String,
+    pub login_host: String,
+    pub login_port: u16,
+    pub world_port: u16,
+    pub asset_server_url: String,
+    pub last_username: Option<String>,
 }
 
 /// `observe.inspect`: the latest inspection answer, and whom we are still waiting on.
@@ -951,7 +991,10 @@ mod tests {
 
     #[test]
     fn rez_offer_replies_keep_their_wire_shape_1236() {
-        round_trip(Op::ObserveCharacters, json!({"current":"Me","characters":[{"name":"Me","class":1,"race":2,"level":3,"zone":4,"gender":0,"deity":396,"last_login":9}],"snapshot_age_ms":1}));
+        round_trip(Op::ObserveCharacters, json!({"current":"Me","characters":[{"name":"Me","class":1,"race":2,"level":3,"zone":4,"gender":0,"deity":396,"last_login":9,
+            "zone_name":null,"face":1,"hair_style":2,"hair_color":3,"beard":4,"beard_color":5,"eye_color1":6,"eye_color2":7,
+            "drakkin_heritage":0,"drakkin_tattoo":0,"drakkin_details":0,"enabled":true,
+            "equipment":[{"material":1,"elite":0,"hero_forge":0,"material2":0,"color":0},{"material":1,"elite":0,"hero_forge":0,"material2":0,"color":0},{"material":1,"elite":0,"hero_forge":0,"material2":0,"color":0},{"material":1,"elite":0,"hero_forge":0,"material2":0,"color":0},{"material":1,"elite":0,"hero_forge":0,"material2":0,"color":0},{"material":1,"elite":0,"hero_forge":0,"material2":0,"color":0},{"material":1,"elite":0,"hero_forge":0,"material2":0,"color":0},{"material":1,"elite":0,"hero_forge":0,"material2":0,"color":0},{"material":1,"elite":0,"hero_forge":0,"material2":0,"color":0}]}],"snapshot_age_ms":1}));
         round_trip(Op::ObserveInspect, json!({"pending":9,"result":{"id":9,"items":[{"slot":2,"name":"Sword","icon":5}],"text":"hi"},"snapshot_age_ms":1}));
         round_trip(Op::ObserveGround, json!({"objects":[{"id":7,"name":"IT63_ACTORDEF","kind":"item",
             "object_type":1,"x":1.0,"y":2.0,"z":3.0,"heading":0.0,"distance":3.5}],"snapshot_age_ms":5}));

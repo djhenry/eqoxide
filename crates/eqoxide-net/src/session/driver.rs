@@ -76,15 +76,43 @@ pub async fn run_session(
         let end = run_gameplay_phase(
             stream, net_rx, gs, character, action_loop, credentials, lifecycle.clone(), attended,
         ).await;
-        if end == GameplayEnd::SessionDropped {
-            publish_drop(&mut machine, &pregame.session);
+        let next = after_gameplay(
+            end, attended, &mut machine, &pregame.session, &slots, &lifecycle.camp_until, &lifecycle.respawn,
+        );
+        let Some(next) = next else {
             return Ok(());
-        }
+        };
         // the profile stops here, another run of the profile would enter the same character
         autopilot = false;
-        leave_world(&slots, &lifecycle.respawn);
-        actions = machine.camped();
+        actions = next;
     }
+}
+
+/// Leaves the world once the gameplay phase ends with `end`, and returns the actions that the next
+/// pre-game phase performs, or `None` if the session is over.
+///
+/// A server drop ends the session of a client that is not `attended`. An attended client returns
+/// to the login.
+fn after_gameplay(
+    end: GameplayEnd,
+    attended: bool,
+    machine: &mut SessionMachine,
+    session: &SessionSlots,
+    slots: &ActionLoopSlots,
+    camp_until: &eqoxide_ipc::CampUntil,
+    respawn: &RespawnReq,
+) -> Option<Vec<Action>> {
+    let dropped = end == GameplayEnd::SessionDropped;
+    if dropped {
+        publish_drop(machine, session);
+        if !attended {
+            return None;
+        }
+    }
+    leave_world(slots, respawn);
+    // a drop can interrupt a camp
+    *camp_until.lock().unwrap() = None;
+    Some(if dropped { Vec::new() } else { machine.camped() })
 }
 
 /// Publishes that the server ended the zone session of the character.
@@ -474,6 +502,7 @@ mod login_door_publish_tests {
         let doors_bg = doors.clone();
 
         let config = LoginConfig {
+            has_server: true,
             login_host:     "127.0.0.1".to_string(),
             login_port:     port,
             world_port:     port,
@@ -541,6 +570,7 @@ mod login_door_publish_tests {
         let doors_bg = doors.clone();
 
         let config = LoginConfig {
+            has_server: true,
             login_host:     "127.0.0.1".to_string(),
             login_port:     port,
             world_port:     port,
@@ -607,7 +637,7 @@ mod view_tests {
     fn pregame(login_port: u16, password: Option<&str>, attended: bool, session: SessionSlots) -> Pregame {
         let server = ServerTarget { login_host: "127.0.0.1".into(), login_port, ..Default::default() };
         let profile = Profile {
-            server,
+            server: Some(server),
             username: Some("tester".into()),
             password: password.map(Secret::new),
             character: Some("Tester".into()),
@@ -744,6 +774,35 @@ mod view_tests {
 
 #[cfg(test)]
 mod leave_world_tests {
+    use super::*;
+    use eqoxide_core::session::{Secret, SessionCommand};
+
+    #[test]
+    fn an_attended_client_logs_in_again_after_a_drop() {
+        let session = SessionSlots::default();
+        let mut machine = SessionMachine::new();
+        let server = ServerTarget { name: "home".into(), ..Default::default() };
+        machine.command(SessionCommand::SelectServer(server));
+        let camp_until: eqoxide_ipc::CampUntil = Default::default();
+        *camp_until.lock().unwrap() = Some(std::time::Instant::now());
+
+        let next = after_gameplay(
+            GameplayEnd::SessionDropped, true, &mut machine, &session, &slots(), &camp_until, &Default::default(),
+        );
+        assert!(next.is_some_and(|actions| actions.is_empty()));
+        assert!(camp_until.lock().unwrap().is_none());
+        let view = session.snapshot();
+        assert_eq!(view.phase, SessionPhase::Login);
+        assert!(view.last_failure.as_deref().is_some_and(|reason| reason.contains("ended the session")));
+        let login = SessionCommand::Login { username: "bob".into(), password: Secret::new("pw") };
+        assert!(!machine.command(login).is_empty());
+
+        let next = after_gameplay(
+            GameplayEnd::SessionDropped, false, &mut machine, &session, &slots(), &camp_until, &Default::default(),
+        );
+        assert!(next.is_none(), "a client with no view and no agent stops");
+    }
+
     #[test]
     fn a_server_drop_is_published_to_the_session() {
         let mut machine = super::SessionMachine::new();
@@ -757,8 +816,6 @@ mod leave_world_tests {
         assert_ne!(view.phase, eqoxide_core::session::SessionPhase::InWorld);
         assert_eq!(view.last_failure.as_deref(), Some("the server ended the session"));
     }
-
-    use super::*;
 
     fn slots() -> ActionLoopSlots {
         ActionLoopSlots {

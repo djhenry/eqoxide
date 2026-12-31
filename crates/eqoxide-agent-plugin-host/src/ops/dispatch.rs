@@ -129,6 +129,8 @@ pub(crate) async fn run(s: OpState, op: Op) -> OpResult {
         Op::ObserveWho => observe::get_who(s).await,
         Op::ObserveFrame => observe::get_frame(s).await,
 
+        Op::SessionSaveServer(a) => session::post_save_server(s, a).await,
+        Op::SessionRemoveServer(a) => session::post_remove_server(s, a).await,
         Op::SessionConnect(a) => session::post_connect(s, a).await,
         Op::SessionPickWorld(a) => session::post_pick_world(s, a).await,
         op @ (Op::SessionBeginCreate | Op::SessionCancelCreate | Op::SessionDisconnect) => {

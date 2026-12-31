@@ -6,12 +6,18 @@
 
 use crate::ops::wire::{conflict, invalid, ok, ok_text, unavailable, OpResult};
 use crate::ops::OpState;
-use eqoxide_agent_protocol::op::{Named, Op, PickWorld, RollName, SessionConnect, SessionCreate};
+use eqoxide_agent_protocol::op::{
+    Named, Op, PickWorld, RollName, SaveServer, SessionConnect, SessionCreate,
+};
 use eqoxide_agent_protocol::reply::{
-    CharacterSummary, CreationChoice, CreationTables, SessionView, SessionWorld, StatTable,
+    CharacterSummary, CreationChoice, CreationTables, SessionPreset, SessionView, SessionWorld,
+    StatTable, WornLook,
 };
 use eqoxide_core::config::CharacterCreate;
+use eqoxide_core::game_state::CharacterEntry;
+use eqoxide_core::servers::ServerPreset;
 use eqoxide_core::session::{Secret, ServerTarget, SessionCommand, SessionPhase};
+use eqoxide_core::zone_names::zone_name;
 use eqoxide_ipc::SubmitError;
 
 /// Refuses a command if the network thread that runs the commands has ended.
@@ -47,7 +53,10 @@ pub(super) async fn post_connect(s: OpState, a: SessionConnect) -> OpResult {
     require_net_thread(&s)?;
     let preset = match &a.server {
         Some(name) => {
-            let presets = eqoxide_core::servers::load_presets(&s.presets);
+            let presets = match eqoxide_core::servers::load_presets(&s.presets) {
+                Ok(presets) => presets,
+                Err(e) => return unavailable(e.to_string()),
+            };
             match presets.into_iter().find(|p| p.name.eq_ignore_ascii_case(name)) {
                 Some(preset) => Some(preset),
                 None => return invalid(format!("servers.yaml has no server named '{name}'")),
@@ -87,6 +96,70 @@ pub(super) async fn post_connect(s: OpState, a: SessionConnect) -> OpResult {
         (Some(select), Some(login)) => answer(s.session.submit_pair(select, login)),
         (Some(command), None) | (None, Some(command)) => answer(s.session.submit(command)),
         (None, None) => invalid("give a server, a password or both"),
+    }
+}
+
+pub(super) async fn post_save_server(s: OpState, a: SaveServer) -> OpResult {
+    if a.name.trim().is_empty() || a.login_host.trim().is_empty() {
+        return invalid("name and login_host must have a value");
+    }
+    let last_username = a.last_username.or_else(|| {
+        // `remember` reports an unreadable file
+        let presets = eqoxide_core::servers::load_presets(&s.presets).unwrap_or_default();
+        presets.into_iter().find(|p| p.name == a.name).and_then(|p| p.last_username)
+    });
+    let preset = ServerPreset {
+        name: a.name,
+        login_host: a.login_host,
+        login_port: a.login_port,
+        world_port: a.world_port,
+        asset_server_url: a.asset_server_url,
+        last_username,
+    };
+    match eqoxide_core::servers::remember(&s.presets, preset) {
+        Ok(()) => ok_text("saved"),
+        Err(e) => unavailable(format!("could not save the server: {e}")),
+    }
+}
+
+pub(super) async fn post_remove_server(s: OpState, a: Named) -> OpResult {
+    match eqoxide_core::servers::forget(&s.presets, &a.name) {
+        Ok(true) => ok_text("removed"),
+        Ok(false) => invalid(format!("servers.yaml has no server named '{}'", a.name)),
+        Err(e) => unavailable(format!("could not remove the server: {e}")),
+    }
+}
+
+/// Returns the reply entry of the character `c`.
+pub(super) fn character_summary(c: &CharacterEntry) -> CharacterSummary {
+    CharacterSummary {
+        name: c.name.clone(),
+        class: c.class,
+        race: c.race,
+        level: c.level,
+        zone: c.zone,
+        gender: c.gender,
+        deity: c.deity,
+        last_login: c.last_login,
+        zone_name: zone_name(c.zone).map(str::to_string),
+        face: c.face,
+        hair_style: c.hair_style,
+        hair_color: c.hair_color,
+        beard: c.beard,
+        beard_color: c.beard_color,
+        eye_color1: c.eye_color1,
+        eye_color2: c.eye_color2,
+        drakkin_heritage: c.drakkin_heritage,
+        drakkin_tattoo: c.drakkin_tattoo,
+        drakkin_details: c.drakkin_details,
+        equipment: c.equipment.map(|look| WornLook {
+            material: look.material,
+            elite: look.elite,
+            hero_forge: look.hero_forge,
+            material2: look.material2,
+            color: look.color,
+        }),
+        enabled: c.enabled,
     }
 }
 
@@ -148,9 +221,25 @@ pub(super) async fn post_enter(s: OpState, a: Named) -> OpResult {
 pub(super) async fn get_session(s: OpState) -> OpResult {
     let view = s.session.snapshot();
     let creating = view.phase == SessionPhase::CharacterCreate;
+    let (presets, unreadable) = match eqoxide_core::servers::load_presets(&s.presets) {
+        Ok(presets) => (presets, None),
+        Err(e) => (Vec::new(), Some(e.to_string())),
+    };
+    let presets = presets
+        .into_iter()
+        .map(|p| SessionPreset {
+            name: p.name,
+            login_host: p.login_host,
+            login_port: p.login_port,
+            world_port: p.world_port,
+            asset_server_url: p.asset_server_url,
+            last_username: p.last_username,
+        })
+        .collect();
     ok(SessionView {
         phase: view.phase.name().to_string(),
         server: view.server.as_ref().map(|t| t.name.clone()),
+        presets,
         worlds: view
             .worlds
             .iter()
@@ -159,16 +248,7 @@ pub(super) async fn get_session(s: OpState) -> OpResult {
         characters: view
             .characters
             .iter()
-            .map(|c| CharacterSummary {
-                name: c.name.clone(),
-                class: c.class,
-                race: c.race,
-                level: c.level,
-                zone: c.zone,
-                gender: c.gender,
-                deity: c.deity,
-                last_login: c.last_login,
-            })
+            .map(character_summary)
             .collect(),
         options: view.options.as_ref().filter(|_| creating).map(|o| CreationTables {
             allocations: o
@@ -191,7 +271,7 @@ pub(super) async fn get_session(s: OpState) -> OpResult {
         max_characters: view.max_characters,
         rolled_name: view.rolled_name.clone(),
         pending: view.pending.map(str::to_string),
-        last_failure: view.last_failure.clone(),
+        last_failure: view.last_failure.clone().or(unreadable),
     })
 }
 
@@ -200,6 +280,7 @@ mod tests {
     use super::*;
     use crate::ops::testkit::{call_wire, empty_state};
     use eqoxide_agent_protocol::call::CallStatus;
+    use eqoxide_core::game_state::EquipLook;
     use eqoxide_core::session::{SessionSnapshot, WorldEntry};
     use serde_json::json;
 
@@ -338,5 +419,94 @@ mod tests {
         assert_eq!(answer.body["characters"][0]["name"], "Aldric");
         assert_eq!(answer.body["last_failure"], "not confirmed");
         assert_eq!(answer.body["max_characters"], 12);
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_preset_file_is_reported_and_kept() {
+        let state = state_with_preset("unreadable");
+        std::fs::write(&state.presets, "not a list").unwrap();
+        let new = json!({"name": "away", "login_host": "a", "login_port": 3, "world_port": 4, "asset_server_url": "v"});
+        for (op, args) in [
+            ("session.connect", json!({"server": "home"})),
+            ("session.save_server", new),
+            ("session.remove_server", json!({"name": "home"})),
+        ] {
+            let answer = call_wire(&state, op, Some(args)).await;
+            assert_ne!(answer.status, CallStatus::Ok, "{op}");
+            let body = answer.body.to_string();
+            assert!(body.contains("could not read"), "{op}: {body}");
+        }
+        let view = call_wire(&state, "observe.session", None).await;
+        assert!(view.body["last_failure"].to_string().contains("could not read"), "{}", view.body);
+        assert_eq!(std::fs::read_to_string(&state.presets).unwrap(), "not a list");
+    }
+
+    #[tokio::test]
+    async fn save_and_remove_server_edit_the_preset_file() {
+        let state = state_with_preset("save");
+        let away = json!({"name": "away", "login_host": "a", "login_port": 3, "world_port": 4, "asset_server_url": "v"});
+        let answer = call_wire(&state, "session.save_server", Some(away)).await;
+        assert_eq!(answer.status, CallStatus::Ok, "{}", answer.body);
+        // a save with no user name stores the last user name of the entry
+        let home = json!({"name": "home", "login_host": "h2", "login_port": 1, "world_port": 2, "asset_server_url": "u"});
+        let answer = call_wire(&state, "session.save_server", Some(home)).await;
+        assert_eq!(answer.status, CallStatus::Ok, "{}", answer.body);
+        let view = call_wire(&state, "observe.session", None).await;
+        assert_eq!(view.body["presets"][0]["login_host"], "h2");
+        assert_eq!(view.body["presets"][0]["last_username"], "bob");
+        assert_eq!(view.body["presets"][1]["name"], "away");
+
+        let answer = call_wire(&state, "session.remove_server", Some(json!({"name": "home"}))).await;
+        assert_eq!(answer.status, CallStatus::Ok, "{}", answer.body);
+        let names: Vec<_> = eqoxide_core::servers::load_presets(&state.presets).unwrap().into_iter().map(|p| p.name).collect();
+        assert_eq!(names, ["away"]);
+        let answer = call_wire(&state, "session.remove_server", Some(json!({"name": "home"}))).await;
+        assert_eq!(answer.status, CallStatus::Invalid);
+        assert!(answer.body.as_str().unwrap().contains("home"), "{}", answer.body);
+
+        let blank = json!({"name": " ", "login_host": "a", "login_port": 3, "world_port": 4, "asset_server_url": "v"});
+        let answer = call_wire(&state, "session.save_server", Some(blank)).await;
+        assert_eq!(answer.status, CallStatus::Invalid, "{}", answer.body);
+        assert!(state.session.take().is_none());
+    }
+
+    #[tokio::test]
+    async fn observe_session_reports_appearance_and_equipment() {
+        let state = empty_state();
+        let head = EquipLook { material: 17, elite: 1, hero_forge: 2, material2: 3, color: 0xFF01_0203 };
+        state.session.publish(SessionSnapshot {
+            phase: SessionPhase::CharacterSelect,
+            characters: vec![CharacterEntry {
+                name: "Aldric".into(),
+                zone: 202,
+                deity: 396,
+                face: 3,
+                hair_style: 2,
+                hair_color: 4,
+                beard: 5,
+                beard_color: 6,
+                eye_color1: 7,
+                eye_color2: 8,
+                drakkin_heritage: 9,
+                enabled: true,
+                equipment: [head; 9],
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        let answer = call_wire(&state, "observe.session", None).await;
+        let c = &answer.body["characters"][0];
+        assert_eq!(c["zone_name"], "The Plane of Knowledge");
+        assert_eq!(c["deity"], 396);
+        assert_eq!(c["enabled"], true);
+        assert_eq!(
+            [&c["face"], &c["hair_style"], &c["hair_color"], &c["beard"], &c["beard_color"]],
+            [3, 2, 4, 5, 6],
+        );
+        assert_eq!([&c["eye_color1"], &c["eye_color2"], &c["drakkin_heritage"]], [7, 8, 9]);
+        assert_eq!(
+            c["equipment"][8],
+            json!({"material": 17, "elite": 1, "hero_forge": 2, "material2": 3, "color": 0xFF01_0203u32}),
+        );
     }
 }

@@ -30,6 +30,7 @@
 pub mod chrome;
 pub mod icons;
 pub mod persist;
+pub mod pregame;
 pub mod registry;
 pub mod theme;
 pub mod widgets;

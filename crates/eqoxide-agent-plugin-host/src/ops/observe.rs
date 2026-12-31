@@ -130,10 +130,7 @@ pub(super) async fn get_item_text(s: OpState) -> OpResult {
 /// holds, so those are not offered. (#1238)
 pub(super) async fn get_characters(s: OpState) -> OpResult {
     let gs = s.game_state.load();
-    let characters = gs.characters.iter().map(|c| reply::CharacterSummary {
-        name: c.name.clone(), class: c.class, race: c.race, level: c.level, zone: c.zone,
-        gender: c.gender, deity: c.deity, last_login: c.last_login,
-    }).collect();
+    let characters = gs.characters.iter().map(crate::ops::session::character_summary).collect();
     let current = gs.player_name.clone();
     let snapshot_age_ms = s.health().snapshot_age_ms;
     ok(reply::CharacterList { current, characters, snapshot_age_ms })

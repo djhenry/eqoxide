@@ -20,6 +20,7 @@ pub mod anim;
 pub mod billboard;
 pub mod camera;
 pub mod head;
+pub mod preview;
 pub mod frame_capture;
 
 /// Isolated common static visual GPU inspection.

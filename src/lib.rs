@@ -126,3 +126,4 @@ pub mod static_scene_package;
 
 /// Isolated visual inspection without gameplay startup.
 pub mod preview;
+pub mod pregame_view;

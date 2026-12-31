@@ -367,6 +367,9 @@ fn main() {
     // pre-game session slots that the net thread and the agent ops share
     let session_slots = eqoxide::ipc::SessionSlots::default();
 
+    // the login screen fills in the account of the config
+    let account_name = login_cfg.username.clone();
+
     // EQ network task — skipped in --testzone mode (offline debug)
     let character_name = login_cfg.character_name.clone();
     // session.connect can log in to the config server with the password of the config
@@ -410,7 +413,8 @@ fn main() {
         // SAME Arc clones handed to `OpState`/`CommandState` above — identity preserved (see
         // `crate::model`). `ServerModel::run` delegates to `run_session`; B2 (#450) swaps
         // in a `MockModel` behind this same trait with no server.
-        let attended = cli.agent_socket.is_some();
+        // a window or an agent socket can submit session commands
+        let attended = cli.agent_socket.is_some() || !cli.headless;
         let mut model = eqoxide::model::ServerModel::new(login_cfg, 10, attended);
         let headless = cli.headless;
         let cache = eqoxide::asset_sync::CacheDirs::resolve();
@@ -588,6 +592,13 @@ fn main() {
         },
         asset_account,
     );
+    if !cli.headless && !testzone_mode {
+        application.set_pregame(eqoxide::pregame_view::PregameView::new(
+            session_slots,
+            config::config_dir().join("servers.yaml"),
+            account_name,
+        ));
+    }
     if cli.headless {
         // No window: no event loop, no GPU, no display server needed. Returns when shutdown is requested.
         application.run_headless();

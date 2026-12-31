@@ -211,8 +211,9 @@ pub async fn run_gameplay_phase(
         // exists (the permanent wedge #642 is about). Tear it down honestly and END the phase:
         // returning drops the `stream` Option → EqStream::Drop → `abandon_outstanding`, so
         // `reliable_abandoned` finally COVERS a server-side drop (the one hole #636 documented). The
-        // net thread's own #634 machinery then publishes `net_thread_dead`, and `session_drop` keeps
-        // reporting the cause. We do NOT auto-reconnect — that is an owner design question (#642).
+        // session driver then returns an attended client to the login phase. A client with no window
+        // and no agent socket ends the net thread, and #634 publishes `net_thread_dead`. We do NOT
+        // auto-reconnect — that is an owner design question (#642).
         // Checked AFTER the shutdown branch so a clean /exit (which sends OUR own disconnect) is never
         // mistaken for a server drop.
         // NB: copy the cause out and RELEASE the lock before the body — `net_health` is a std Mutex
