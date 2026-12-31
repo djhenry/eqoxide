@@ -18,8 +18,8 @@ pub const SHIP_ARCHETYPE: &str = "ship";
 
 /// Model height above which the mesh is rigging (masts, yards, sails, the crow's nest), which the
 /// native collision hull leaves out. Everything below it is the hull, the decks, the rails and the
-/// cabins, solid in every orientation, as the native client collides against the actor's own
-/// triangles.
+/// cabins. They are floors and ceilings only: a ship's side does not stop a walking character (see
+/// [`eqoxide_zone_geometry::surface::SurfaceKind::blocks_walking`]).
 const MAX_SOLID_Y: f32 = 60.0;
 
 /// A ship that moves farther than this in one frame was moved by the server, not by sailing, so
@@ -90,7 +90,7 @@ impl ShipDeck {
     }
 
     /// Returns the collider of `meshes`: every opaque triangle below [`MAX_SOLID_Y`], whichever way
-    /// it faces, so that the hull and the rails block a rider and the decks hold one.
+    /// it faces, so that the hull and the decks hold a rider.
     pub fn from_meshes(meshes: &[MeshData], bounds: ModelBounds) -> Self {
         let mut tris = Vec::new();
         for mesh in meshes {

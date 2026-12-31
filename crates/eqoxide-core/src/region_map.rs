@@ -14,6 +14,10 @@
 //!   region name. That index matches the `OP_SendZonepoints` `iterator` field, so the client can
 //!   resolve where a zone line leads. Both versions are accepted (v1 → every index reads as 0).
 //!
+//! EQEmu's version 2 uses the same header with 52-byte oriented region records.
+//! Its nonempty payloads require a separate reader. Both layouts use the same
+//! empty header for a map with zero records.
+//!
 //! NOTE the coordinate swap: EQEmu queries the BSP with `(y, x, z)` (see WaterMapV1::ReturnRegionType),
 //! so our `is_water(server_x, server_y, server_z)` passes `(server_y, server_x, server_z)` as the
 //! BSP location to match the server's classification exactly.
@@ -54,6 +58,10 @@ pub enum RegionLoadError {
     NotRegionData,
     /// A `.wtr` format version this build cannot read (only v1 and v2 are supported).
     UnsupportedVersion(u32),
+    /// The payload has EQEmu's 52-byte oriented region layout.
+    UnsupportedOrientedBoxes { declared_regions: usize },
+    /// The v2 payload size matches neither complete layout.
+    UnexpectedV2Length { declared_records: usize, bytes: usize },
     /// The header declares more BSP nodes than the file actually carries.
     Truncated { declared_nodes: usize, bytes: usize },
 }
@@ -67,6 +75,10 @@ impl std::fmt::Display for RegionLoadError {
             Self::Unreadable(kind) => write!(f, ".wtr present but unreadable ({kind:?}), not confirmed absent"),
             Self::NotRegionData => write!(f, ".wtr present but not region data (bad magic/header)"),
             Self::UnsupportedVersion(v) => write!(f, ".wtr is v{v}; only v1/v2 are supported"),
+            Self::UnsupportedOrientedBoxes { declared_regions } =>
+                write!(f, ".wtr v2 carries {declared_regions} oriented regions and requires an EQEmu oriented-map reader"),
+            Self::UnexpectedV2Length { declared_records, bytes } =>
+                write!(f, ".wtr v2 declares {declared_records} records with an unexpected file length of {bytes} bytes"),
             Self::Truncated { declared_nodes, bytes } =>
                 write!(f, ".wtr is truncated: header declares {declared_nodes} BSP nodes, file is {bytes} bytes"),
         }
@@ -110,6 +122,8 @@ impl RegionDataAbsent {
                 RegionLoadError::Unreadable(_)      => "region_data_unreadable",
                 RegionLoadError::NotRegionData      => "region_data_not_region_data",
                 RegionLoadError::UnsupportedVersion(_) => "region_data_unsupported_version",
+                RegionLoadError::UnsupportedOrientedBoxes { .. } => "region_data_unsupported_oriented_boxes",
+                RegionLoadError::UnexpectedV2Length { .. } => "region_data_unexpected_v2_length",
                 RegionLoadError::Truncated { .. }   => "region_data_truncated",
             },
         }
@@ -375,10 +389,22 @@ impl RegionMap {
                 return Err(RegionLoadError::UnsupportedVersion(version));
             }
         };
-        let mut off = 14;
-        let count = u32::from_le_bytes(d[off..off + 4].try_into().unwrap()) as usize; off += 4;
-        if d.len() < off + count * stride {
+        let mut off = 18;
+        let count = u32::from_le_bytes(d[14..off].try_into().unwrap()) as usize;
+        let payload_bytes = d.len() - off;
+        let Some(bsp_bytes) = count.checked_mul(stride).filter(|&size| size <= payload_bytes) else {
             return Err(RegionLoadError::Truncated { declared_nodes: count, bytes: d.len() });
+        };
+        if version == 2 && payload_bytes != bsp_bytes {
+            // A complete 52-byte payload would look long enough for BSP.
+            // Check the full record length before reading any node fields.
+            if count.checked_mul(52) == Some(payload_bytes) {
+                return Err(RegionLoadError::UnsupportedOrientedBoxes { declared_regions: count });
+            }
+            return Err(RegionLoadError::UnexpectedV2Length {
+                declared_records: count,
+                bytes: d.len(),
+            });
         }
         let mut nodes = Vec::with_capacity(count);
         for _ in 0..count {
@@ -821,6 +847,8 @@ mod tests {
             RegionLoadError::Unreadable(std::io::ErrorKind::PermissionDenied),
             RegionLoadError::NotRegionData,
             RegionLoadError::UnsupportedVersion(9),
+            RegionLoadError::UnsupportedOrientedBoxes { declared_regions: 2 },
+            RegionLoadError::UnexpectedV2Length { declared_records: 2, bytes: 101 },
             RegionLoadError::Truncated { declared_nodes: 1, bytes: 40 },
         ].iter().map(|e| e.to_string()).collect();
         let unique: std::collections::HashSet<&String> = msgs.iter().collect();
@@ -839,6 +867,8 @@ mod tests {
             RegionDataAbsent::LoadFailed(RegionLoadError::Unreadable(std::io::ErrorKind::PermissionDenied)),
             RegionDataAbsent::LoadFailed(RegionLoadError::NotRegionData),
             RegionDataAbsent::LoadFailed(RegionLoadError::UnsupportedVersion(9)),
+            RegionDataAbsent::LoadFailed(RegionLoadError::UnsupportedOrientedBoxes { declared_regions: 2 }),
+            RegionDataAbsent::LoadFailed(RegionLoadError::UnexpectedV2Length { declared_records: 2, bytes: 101 }),
             RegionDataAbsent::LoadFailed(RegionLoadError::Truncated { declared_nodes: 1, bytes: 40 }),
         ];
         let reasons: std::collections::HashSet<&str> = all.iter().map(|a| a.as_str()).collect();
@@ -848,6 +878,38 @@ mod tests {
         // The load failures must carry the loader's own sentence through, not a flattened summary.
         assert_eq!(RegionDataAbsent::LoadFailed(RegionLoadError::Missing).to_string(),
                    RegionLoadError::Missing.to_string());
+    }
+
+    #[test]
+    fn distinguishes_v2_oriented_regions_from_bsp_nodes() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("zone.wtr");
+        let mut oriented = wtr_v2(&[]);
+        oriented[14..18].copy_from_slice(&2u32.to_le_bytes());
+        for region_type in [1u32, REGION_ZONE_LINE as u32] {
+            oriented.extend_from_slice(&region_type.to_le_bytes());
+            // Center, angles, scale, and signed half-extents.
+            for value in [100f32, 200., 30., 0., 0., 0., 1., 1., 1., 10., -20., 4.] {
+                oriented.extend_from_slice(&value.to_le_bytes());
+            }
+        }
+        std::fs::write(&file, &oriented).unwrap();
+        assert_eq!(
+            RegionMap::try_load(dir.path(), "zone").unwrap_err(),
+            RegionLoadError::UnsupportedOrientedBoxes { declared_regions: 2 },
+        );
+
+        oriented.pop();
+        std::fs::write(&file, &oriented).unwrap();
+        assert_eq!(
+            RegionMap::try_load(dir.path(), "zone").unwrap_err(),
+            RegionLoadError::UnexpectedV2Length { declared_records: 2, bytes: oriented.len() },
+        );
+
+        std::fs::write(&file, wtr_v2(&[])).unwrap();
+        let empty = RegionMap::try_load(dir.path(), "zone").unwrap();
+        assert_eq!(empty.node_count(), 0);
+        assert!(empty.zone_line_indices().is_empty());
     }
 
     #[test]

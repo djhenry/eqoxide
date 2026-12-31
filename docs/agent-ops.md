@@ -493,8 +493,8 @@ Now:
   zone-line regions.* It is a real reading of the world.
 * **`503 {"error": "zone_region_data_unavailable", "reason": …, "detail": …, "message": …}`** means
   the question could not be answered. Unlike `zone_assets_not_ready`, **this does not clear by
-  polling** — the asset is missing or unusable, not loading. Re-sync or re-bake the zone's assets.
-  `reason` is the machine-readable cause below, `detail` is that cause rendered with its specifics
+  polling**. A missing or damaged file can be refreshed. An unsupported layout requires a compatible
+  bake or reader. `reason` is the machine-readable cause below, `detail` is that cause rendered with its specifics
   (e.g. the declared node count), and `message` is prose for a human reading the log.
 
 | `reason` | What happened |
@@ -503,11 +503,12 @@ Now:
 | `region_data_unreadable` | The file exists but could not be read (permissions, a bad mount, a directory in its place). |
 | `region_data_not_region_data` | Present, but not a region map (wrong magic, or shorter than the header). |
 | `region_data_unsupported_version` | A `.wtr` format version this build cannot read. |
+| `region_data_unsupported_oriented_boxes` | The v2 file has EQEmu's 52-byte box records. This build's v2 reader accepts the 40-byte BSP layout. |
+| `region_data_unexpected_v2_length` | The record count and payload length fit neither complete v2 layout. |
 | `region_data_truncated` | The header declares more BSP nodes than the file carries. |
 
-**A sixth `reason` exists in the code and is NOT in that table on purpose: `region_data_not_attached`**
-(#821 review round 2, B3 — a previous revision listed it as an outcome you might receive). It is the
-state a freshly built collision grid is in before any region data is handed to it. **No release
+The internal `region_data_not_attached` reason describes a collision grid before it receives its
+region data (#821 review round 2, B3). **No release
 build can serve it**: the client has exactly one production construction of a collision grid
 (`build_zone_collision` in `src/app.rs`), which builds and attaches in a single call, and the only
 reason-free way to write the slot (`Collision::set_water`) is `#[cfg(any(test, feature =
