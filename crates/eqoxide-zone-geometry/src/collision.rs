@@ -31,6 +31,15 @@ pub struct Hit {
     pub normal: [f32; 3],
 }
 
+/// Which moving surfaces a triangle scan tests beside the static grid.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Moving {
+    None,
+    All,
+    /// Those that [block walking](crate::surface::SurfaceKind::blocks_walking).
+    Walls,
+}
+
 pub struct Collision {
     tris:      Vec<[[f32; 3]; 3]>,
     /// Per-triangle face-normal Z (normalized), parallel to `tris`. Sign = facing: `> 0` is an
@@ -443,7 +452,7 @@ impl ClearanceField {
             for hz in crate::body::PLAYER_BODY.planner_probes() {
                 let from = [c[0], c[1], c[2] + hz];
                 let to = [c[0] + dx * WALL_CAP, c[1] + dy * WALL_CAP, c[2] + hz];
-                if let Some(t) = col.nearest_hit_t_in(from, to, false) {
+                if let Some(t) = col.nearest_hit_t_in(from, to, Moving::None) {
                     best = best.min(t * WALL_CAP);
                 }
             }
@@ -1053,10 +1062,10 @@ impl Collision {
     }
 
     /// Calls `f` with every triangle of the grid cells in `range` (`c0, c1, r0, r1`) and its face
-    /// normal z, then, when `surfaces` is set, with every triangle of the moving surfaces whose
+    /// normal z, then with every triangle of the moving surfaces that `moving` selects and whose
     /// bounds overlap `bounds` (`[min_east, min_north, max_east, max_north]`).
     #[inline]
-    fn visit_tris(&self, range: (usize, usize, usize, usize), surfaces: bool, bounds: [f32; 4],
+    fn visit_tris(&self, range: (usize, usize, usize, usize), moving: Moving, bounds: [f32; 4],
                   mut f: impl FnMut(&[[f32; 3]; 3], f32)) {
         let (c0, c1, r0, r1) = range;
         for r in r0..=r1 {
@@ -1066,8 +1075,9 @@ impl Collision {
                 }
             }
         }
-        if surfaces {
+        if moving != Moving::None {
             for surface in self.placed_surfaces().overlapping(bounds) {
+                if moving == Moving::Walls && !surface.kind.blocks_walking() { continue; }
                 for tri in &surface.tris {
                     f(tri, crate::surface::tri_normal_z(tri));
                 }
@@ -1201,7 +1211,7 @@ impl Collision {
         // `all` = every surface (both windings) in [z_bot, gather_top]; `out` gets the standable
         // in-window subset. For `filter=false` these coincide (facing-blind, window only).
         let all = out; // reuse the caller's buffer for the raw gather
-        self.visit_tris((c0, c1, r0, r1), surfaces, [east, north, east, north], |tri, nz| {
+        self.visit_tris((c0, c1, r0, r1), if surfaces { Moving::All } else { Moving::None }, [east, north, east, north], |tri, nz| {
             let (v0, v1, v2) = (tri[0], tri[1], tri[2]);
             let e1 = [v1[0] - v0[0], v1[1] - v0[1], v1[2] - v0[2]];
             let e2 = [v2[0] - v0[0], v2[1] - v0[1], v2[2] - v0[2]];
@@ -1305,11 +1315,11 @@ impl Collision {
     /// [`Collision::column_hits`] use, and the same [`MIN_RAY_LEN`] degenerate-ray guard.
     /// See [`hit_accepted`] for the bounds of the accepted `t`.
     pub fn nearest_hit_t(&self, from: [f32; 3], to: [f32; 3]) -> Option<f32> {
-        self.nearest_hit_t_in(from, to, true)
+        self.nearest_hit_t_in(from, to, Moving::All)
     }
 
-    /// [`Self::nearest_hit_t`] with the moving surfaces tested only when `surfaces` is set.
-    fn nearest_hit_t_in(&self, from: [f32; 3], to: [f32; 3], surfaces: bool) -> Option<f32> {
+    /// [`Self::nearest_hit_t`] against the moving surfaces that `moving` selects.
+    fn nearest_hit_t_in(&self, from: [f32; 3], to: [f32; 3], moving: Moving) -> Option<f32> {
         if self.cols == 0 { return None; }
         let dir = [to[0] - from[0], to[1] - from[1], to[2] - from[2]];
         let ray_len = (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]).sqrt();
@@ -1328,7 +1338,7 @@ impl Collision {
         let mut best: Option<f32> = None;
         // A triangle may sit in several cells; testing it more than once is harmless
         // (same t), so we skip dedup bookkeeping for short query segments.
-        self.visit_tris((c0, c1, r0, r1), surfaces,
+        self.visit_tris((c0, c1, r0, r1), moving,
             [from[0].min(to[0]), from[1].min(to[1]), from[0].max(to[0]), from[1].max(to[1])], |tri, _| {
             let (v0, v1, v2) = (tri[0], tri[1], tri[2]);
             let e1 = [v1[0] - v0[0], v1[1] - v0[1], v1[2] - v0[2]];
@@ -1378,6 +1388,16 @@ impl Collision {
     /// Same [`hit_accepted`] and [`MIN_RAY_LEN`] as [`nearest_hit_t`] and
     /// [`Collision::column_hits`].
     pub fn nearest_hit(&self, from: [f32; 3], to: [f32; 3]) -> Option<(f32, [f32; 3])> {
+        self.nearest_hit_in(from, to, Moving::All)
+    }
+
+    /// [`Self::nearest_hit`] for a walking body's side probes, which skip the surfaces that do not
+    /// [block walking](crate::surface::SurfaceKind::blocks_walking).
+    pub fn nearest_wall_hit(&self, from: [f32; 3], to: [f32; 3]) -> Option<(f32, [f32; 3])> {
+        self.nearest_hit_in(from, to, Moving::Walls)
+    }
+
+    fn nearest_hit_in(&self, from: [f32; 3], to: [f32; 3], moving: Moving) -> Option<(f32, [f32; 3])> {
         if self.cols == 0 { return None; }
         let dir = [to[0] - from[0], to[1] - from[1], to[2] - from[2]];
         let ray_len = (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]).sqrt();
@@ -1392,7 +1412,7 @@ impl Collision {
             from[0].min(to[0]), from[1].min(to[1]), from[0].max(to[0]), from[1].max(to[1]),
         );
         let mut best: Option<(f32, [f32; 3])> = None;
-        self.visit_tris((c0, c1, r0, r1), true,
+        self.visit_tris((c0, c1, r0, r1), moving,
             [from[0].min(to[0]), from[1].min(to[1]), from[0].max(to[0]), from[1].max(to[1])], |tri, _| {
             let (v0, v1, v2) = (tri[0], tri[1], tri[2]);
             let e1 = [v1[0] - v0[0], v1[1] - v0[1], v1[2] - v0[2]];
@@ -1436,6 +1456,23 @@ impl Collision {
             east, north, ref_z: origin_z, up: 0.0, down: depth.max(0.0), floors_only: true,
         }, &mut hits);
         hits.first().map(|&(z, _)| z) // sorted high→low ⇒ first = highest standable at/below origin_z
+    }
+
+    /// Returns the height of the highest standable boat floor at or below `origin_z` within
+    /// `depth`. A boat has no side to step up against, so a walker reaches its decks through this.
+    pub fn boat_floor_below(&self, east: f32, north: f32, origin_z: f32, depth: f32) -> Option<f32> {
+        let placed = self.placed_surfaces();
+        let boats: Vec<_> = placed.overlapping([east, north, east, north])
+            .filter(|s| s.kind == crate::surface::SurfaceKind::Boat)
+            .collect();
+        if boats.is_empty() { return None; }
+        let mut hits = Vec::new();
+        self.column_hits(ColumnQuery {
+            east, north, ref_z: origin_z, up: 0.0, down: depth.max(0.0), floors_only: true,
+        }, &mut hits);
+        hits.into_iter().map(|(z, _)| z).find(|&floor| boats.iter().any(|s| s.tris.iter().any(|t| {
+            crate::surface::column_cross_z(t, east, north).is_some_and(|z| (z - floor).abs() < 0.01)
+        })))
     }
 
     /// Returns whether a body can FALL from `takeoff_z` down to `landing_z` in the column at
@@ -1495,7 +1532,7 @@ impl Collision {
         for i in 0..n {
             let a = (i as f32) / (n as f32) * std::f32::consts::TAU;
             let to = [east + a.cos() * radius, north + a.sin() * radius, ring_z];
-            if let Some(t) = self.nearest_hit_t(c, to) {
+            if let Some(t) = self.nearest_hit_t_in(c, to, Moving::Walls) {
                 best = Some(best.map_or(t, |b| b.min(t)));
             }
         }
@@ -1842,7 +1879,7 @@ impl Collision {
             for hz in PLAYER_BODY.planner_probes() {
                 let from = [east, north, floor_z + hz];
                 let to = [east + dx * CAP, north + dy * CAP, floor_z + hz];
-                if let Some(t) = self.nearest_hit_t(from, to) {
+                if let Some(t) = self.nearest_hit_t_in(from, to, Moving::Walls) {
                     let d = t * CAP;
                     best = Some(best.map_or(d, |b: f32| b.min(d)));
                 }
@@ -1857,7 +1894,7 @@ impl Collision {
         let footprint_ok = (0..RING).map(|i| {
             let a = (i as f32) / (RING as f32) * std::f32::consts::TAU;
             let to = [east + a.cos() * radius, north + a.sin() * radius, ring_z];
-            self.nearest_hit_t([east, north, ring_z], to).is_none()
+            self.nearest_hit_t_in([east, north, ring_z], to, Moving::Walls).is_none()
         }).collect();
         crate::diagnostics::ClearanceProbe {
             at: [east, north],

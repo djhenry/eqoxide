@@ -18,6 +18,14 @@ pub enum SurfaceKind {
     Boat,
 }
 
+impl SurfaceKind {
+    /// Returns whether the surface stops a character who walks or jumps into its side. A boat does
+    /// not: the native client's walking move skips boats, and takes them only as floor and ceiling.
+    pub fn blocks_walking(self) -> bool {
+        !matches!(self, SurfaceKind::Boat)
+    }
+}
+
 /// One moving surface, as world-space triangles for its current pose.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Surface {
