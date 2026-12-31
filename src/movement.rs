@@ -912,6 +912,16 @@ impl CharacterController {
                     self.hop_cooldown = HOP_COOLDOWN;
                 }
             }
+            // A boat's side does not block a swimmer either, so nothing above hauls them out onto
+            // its deck: take a deck within the step height as the walker does.
+            if swimming && !stepped && !ducked && intent.wish_vspeed >= 0.0 && hlen(wish) > 1e-5 {
+                let reach = STEP_UP + GROUND_SNAP_TOL;
+                let deck = col.boat_floor_below(applied[0], applied[1], self.pos[2] + reach, reach);
+                if let Some(d) = deck.filter(|&d| d > self.pos[2]) {
+                    applied[2] = d;
+                    stepped = true;
+                }
+            }
             self.pos[0] = applied[0];
             self.pos[1] = applied[1];
             if stepped {

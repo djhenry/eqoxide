@@ -1551,12 +1551,22 @@ impl Collision {
     /// "can the character WALK from here to there". The character is a cylinder, not a line, so use
     /// `path_clear` for anything the character has to physically traverse.
     pub fn line_clear(&self, from: [f32; 3], to: [f32; 3], radius: f32) -> bool {
+        self.line_clear_in(from, to, radius, Moving::All)
+    }
+
+    /// [`Self::line_clear`] as a walking test, which skips the moving surfaces that do not
+    /// [block walking](crate::surface::SurfaceKind::blocks_walking).
+    fn walk_line_clear(&self, from: [f32; 3], to: [f32; 3], radius: f32) -> bool {
+        self.line_clear_in(from, to, radius, Moving::Walls)
+    }
+
+    fn line_clear_in(&self, from: [f32; 3], to: [f32; 3], radius: f32, moving: Moving) -> bool {
         let d = [to[0] - from[0], to[1] - from[1], to[2] - from[2]];
         let dist = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
         if dist < 1e-5 { return true; }
         let ext = (dist + radius.max(0.0)) / dist;
         let target = [from[0] + d[0] * ext, from[1] + d[1] * ext, from[2] + d[2] * ext];
-        self.nearest_hit_t(from, target).is_none()
+        self.nearest_hit_t_in(from, target, moving).is_none()
     }
 
     /// Returns whether a chest-height centre ray from `from` to `to`, extended past `to` by
@@ -1575,7 +1585,7 @@ impl Collision {
     /// Returns `true` (clear) when no zone geometry is loaded.
     pub fn carrot_los_clear(&self, from: [f32; 3], to: [f32; 3], radius: f32) -> bool {
         let chest = crate::body::PLAYER_BODY.chest;
-        self.line_clear([from[0], from[1], from[2] + chest], [to[0], to[1], to[2] + chest], radius)
+        self.walk_line_clear([from[0], from[1], from[2] + chest], [to[0], to[1], to[2] + chest], radius)
     }
 
     /// Returns whether continuous standable ground lies under the straight hop `from → to`.
@@ -1672,7 +1682,7 @@ impl Collision {
     ///   55/120 (−29%). The coarse grid therefore stays a corridor selector validated by a ray.
     pub fn edge_clear(&self, from: [f32; 3], to: [f32; 3], radius: f32, cell: f32) -> bool {
         if cell <= SWEPT_EDGE_MAX_CELL { self.path_clear(from, to, radius) }
-        else { self.line_clear(from, to, radius) }
+        else { self.walk_line_clear(from, to, radius) }
     }
 
     /// Returns whether the player's COLLISION VOLUME can travel from `from` to `to` without
@@ -1698,7 +1708,7 @@ impl Collision {
         let hlen = (d[0] * d[0] + d[1] * d[1]).sqrt();
         let r = radius.max(0.0);
         // Purely vertical (or zero-length) motion has no horizontal shoulders to sweep.
-        if hlen < 1e-5 || r < 1e-5 { return self.line_clear(from, to, radius); }
+        if hlen < 1e-5 || r < 1e-5 { return self.walk_line_clear(from, to, radius); }
         let perp = [-d[1] / hlen * r, d[0] / hlen * r];
         // feelers across the whole diameter, not just the two shoulders. Three rays (centre + both
         // shoulders) leak on DIAGONAL motion. The shoulders are offset perpendicular to the travel
@@ -1715,7 +1725,7 @@ impl Collision {
         // ray parallel to a plane never intersects it. The parallel case is closed BELOW by ALSO
         // sampling the body footprint ring along the segment.
         const FEELERS: [f32; 5] = [-1.0, -0.5, 0.0, 0.5, 1.0];
-        let feelers_clear = FEELERS.iter().all(|&f| self.line_clear(
+        let feelers_clear = FEELERS.iter().all(|&f| self.walk_line_clear(
             [from[0] + perp[0] * f, from[1] + perp[1] * f, from[2]],
             [to[0] + perp[0] * f, to[1] + perp[1] * f, to[2]],
             radius,

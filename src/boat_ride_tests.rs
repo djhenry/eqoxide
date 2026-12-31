@@ -157,3 +157,29 @@ fn a_character_inside_a_ships_side_is_not_pushed_out() {
     for _ in 0..30 { ctl.step(idle(), DT, &c); }
     assert_eq!(ctl.pos, start);
 }
+
+/// With no side to be blocked by, a swimmer still climbs onto a deck within the step height.
+#[test]
+fn a_swimmer_hauls_out_onto_a_low_deck() {
+    let mut c = flat_zone();
+    c.set_water(Some(std::sync::Arc::new(eqoxide_core::region_map::RegionMap::water_slab(-1.0, 20.0))));
+    let at = ship([0.0, 0.0, 0.0], 0.0);
+    c.set_surfaces(SurfaceLayer { surfaces: BoatCarry::default().surfaces(&side(19.0, true), &[at]) });
+    let mut ctl = CharacterController::new([-6.0, 0.0, 18.0]);
+    for _ in 0..60 {
+        ctl.step(MoveIntent { want_swim: true, ..walk_east() }, DT, &c);
+    }
+    assert!(ctl.pos[0] > 2.0 && (ctl.pos[2] - 19.0).abs() < 0.05, "{:?}", ctl.pos);
+}
+
+#[test]
+fn the_path_check_crosses_a_ships_side() {
+    let c = flat_zone();
+    let at = ship([0.0, 0.0, 0.0], 0.0);
+    c.set_surfaces(SurfaceLayer { surfaces: BoatCarry::default().surfaces(&side(25.0, true), &[at]) });
+    let (from, to) = ([-5.0, 0.0, 3.0], [5.0, 0.0, 3.0]);
+    assert!(c.path_clear(from, to, 1.0));
+    assert!(c.edge_clear(from, to, 1.0, 64.0));
+    assert!(c.carrot_los_clear([-5.0, 0.0, 0.0], [5.0, 0.0, 0.0], 1.0));
+    assert!(!c.line_clear(from, to, 1.0), "a ship still blocks sight");
+}
