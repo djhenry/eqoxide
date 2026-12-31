@@ -1377,6 +1377,7 @@ impl App {
         // here; this worker logs in once and syncs that set, then the lazy loader picks it up.
         {
             let (model_tx, model_rx) = std::sync::mpsc::channel::<String>();
+            let (changed_tx, changed_rx) = std::sync::mpsc::channel::<String>();
             let account = self.asset_account.clone();
             std::thread::Builder::new().name("model-sync-worker".into()).spawn(move || {
                 let wcache = crate::asset_sync::CacheDirs::resolve(); // same XDG path; cheap
@@ -1395,13 +1396,19 @@ impl App {
                     }
                     let Some((_, sync)) = &session else { continue };
                     let set = format!("charmodel/{key}");
+                    let before = wcache.synced_digest(&set);
                     match crate::asset_sync::sync_set(sync, &set, &wcache, &mut |_| {}) {
-                        Ok(()) => tracing::debug!("model-sync worker: synced {set}"),
+                        Ok(()) => {
+                            tracing::debug!("model-sync worker: synced {set}");
+                            if wcache.synced_digest(&set) != before {
+                                let _ = changed_tx.send(key);
+                            }
+                        }
                         Err(e) => tracing::warn!("model-sync worker: sync {set} failed: {e}"),
                     }
                 }
             }).expect("spawn model-sync-worker thread");
-            renderer.set_model_sync_tx(model_tx);
+            renderer.connect_model_sync(model_tx, changed_rx);
         }
         self.models_path = cache.models_dir();
         self.loading = true;

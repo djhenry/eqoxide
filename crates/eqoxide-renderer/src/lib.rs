@@ -15,6 +15,7 @@ pub mod pass;
 pub mod pipeline;
 pub mod renderer;
 pub mod scene;
+pub mod model_sync;
 pub mod models;
 pub mod anim;
 pub mod billboard;
