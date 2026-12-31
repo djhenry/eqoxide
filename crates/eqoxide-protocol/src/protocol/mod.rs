@@ -685,8 +685,7 @@ pub struct SpawnInfo {
     /// Hair style (from the `hairstyle` wire byte in the curHp..beard block).
     /// 255 draws no hair model.
     pub hairstyle:       u8,
-    /// Hair color index (0-23; >=24 → no tint). Only used to runtime-tint synthetic hair shells
-    /// (the app crate's `models::HeadPart::Hair`); classic textured hair ignores it (eqoxide#98).
+    /// Hair color index (0-23; >=24 → no tint). Colors the hair model.
     pub haircolor:       u8,
     pub beard_color:     u8,
     /// Beard style. 255 draws no beard model.

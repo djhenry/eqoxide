@@ -14,9 +14,6 @@ use crate::anim::{AnimClip, GroundProbe, JointChannel, JointProperty, SkinData};
 pub enum HeadPart {
     /// The facial skin of one face variant.
     Face(u8),
-    /// Painted hair that takes the hair color. `Some` is the scalp of one face variant and `None`
-    /// is a region that every face shows.
-    Hair(Option<u8>),
     /// The hair model of one hairstyle.
     HairModel(u8),
     /// The beard model of one beard.
@@ -35,7 +32,7 @@ impl HeadPart {
         match self {
             HeadPart::HairModel(_) | HeadPart::BeardModel(_) | HeadPart::Detail(_) => true,
             HeadPart::Eye { color, .. } => color != 0,
-            HeadPart::Face(_) | HeadPart::Hair(_) => false,
+            HeadPart::Face(_) => false,
         }
     }
 }
@@ -57,12 +54,11 @@ impl Available {
         let mut available = Available::default();
         for part in parts.iter().flatten() {
             match *part {
-                HeadPart::Face(face) | HeadPart::Hair(Some(face)) => available.faces.push(face),
+                HeadPart::Face(face) => available.faces.push(face),
                 HeadPart::HairModel(style) => available.hair_styles.push(style),
                 HeadPart::BeardModel(beard) => available.beards.push(beard),
                 HeadPart::Eye { color, .. } => available.eye_colors.push(color),
                 HeadPart::Detail(detail) => available.details.push(detail),
-                HeadPart::Hair(None) => {}
             }
         }
         for list in [&mut available.faces, &mut available.hair_styles, &mut available.beards,
@@ -88,8 +84,8 @@ pub fn head_part_visible(
     helm_shown: bool,
 ) -> bool {
     match part {
-        None | Some(HeadPart::Hair(None)) => true,
-        Some(HeadPart::Face(face)) | Some(HeadPart::Hair(Some(face))) => {
+        None => true,
+        Some(HeadPart::Face(face)) => {
             face == crate::head::split_face(appearance.face).0
         }
         Some(HeadPart::Detail(detail)) => detail == crate::head::split_face(appearance.face).1,
@@ -123,9 +119,9 @@ pub fn visible_meshes(
 /// Returns the multiplicative RGBA tint of a primitive with the head part `part`, or `None` to
 /// keep the tint of the mesh.
 ///
-/// Painted hair takes the hair color for the races that [`crate::head::hair_tint_applies`]
-/// accepts and is white for the rest. Hair and beard models take the hair color and the beard
-/// color for every race except Vah Shir.
+/// Hair and beard models take the hair color and the beard color for every race except Vah Shir.
+/// A painted beard takes the beard color for the races that [`crate::head::has_painted_beard`]
+/// accepts. The other details are white.
 pub fn head_part_tint(
     part: Option<HeadPart>,
     appearance: &Appearance,
@@ -133,14 +129,11 @@ pub fn head_part_tint(
     gender: u8,
 ) -> Option<[f32; 4]> {
     let (color, tinted) = match part? {
-        HeadPart::Hair(_) => {
-            (appearance.hair_color, crate::head::hair_tint_applies(race, gender))
-        }
         HeadPart::HairModel(_) => (appearance.hair_color, race != "VAH"),
         HeadPart::BeardModel(_) => (appearance.beard_color, race != "VAH"),
         // a painted beard takes the beard color, a tattoo and a painted hair style keep their own
         HeadPart::Detail(_) => {
-            let beard = crate::head::hair_tint_applies(race, gender);
+            let beard = crate::head::has_painted_beard(race, gender);
             (appearance.beard_color, beard)
         }
         HeadPart::Face(_) | HeadPart::Eye { .. } => return None,
@@ -154,8 +147,7 @@ pub fn head_part_tint(
 ///
 /// - `eq_head_part` `hair_model` or `beard_model` with `eq_style`
 /// - `eq_eye` `l` or `r` with `eq_color`
-/// - `eq_head_part` `hair`, with `eq_face` for the scalp of one face variant
-/// - `eq_face` alone for facial skin
+/// - `eq_face` for the head of one face variant
 ///
 /// `eq_hairstyle` reads as `eq_face`.
 pub(crate) fn parse_head_extras(v: &serde_json::Value) -> Option<HeadPart> {
@@ -174,7 +166,6 @@ pub(crate) fn parse_head_extras(v: &serde_json::Value) -> Option<HeadPart> {
         Some("hair_model") => number("eq_style").map(HeadPart::HairModel),
         Some("beard_model") => number("eq_style").map(HeadPart::BeardModel),
         Some("detail") => number("eq_detail").map(HeadPart::Detail),
-        Some("hair") => Some(HeadPart::Hair(face)),
         _ => face.map(HeadPart::Face),
     }
 }
@@ -2248,10 +2239,7 @@ mod tests {
     fn only_the_chosen_face_shows() {
         let chosen = Appearance { face: 3, ..Default::default() };
         assert!(visible(HeadPart::Face(3), chosen));
-        assert!(visible(HeadPart::Hair(Some(3)), chosen));
         assert!(!visible(HeadPart::Face(0), chosen));
-        assert!(!visible(HeadPart::Hair(Some(0)), chosen));
-        assert!(visible(HeadPart::Hair(None), chosen));
         assert!(head_part_visible(None, &chosen, &available(), "HUM", false));
     }
 
@@ -2303,11 +2291,10 @@ mod tests {
     fn parse_head_extras_reads_every_tag() {
         use serde_json::json;
         let cases = [
-            (json!({"eq_head_part":"hair","eq_face":3}), Some(HeadPart::Hair(Some(3)))),
+            (json!({"eq_head_part":"hair","eq_face":3}), Some(HeadPart::Face(3))),
             (json!({"eq_face":2}), Some(HeadPart::Face(2))),
-            (json!({"eq_head_part":"hair"}), Some(HeadPart::Hair(None))),
+            (json!({"eq_head_part":"hair"}), None),
             (json!({"eq_hairstyle":2}), Some(HeadPart::Face(2))),
-            (json!({"eq_head_part":"hair","eq_hairstyle":4}), Some(HeadPart::Hair(Some(4)))),
             (json!({"eq_head_part":"hair_model","eq_style":2}), Some(HeadPart::HairModel(2))),
             (json!({"eq_head_part":"beard_model","eq_style":4}), Some(HeadPart::BeardModel(4))),
             (json!({"eq_head_part":"detail","eq_detail":8}), Some(HeadPart::Detail(8))),
@@ -2354,8 +2341,6 @@ mod tests {
             None,
             Some(HeadPart::Face(3)),
             Some(HeadPart::Face(0)),
-            Some(HeadPart::Hair(Some(0))),
-            Some(HeadPart::Hair(None)),
             Some(HeadPart::HairModel(1)),
             Some(HeadPart::HairModel(1)),
             Some(HeadPart::BeardModel(4)),
@@ -2387,49 +2372,16 @@ mod tests {
         assert_eq!(tint(HeadPart::Eye { side: 0, color: 1 }, "HUM"), None);
     }
 
-    fn painted(part: Option<HeadPart>, hair_color: u8, race: &str, gender: u8) -> Option<[f32; 4]> {
-        head_part_tint(part, &Appearance { hair_color, ..Default::default() }, race, gender)
-    }
-
     #[test]
-    fn only_hair_parts_are_tinted_by_haircolor() {
-        // Tint-eligible race (Dark Elf): painted-hair scalp → hair_tint(haircolor);
-        // index 0 = [46,26,12].
-        assert_eq!(painted(Some(HeadPart::Hair(Some(1))), 0, "DKE", 0),
-            Some([46.0/255.0, 26.0/255.0, 12.0/255.0, 1.0]));
-        assert_eq!(painted(Some(HeadPart::Hair(None)), 0, "DKE", 0),
-            Some([46.0/255.0, 26.0/255.0, 12.0/255.0, 1.0]));
-        // haircolor >= 24 → white (no visible tint) but still Some for hair.
-        assert_eq!(painted(Some(HeadPart::Hair(Some(1))), 24, "DKE", 0),
-            Some([1.0, 1.0, 1.0, 1.0]));
-        // facial skin + untagged prims are never tinted.
-        assert_eq!(painted(Some(HeadPart::Face(1)), 0, "DKE", 0), None);
-        assert_eq!(painted(None, 0, "DKE", 0), None);
-    }
-
-    /// #519 raccoon-mask regression guard: the native RoF2 client never tints HUM painted hair
-    /// (or any race outside male HIE/DKE/HEF + female DWF). A HUM male hair prim with a dark
-    /// haircolor must render WHITE (untinted) — multiplying the skin-toned scalp/eye-band
-    /// texels by hair_tint(0) ≈ near-black is exactly what painted the dark band across
-    /// the eyes and the black scalp cap.
-    #[test]
-    fn hum_painted_hair_is_never_tinted_native_gate() {
-        for hc in [0u8, 1, 18, 23] {
-            assert_eq!(painted(Some(HeadPart::Hair(Some(0))), hc, "HUM", 0), Some([1.0; 4]),
-                "HUM male hair must be untinted for haircolor {hc}");
-            assert_eq!(painted(Some(HeadPart::Hair(None)), hc, "HUM", 1), Some([1.0; 4]),
-                "HUM female fixed-crown hair must be untinted for haircolor {hc}");
+    fn the_base_head_takes_no_hair_color() {
+        use serde_json::json;
+        let appearance = Appearance { hair_color: 0, beard_color: 0, ..Default::default() };
+        for extras in [json!({"eq_head_part":"hair","eq_face":0}), json!({"eq_head_part":"hair"})] {
+            for (race, gender) in [("HIE", 0), ("DKE", 0), ("HEF", 0), ("DWF", 1)] {
+                let part = parse_head_extras(&extras);
+                assert_eq!(head_part_tint(part, &appearance, race, gender), None, "{race} {extras}");
+            }
         }
-        // Dwarf: only the FEMALE model is tinted in the native client.
-        assert_eq!(painted(Some(HeadPart::Hair(Some(0))), 0, "DWF", 0), Some([1.0; 4]));
-        assert_eq!(painted(Some(HeadPart::Hair(Some(0))), 0, "DWF", 1),
-            Some([46.0/255.0, 26.0/255.0, 12.0/255.0, 1.0]));
-        // Elves: only the MALE model is tinted in the native client.
-        assert_eq!(painted(Some(HeadPart::Hair(Some(0))), 0, "DKE", 1), Some([1.0; 4]),
-            "female DKE hair must be untinted");
-        // Untinted races still return Some(white) — hair prims must not fall back to an
-        // equipment tint.
-        assert_eq!(painted(Some(HeadPart::Hair(Some(2))), 5, "BAR", 0), Some([1.0; 4]));
     }
 
     // ── appearance mesh ────────────────────────────────────────────────────

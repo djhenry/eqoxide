@@ -420,12 +420,12 @@ fn an_appearance_picker_needs_a_list_with_a_choice() {
 
 #[test]
 fn a_color_picker_needs_something_to_tint() {
-    // the painted hair of a male dark elf takes the hair color
+    // the head of a male dark elf is bare skin and takes no hair color
     let mut screens = filled("");
     shown(&mut screens, &creation());
     screens.create.draft.as_mut().unwrap().set_race(creation().options.as_ref().unwrap(), 6);
     let text = shown(&mut screens, &creation());
-    assert!(text.contains("Hair color") && !text.contains("Beard color"), "{text}");
+    assert!(!text.contains("Hair color") && !text.contains("Beard color"), "{text}");
     // a human takes a color on a hair model and on a beard model only
     let (_, text) = creating(faces(vec![0, 1]));
     assert!(!text.contains("Hair color"), "{text}");

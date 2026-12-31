@@ -6,7 +6,7 @@ use eqoxide_core::creation::{self, Draft};
 use eqoxide_core::race_class::{class_name, deity_name, eq_race_to_code, race_name};
 use eqoxide_core::session::{CreationOptions, SessionCommand, SessionSnapshot};
 use eqoxide_core::zone_names::zone_name;
-use eqoxide_renderer::head::{hair_tint, hair_tint_applies, split_face, wire_face};
+use eqoxide_renderer::head::{hair_tint, has_painted_beard, split_face, wire_face};
 use eqoxide_renderer::models::Available;
 
 /// The hair or beard style that draws no model.
@@ -161,7 +161,7 @@ fn detail_kind(choices: &CharacterCreate) -> Detail {
     let race = eq_race_to_code(choices.race);
     if race == "ERU" {
         Detail::HairStyle
-    } else if hair_tint_applies(race, choices.gender as u8) {
+    } else if has_painted_beard(race, choices.gender as u8) {
         Detail::Beard
     } else {
         Detail::Tattoo
@@ -186,7 +186,7 @@ fn tinted(choices: &CharacterCreate, available: &Available) -> Tinted {
     // Vah Shir hair and beard models take no color
     let models = race != "VAH";
     Tinted {
-        hair: hair_tint_applies(race, choices.gender as u8) || models && !available.hair_styles.is_empty(),
+        hair: models && !available.hair_styles.is_empty(),
         beard: models && !available.beards.is_empty()
             || matches!(detail_kind(choices), Detail::Beard) && !available.details.is_empty(),
     }

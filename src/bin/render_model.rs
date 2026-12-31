@@ -327,7 +327,7 @@ type SharedWindow = Arc<Mutex<Option<Arc<Window>>>>;
 /// and applies `models::visible_meshes`.
 static SEL_FACE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 static SEL_HAIR: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
-/// Haircolor tint index (0-23; >=24 = no tint) applied to painted-hair scalp prims.
+/// Haircolor tint index (0-23; >=24 = no tint) applied to hair models.
 static SEL_HAIRCOLOR: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(255);
 /// Camera focus height as a percentage of model height (0 = feet, 50 = center, 100 = top of head).
 /// The orbit camera keeps this point centered, so ~85-95 frames the head for face/hair inspection.
@@ -678,8 +678,7 @@ struct SkinnedView {
     joints_buf: wgpu::Buffer,
     joints_bg:  wgpu::BindGroup,
     race:       String,
-    /// 0 = male, 1 = female — with `race`, drives the native hair-tint race gate
-    /// exactly like the live client (`head::hair_tint_applies`, #519).
+    /// 0 = male, 1 = female. With `race`, selects the painted beard color as the client does.
     gender:     u8,
     arch:       String,
     /// Resolved `--clip` index. `None` = the ordinary idle-with-walk-fallback the client uses.
@@ -699,7 +698,7 @@ struct ModelViewerApp {
     /// When set, render skinned with the client's race-driven scale (matches the live
     /// client). The 3-letter race code (e.g. "HUM") drives target_height_for.
     race:           Option<String>,
-    /// 0 = male, 1 = female (from `--gender`); feeds the hair-tint race gate.
+    /// 0 = male, 1 = female (from `--gender`); selects the painted beard color.
     gender:         u8,
     shared_camera:  SharedCamera,
     shared_wire:    SharedWireframe,
