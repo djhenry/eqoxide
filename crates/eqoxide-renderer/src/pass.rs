@@ -1320,7 +1320,7 @@ fn player_visible_meshes(
     scene: &SceneState,
 ) -> Vec<usize> {
     let mut visible = crate::models::visible_meshes(
-        head_parts, &scene.player_appearance(), &scene.player_race, scene.player_equipment[0] != 0);
+        head_parts, &scene.player_appearance(), &scene.player_race, crate::scene::shows_helm(&scene.player_equipment));
     visible.truncate(crate::renderer::PLAYER_UNIFORM_SLOTS);
     visible
 }

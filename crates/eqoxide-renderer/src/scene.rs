@@ -36,9 +36,6 @@ pub struct Billboard {
     pub eye_color1: u8,
     /// Color of the right eye.
     pub eye_color2: u8,
-    /// Helm material + show-helm flag, for hiding hair shells under a worn helm.
-    pub helm:      u32,
-    pub showhelm:  u8,
     /// Boat/ship: floats on the water surface, exempt from the render floor-snap (#194).
     pub floating:  bool,
     /// Server-published locomotion **gait** (signed), the raw `Gait` code from the entity's most
@@ -195,6 +192,13 @@ pub struct SceneState {
     pub weather: eqoxide_core::weather::WeatherState,
 }
 
+/// Returns whether a character wearing `equipment` shows a helm, so that no hair model draws.
+///
+/// The server sends a helm of a player in the head slot only.
+pub fn shows_helm(equipment: &[u32; 9]) -> bool {
+    equipment[0] != 0
+}
+
 impl Billboard {
     /// Returns the appearance choices of the spawn.
     pub fn appearance(&self) -> crate::head::Appearance {
@@ -210,7 +214,7 @@ impl Billboard {
 
     /// Whether the spawn shows a helm.
     pub fn helm_shown(&self) -> bool {
-        self.helm != 0 && self.showhelm != 0
+        shows_helm(&self.equipment)
     }
 }
 
@@ -295,8 +299,6 @@ impl SceneState {
                 hairstyle: 0,
                 haircolor: 0,
                 beard_color: 0, beard: 0, eye_color1: 0, eye_color2: 0,
-                helm:      0,
-                showhelm:  0,
                 floating:  false,
                 gait:      None,
                 untargetable: false,
@@ -396,8 +398,6 @@ impl SceneState {
                 beard: e.beard,
                 eye_color1: e.eye_color1,
                 eye_color2: e.eye_color2,
-                helm:      e.helm as u32,
-                showhelm:  e.showhelm,
                 floating:  e.floating(), // derived from current flymode (#578), not a frozen field
                 // #651: carry the signed wire gait through for walk/run selection. `None` stays
                 // `None` — the ambiguous "no position update yet" window the m.speed fallback covers.
@@ -562,7 +562,7 @@ mod tests {
             race: "GNL".into(), race_id: 0,
             heading: 0.0,
             dead: false,
-            equipment: [0; 9], equipment_tint: [[0; 3]; 9], gender: 0, helm: 0, showhelm: 0, is_boat: false, flymode: 0, npc_tint_index: 0, motion: eqoxide_core::entity_motion::EntityMotion::default(), untargetable: false,
+            equipment: [0; 9], equipment_tint: [[0; 3]; 9], gender: 0, is_boat: false, flymode: 0, npc_tint_index: 0, motion: eqoxide_core::entity_motion::EntityMotion::default(), untargetable: false,
             face: 0, hairstyle: 0, haircolor: 0,
             beard_color: 0, beard: 0, eye_color1: 0, eye_color2: 0,
             pose: Pose::Standing, gait: None,
@@ -577,6 +577,15 @@ mod tests {
         assert_eq!(scene.player_name, "Aethas");
         assert_eq!(scene.player_pos, [1.0, 2.0, 3.0]); // EQ native [server_x, server_y, server_z]
         assert_eq!(scene.player_heading, 192.0);
+    }
+
+    #[test]
+    fn a_spawn_with_a_head_item_shows_a_helm() {
+        // a player spawn has no helm texture and carries the helm in the head slot
+        let mut gs = sample_state();
+        assert!(!SceneState::from_game_state(&gs, &Default::default()).billboards[0].helm_shown());
+        gs.world.entities.get_mut(&42).unwrap().equipment[0] = 3;
+        assert!(SceneState::from_game_state(&gs, &Default::default()).billboards[0].helm_shown());
     }
 
     #[test]
@@ -678,7 +687,7 @@ mod tests {
             race: String::new(), race_id: 0,
             heading: 0.0,
             dead: false,
-            equipment: [0; 9], equipment_tint: [[0; 3]; 9], gender: 0, helm: 0, showhelm: 0, is_boat: false, flymode: 0, npc_tint_index: 0, motion: eqoxide_core::entity_motion::EntityMotion::default(), untargetable: false,
+            equipment: [0; 9], equipment_tint: [[0; 3]; 9], gender: 0, is_boat: false, flymode: 0, npc_tint_index: 0, motion: eqoxide_core::entity_motion::EntityMotion::default(), untargetable: false,
             face: 0, hairstyle: 0, haircolor: 0,
             beard_color: 0, beard: 0, eye_color1: 0, eye_color2: 0,
             pose: Pose::Standing, gait: None,
@@ -719,7 +728,7 @@ mod tests {
             race: String::new(), race_id: 0,
             heading: 0.0,
             dead: false,
-            equipment: [0; 9], equipment_tint: [[0; 3]; 9], gender: 0, helm: 0, showhelm: 0, is_boat: false, flymode: 0, npc_tint_index: 0, motion: eqoxide_core::entity_motion::EntityMotion::default(), untargetable: false,
+            equipment: [0; 9], equipment_tint: [[0; 3]; 9], gender: 0, is_boat: false, flymode: 0, npc_tint_index: 0, motion: eqoxide_core::entity_motion::EntityMotion::default(), untargetable: false,
             face: 0, hairstyle: 0, haircolor: 0,
             beard_color: 0, beard: 0, eye_color1: 0, eye_color2: 0,
             pose: Pose::Standing, gait: None,
@@ -743,7 +752,7 @@ mod tests {
             spawn_id: 5, name: "x".into(), level: 1, is_npc: true,
             x: 0.0, y: 0.0, z: 0.0, hp_pct: 100.0, cur_hp: 1, max_hp: 1,
             race: "HUM".into(), race_id: 0, heading: 0.0, dead: false,
-            equipment: [0; 9], equipment_tint: [[0; 3]; 9], gender: 0, helm: 0, showhelm: 0, is_boat: false, flymode: 0, npc_tint_index: 0, motion: eqoxide_core::entity_motion::EntityMotion::default(), untargetable: false,
+            equipment: [0; 9], equipment_tint: [[0; 3]; 9], gender: 0, is_boat: false, flymode: 0, npc_tint_index: 0, motion: eqoxide_core::entity_motion::EntityMotion::default(), untargetable: false,
             face: 0, hairstyle: 0, haircolor: 0,
             beard_color: 0, beard: 0, eye_color1: 0, eye_color2: 0,
             pose: Pose::Standing, gait: None,
@@ -765,7 +774,7 @@ mod tests {
             spawn_id: 5, name: "x".into(), level: 1, is_npc: true,
             x: 0.0, y: 0.0, z: 0.0, hp_pct: 100.0, cur_hp: 1, max_hp: 1,
             race: "HUM".into(), race_id: 0, heading: 0.0, dead: false,
-            equipment: [0; 9], equipment_tint: [[0; 3]; 9], gender: 1, helm: 0, showhelm: 0, is_boat: false, flymode: 0, npc_tint_index: 0, motion: eqoxide_core::entity_motion::EntityMotion::default(), untargetable: false,
+            equipment: [0; 9], equipment_tint: [[0; 3]; 9], gender: 1, is_boat: false, flymode: 0, npc_tint_index: 0, motion: eqoxide_core::entity_motion::EntityMotion::default(), untargetable: false,
             face: 0, hairstyle: 0, haircolor: 0,
             beard_color: 0, beard: 0, eye_color1: 0, eye_color2: 0,
             pose: Pose::Standing, gait: None,
@@ -830,7 +839,7 @@ mod tests {
             spawn_id, name: "an_orc".into(), level: 5, is_npc: true,
             x, y, z: 0.0, hp_pct: 90.0, cur_hp: 90, max_hp: 100,
             race: "ORC".into(), race_id: 0, heading, dead: false,
-            equipment: [0; 9], equipment_tint: [[0; 3]; 9], gender: 0, helm: 0, showhelm: 0, is_boat: false, flymode: 0, npc_tint_index: 0, motion: eqoxide_core::entity_motion::EntityMotion::default(), untargetable: false,
+            equipment: [0; 9], equipment_tint: [[0; 3]; 9], gender: 0, is_boat: false, flymode: 0, npc_tint_index: 0, motion: eqoxide_core::entity_motion::EntityMotion::default(), untargetable: false,
             face: 0, hairstyle: 0, haircolor: 0,
             beard_color: 0, beard: 0, eye_color1: 0, eye_color2: 0,
             pose: Pose::Standing, gait: None,

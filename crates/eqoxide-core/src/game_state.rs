@@ -143,8 +143,6 @@ pub struct Entity {
     pub equipment: [u32; 9],
     pub equipment_tint: [[u8; 3]; 9],
     pub gender: u8,
-    pub helm: u8,
-    pub showhelm: u8,
     /// Face variant (0-indexed from Spawn_Struct `face`).  The rendered face primitive
     /// has `eq_part_index == face + 1`.
     pub face: u8,
@@ -2637,7 +2635,7 @@ pub fn make_entity(id: u32, name: &str, x: f32, y: f32, z: f32, is_npc: bool) ->
         race_id: 0,
         heading: 0.0,
         dead: false,
-        equipment: [0; 9], equipment_tint: [[0; 3]; 9], gender: 0, helm: 0, showhelm: 0,
+        equipment: [0; 9], equipment_tint: [[0; 3]; 9], gender: 0, 
         face: 0, hairstyle: 0, haircolor: 0,
         beard_color: 0, beard: 0, eye_color1: 0, eye_color2: 0,
         pose: Pose::Standing, gait: None, is_boat: false, flymode: 0, npc_tint_index: 0, motion: crate::entity_motion::EntityMotion::default(), untargetable: false,

@@ -193,8 +193,6 @@ mod tests {
             face: 0,
             hairstyle: 0,
             haircolor: 0, beard_color: 0, beard: 0, eye_color1: 0, eye_color2: 0,
-            helm: 0,
-            showhelm: 0,
             floating: false,
             gait: None,
             untargetable: false,

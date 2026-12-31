@@ -94,8 +94,6 @@ mod tests {
             equipment: [0; 9],
             equipment_tint: [[0; 3]; 9],
             gender: 0,
-            helm: 0,
-            showhelm: 0,
             face: 0,
             hairstyle: 0,
             haircolor: 0,

@@ -3512,7 +3512,7 @@ mod tests {
             level: 1, hp_pct: 100.0, is_target: false, dead: false,
             name: format!("npc{id}"), race: "HUM".into(), action: "idle".into(),
             heading: 0.0, equipment: [0; 9], equipment_tint: [[0; 3]; 9],
-            gender: 0, face: 0, hairstyle: 0, haircolor: 0, beard_color: 0, beard: 0, eye_color1: 0, eye_color2: 0, helm: 0, showhelm: 0, floating: false,
+            gender: 0, face: 0, hairstyle: 0, haircolor: 0, beard_color: 0, beard: 0, eye_color1: 0, eye_color2: 0, floating: false,
             gait, untargetable: false,
         }
     }
