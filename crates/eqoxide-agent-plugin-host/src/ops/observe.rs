@@ -1286,7 +1286,7 @@ mod zone_exits_never_publishes_a_failed_read_as_empty_803 {
 
     /// **Half two: THE #803 FALSEHOOD.** Every way the `.wtr` can fail to load, plus the
     /// never-attached case, must come back as an explicit refusal naming its cause — never `[]`,
-    /// never 200. All five are looped because the old code collapsed them into one `None`; a fix
+    /// never 200. The cases are looped because the old code collapsed them into one `None`; a fix
     /// that only handled the failure in the issue title would rebuild the same lie for the rest.
     #[tokio::test]
     async fn a_region_map_that_did_not_load_refuses_instead_of_reporting_no_exits() {
@@ -1296,6 +1296,10 @@ mod zone_exits_never_publishes_a_failed_read_as_empty_803 {
                 "region_data_unreadable"),
             (Err(RegionLoadError::NotRegionData), "region_data_not_region_data"),
             (Err(RegionLoadError::UnsupportedVersion(99)), "region_data_unsupported_version"),
+            (Err(RegionLoadError::UnsupportedOrientedBoxes { declared_regions: 58 }),
+                "region_data_unsupported_oriented_boxes"),
+            (Err(RegionLoadError::UnexpectedV2Length { declared_records: 2, bytes: 101 }),
+                "region_data_unexpected_v2_length"),
             (Err(RegionLoadError::Truncated { declared_nodes: 400, bytes: 12 }),
                 "region_data_truncated"),
         ];
