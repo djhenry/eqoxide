@@ -25,7 +25,7 @@ pub struct Billboard {
     pub gender:    u8,
     /// Face variant (0-indexed from Spawn_Struct `face`).
     pub face:      u8,
-    /// Hair style from Spawn_Struct `hairstyle`. 0 = bald.
+    /// Hair style from Spawn_Struct `hairstyle`. 255 draws no hair model.
     pub hairstyle: u8,
     /// Hair color index — runtime-tints synthetic hair shells only (eqoxide#98).
     pub haircolor: u8,
@@ -184,7 +184,40 @@ pub struct SceneState {
     pub weather: eqoxide_core::weather::WeatherState,
 }
 
+impl Billboard {
+    /// Returns the appearance choices of the spawn.
+    pub fn appearance(&self) -> crate::head::Appearance {
+        crate::head::Appearance {
+            face: self.face,
+            hairstyle: self.hairstyle,
+            hair_color: self.haircolor,
+            // no beard
+            beard: 255,
+            beard_color: 0,
+            eyes: [0; 2],
+        }
+    }
+
+    /// Whether the spawn shows a helm.
+    pub fn helm_shown(&self) -> bool {
+        self.helm != 0 && self.showhelm != 0
+    }
+}
+
 impl SceneState {
+    /// Returns the appearance choices of the player.
+    pub fn player_appearance(&self) -> crate::head::Appearance {
+        crate::head::Appearance {
+            face: self.player_face,
+            hairstyle: self.player_hairstyle,
+            hair_color: self.player_haircolor,
+            // no beard
+            beard: 255,
+            beard_color: 0,
+            eyes: [0; 2],
+        }
+    }
+
     /// Populate billboards with one entry per loaded archetype for the test zone.
     /// Each model is placed side-by-side along the east axis so every archetype
     /// can be visually inspected.

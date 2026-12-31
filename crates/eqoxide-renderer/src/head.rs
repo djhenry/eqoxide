@@ -12,6 +12,9 @@
 //! scalp on HUM male (haircolor 0 multiplies the skin-toned scalp/eye-band texels by
 //! RGB(46,26,12)). [`hair_tint_applies`] now gates the tint to the native client's subset;
 //! see `~/git/eq_kb/luclin-head-faces-and-hair.md` and `hair-color.md`.
+//!
+//! That subset applies to painted hair. Hair and beard models take the table color for every
+//! race except Vah Shir.
 
 /// Hair & beard color tint table (24 entries, RGB). Multiplicative tint (texel × color / 255) on
 /// the **Luclin** hair/beard material, indexed by the `haircolor`/`beardcolor` byte clamped to
@@ -22,6 +25,18 @@ const HAIR_TINT: [[u8; 3]; 24] = [
     [222,222,222],[128,128,128],[111,134,144],[62,88,90],[41,62,64],[18,18,20],
     [201,229,253],[201,253,253],[233,201,253],[206,253,201],[85,155,72],
 ];
+
+/// The appearance choices of one character.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Appearance {
+    pub face: u8,
+    pub hairstyle: u8,
+    pub hair_color: u8,
+    pub beard: u8,
+    pub beard_color: u8,
+    /// The left and right eye colors.
+    pub eyes: [u8; 2],
+}
 
 /// RGB tint for a hair/beard color index; out-of-range (≥24) → white (no tint).
 pub fn hair_tint(index: u8) -> [u8; 3] {

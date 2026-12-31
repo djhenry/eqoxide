@@ -953,13 +953,10 @@ impl EqRenderer {
             let mut meshes: Vec<GpuSkinnedMesh>                       = Vec::new();
             let mut skinned_slots: Vec<Option<crate::models::EquipSlot>> = Vec::new();
             let mut skinned_head_parts: Vec<Option<crate::models::HeadPart>> = Vec::new();
-            let mut skinned_head_hidden: Vec<bool>                    = Vec::new();
-            for (((mesh, sd_opt), &mesh_node_scale), (&slot, (&hp, &dh))) in asset.meshes.iter()
+            for (((mesh, sd_opt), &mesh_node_scale), (&slot, &hp)) in asset.meshes.iter()
                 .zip(asset.skin_meshes.iter())
                 .zip(asset.skinned_mesh_scales.iter())
-                .zip(asset.equip_slots.iter()
-                    .zip(asset.head_parts.iter()
-                        .zip(asset.head_default_hidden.iter())))
+                .zip(asset.equip_slots.iter().zip(asset.head_parts.iter()))
             {
                 if mesh.positions.is_empty() || mesh.indices.is_empty() { continue; }
                 let sd = sd_opt.as_ref();
@@ -992,20 +989,16 @@ impl EqRenderer {
                                              mesh_node_scale });
                 skinned_slots.push(slot);
                 skinned_head_parts.push(hp);
-                skinned_head_hidden.push(dh);
             }
             tracing::info!("renderer: loaded skinned model '{}' ({} joints, {} clips)",
                       label, skin.joint_count, skin.clips.len());
-            GpuModel::Skinned(GpuSkinnedModel { meshes, texture_bind_groups: tex_bgs, skin, node_scale: asset.skinned_node_scale, y_bottom: asset.y_bottom, x_center: asset.x_center, z_center: asset.z_center, prefix: asset.prefix.clone(), equip_slots: skinned_slots, head_parts: skinned_head_parts, head_default_hidden: skinned_head_hidden, true_height: asset.true_height, clip_bounds: asset.clip_bounds.clone(), feet_offset: asset.feet_offset })
+            GpuModel::Skinned(GpuSkinnedModel { meshes, texture_bind_groups: tex_bgs, skin, node_scale: asset.skinned_node_scale, y_bottom: asset.y_bottom, x_center: asset.x_center, z_center: asset.z_center, prefix: asset.prefix.clone(), equip_slots: skinned_slots, head_parts: skinned_head_parts, true_height: asset.true_height, clip_bounds: asset.clip_bounds.clone(), feet_offset: asset.feet_offset })
         } else {
             let mut meshes: Vec<GpuMesh>                              = Vec::new();
             let mut static_slots: Vec<Option<crate::models::EquipSlot>> = Vec::new();
             let mut static_head_parts: Vec<Option<crate::models::HeadPart>> = Vec::new();
-            let mut static_head_hidden: Vec<bool>                     = Vec::new();
-            for (mesh, (&slot, (&hp, &dh))) in asset.meshes.iter()
-                .zip(asset.equip_slots.iter()
-                    .zip(asset.head_parts.iter()
-                        .zip(asset.head_default_hidden.iter())))
+            for (mesh, (&slot, &hp)) in asset.meshes.iter()
+                .zip(asset.equip_slots.iter().zip(asset.head_parts.iter()))
             {
                 if mesh.positions.is_empty() || mesh.indices.is_empty() { continue; }
                 let vertices: Vec<Vertex> = mesh.positions.iter().enumerate()
@@ -1030,10 +1023,9 @@ impl EqRenderer {
                            render_mode: eqoxide_assets::RenderMode::Opaque, anim: None });
                 static_slots.push(slot);
                 static_head_parts.push(hp);
-                static_head_hidden.push(dh);
             }
             tracing::info!("renderer: loaded static model '{}'", label);
-            GpuModel::Static(GpuStaticModel { meshes, texture_bind_groups: tex_bgs, bounds: crate::models::ModelBounds { y_bottom: asset.y_bottom, y_extent: asset.y_extent, x_center: asset.x_center, z_center: asset.z_center }, prefix: asset.prefix.clone(), equip_slots: static_slots, head_parts: static_head_parts, head_default_hidden: static_head_hidden, true_height: asset.true_height, clip_bounds: vec![], feet_offset: 0.0 })
+            GpuModel::Static(GpuStaticModel { meshes, texture_bind_groups: tex_bgs, bounds: crate::models::ModelBounds { y_bottom: asset.y_bottom, y_extent: asset.y_extent, x_center: asset.x_center, z_center: asset.z_center }, prefix: asset.prefix.clone(), equip_slots: static_slots, head_parts: static_head_parts, true_height: asset.true_height, clip_bounds: vec![], feet_offset: 0.0 })
         }
     }
 

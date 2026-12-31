@@ -1,6 +1,6 @@
 //! The preview of one character with no world around the character.
 
-use crate::models::HeadPart;
+use crate::models::Available;
 use crate::renderer::EqRenderer;
 use crate::scene::SceneState;
 
@@ -41,27 +41,13 @@ pub fn camera(height: f32, close_up: bool, screen_x: f32, aspect: f32) -> ([f32;
     ([x, distance, z], [x, 0.0, z])
 }
 
-/// Returns the sorted face variants that `parts` contains.
-fn face_variants_of(parts: &[Option<HeadPart>]) -> Vec<u8> {
-    let mut faces: Vec<u8> = parts
-        .iter()
-        .filter_map(|part| match part {
-            Some(HeadPart::Face(face)) | Some(HeadPart::Hair(Some(face))) => Some(*face),
-            _ => None,
-        })
-        .collect();
-    faces.sort_unstable();
-    faces.dedup();
-    faces
-}
-
 impl EqRenderer {
     /// Returns the face variants of the model of `race` and `gender`, empty before the model
     /// loads.
     pub fn face_variants(&self, race: &str, gender: u8) -> Vec<u8> {
         match self.character_model_for(race, gender) {
-            Some(crate::gpu::GpuModel::Skinned(model)) => face_variants_of(&model.head_parts),
-            Some(crate::gpu::GpuModel::Static(model)) => face_variants_of(&model.head_parts),
+            Some(crate::gpu::GpuModel::Skinned(model)) => Available::of(&model.head_parts).faces,
+            Some(crate::gpu::GpuModel::Static(model)) => Available::of(&model.head_parts).faces,
             None => Vec::new(),
         }
     }
@@ -132,7 +118,6 @@ impl EqRenderer {
 mod tests {
     use super::*;
     use crate::camera::{look_at_perspective, project_to_screen};
-    use crate::models::HeadPart;
 
     const W: u32 = 800;
     const H: u32 = 600;
@@ -187,18 +172,5 @@ mod tests {
         restart_on_new_model(&mut states, &mut model, ("DWF", 0));
         assert_eq!(states.get(&0), None);
         assert_eq!(states.get(&4), Some(&9));
-    }
-
-    #[test]
-    fn face_variants_of_head_parts() {
-        let parts = [
-            None,
-            Some(HeadPart::Face(3)),
-            Some(HeadPart::Hair(Some(0))),
-            Some(HeadPart::Hair(None)),
-            Some(HeadPart::Face(0)),
-        ];
-        assert_eq!(face_variants_of(&parts), vec![0, 3]);
-        assert!(face_variants_of(&[None]).is_empty());
     }
 }
