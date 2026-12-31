@@ -24,6 +24,8 @@ pub enum HeadPart {
     /// One eye in one color. `side` is 0 for the left eye and 1 for the right eye. Color 0 is the
     /// eye of the model.
     Eye { side: usize, color: u8 },
+    /// The overlay of one face detail, drawn over the head.
+    Detail(u8),
 }
 
 impl HeadPart {
@@ -31,7 +33,7 @@ impl HeadPart {
     /// primitives out.
     fn in_appearance_mesh(self) -> bool {
         match self {
-            HeadPart::HairModel(_) | HeadPart::BeardModel(_) => true,
+            HeadPart::HairModel(_) | HeadPart::BeardModel(_) | HeadPart::Detail(_) => true,
             HeadPart::Eye { color, .. } => color != 0,
             HeadPart::Face(_) | HeadPart::Hair(_) => false,
         }
@@ -45,6 +47,8 @@ pub struct Available {
     pub hair_styles: Vec<u8>,
     pub beards: Vec<u8>,
     pub eye_colors: Vec<u8>,
+    /// The face details that have an overlay.
+    pub details: Vec<u8>,
 }
 
 impl Available {
@@ -57,11 +61,12 @@ impl Available {
                 HeadPart::HairModel(style) => available.hair_styles.push(style),
                 HeadPart::BeardModel(beard) => available.beards.push(beard),
                 HeadPart::Eye { color, .. } => available.eye_colors.push(color),
+                HeadPart::Detail(detail) => available.details.push(detail),
                 HeadPart::Hair(None) => {}
             }
         }
         for list in [&mut available.faces, &mut available.hair_styles, &mut available.beards,
-            &mut available.eye_colors]
+            &mut available.eye_colors, &mut available.details]
         {
             list.sort_unstable();
             list.dedup();
@@ -84,10 +89,14 @@ pub fn head_part_visible(
 ) -> bool {
     match part {
         None | Some(HeadPart::Hair(None)) => true,
-        Some(HeadPart::Face(face)) | Some(HeadPart::Hair(Some(face))) => face == appearance.face,
+        Some(HeadPart::Face(face)) | Some(HeadPart::Hair(Some(face))) => {
+            face == crate::head::split_face(appearance.face).0
+        }
+        Some(HeadPart::Detail(detail)) => detail == crate::head::split_face(appearance.face).1,
         // Vah Shir draws a hair model with face 7 only
         Some(HeadPart::HairModel(style)) => {
-            style == appearance.hairstyle && !helm_shown && (race != "VAH" || appearance.face == 7)
+            let face = crate::head::split_face(appearance.face).0;
+            style == appearance.hairstyle && !helm_shown && (race != "VAH" || face == 7)
         }
         Some(HeadPart::BeardModel(beard)) => beard == appearance.beard,
         Some(HeadPart::Eye { side, color }) => {
@@ -129,6 +138,11 @@ pub fn head_part_tint(
         }
         HeadPart::HairModel(_) => (appearance.hair_color, race != "VAH"),
         HeadPart::BeardModel(_) => (appearance.beard_color, race != "VAH"),
+        // a painted beard takes the beard color, a tattoo and a painted hair style keep their own
+        HeadPart::Detail(_) => {
+            let beard = crate::head::hair_tint_applies(race, gender);
+            (appearance.beard_color, beard)
+        }
         HeadPart::Face(_) | HeadPart::Eye { .. } => return None,
     };
     let rgb = if tinted { crate::head::hair_tint(color) } else { [255; 3] };
@@ -159,6 +173,7 @@ pub(crate) fn parse_head_extras(v: &serde_json::Value) -> Option<HeadPart> {
     match kind {
         Some("hair_model") => number("eq_style").map(HeadPart::HairModel),
         Some("beard_model") => number("eq_style").map(HeadPart::BeardModel),
+        Some("detail") => number("eq_detail").map(HeadPart::Detail),
         Some("hair") => Some(HeadPart::Hair(face)),
         _ => face.map(HeadPart::Face),
     }
@@ -2222,7 +2237,7 @@ mod tests {
 
     fn available() -> Available {
         Available { faces: vec![0, 3], hair_styles: vec![0, 1, 2], beards: vec![0, 1],
-            eye_colors: vec![0, 1, 4] }
+            eye_colors: vec![0, 1, 4], details: vec![] }
     }
 
     fn visible(part: HeadPart, appearance: Appearance) -> bool {
@@ -2295,12 +2310,41 @@ mod tests {
             (json!({"eq_head_part":"hair","eq_hairstyle":4}), Some(HeadPart::Hair(Some(4)))),
             (json!({"eq_head_part":"hair_model","eq_style":2}), Some(HeadPart::HairModel(2))),
             (json!({"eq_head_part":"beard_model","eq_style":4}), Some(HeadPart::BeardModel(4))),
+            (json!({"eq_head_part":"detail","eq_detail":8}), Some(HeadPart::Detail(8))),
             (json!({"eq_eye":"l","eq_color":0}), Some(HeadPart::Eye { side: 0, color: 0 })),
             (json!({"eq_eye":"r","eq_color":19}), Some(HeadPart::Eye { side: 1, color: 19 })),
             (json!({"foo":1}), None),
         ];
         for (extras, expected) in cases {
             assert_eq!(parse_head_extras(&extras), expected, "{extras}");
+        }
+    }
+
+    #[test]
+    fn a_face_with_a_detail_draws_the_face_and_the_overlay() {
+        let parts = [
+            Some(HeadPart::Face(0)),
+            Some(HeadPart::Face(7)),
+            Some(HeadPart::Detail(1)),
+            Some(HeadPart::Detail(2)),
+        ];
+        let appearance = Appearance { face: 17, ..Default::default() };
+        assert_eq!(visible_meshes(&parts, &appearance, "BAR", false), [1, 2]);
+        let appearance = Appearance { face: 7, ..Default::default() };
+        assert_eq!(visible_meshes(&parts, &appearance, "BAR", false), [1]);
+        assert_eq!(Available::of(&parts).details, [1, 2]);
+    }
+
+    #[test]
+    fn a_painted_beard_takes_the_beard_color_and_other_details_are_untinted() {
+        let part = Some(HeadPart::Detail(1));
+        let appearance = Appearance { beard_color: 0, hair_color: 4, ..Default::default() };
+        let [r, g, b] = crate::head::hair_tint(0).map(|c| c as f32 / 255.0);
+        for (race, gender) in [("DKE", 0), ("DWF", 1)] {
+            assert_eq!(head_part_tint(part, &appearance, race, gender), Some([r, g, b, 1.0]), "{race}");
+        }
+        for (race, gender) in [("BAR", 0), ("ERU", 1), ("DKE", 1)] {
+            assert_eq!(head_part_tint(part, &appearance, race, gender), Some([1.0; 4]), "{race}");
         }
     }
 
@@ -2319,7 +2363,7 @@ mod tests {
             Some(HeadPart::Eye { side: 1, color: 0 }),
         ];
         assert_eq!(Available::of(&parts), Available { faces: vec![0, 3], hair_styles: vec![1],
-            beards: vec![4], eye_colors: vec![0, 2] });
+            beards: vec![4], eye_colors: vec![0, 2], details: vec![] });
         assert_eq!(Available::of(&[None]), Available::default());
     }
 

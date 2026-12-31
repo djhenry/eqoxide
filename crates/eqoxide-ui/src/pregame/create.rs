@@ -6,7 +6,7 @@ use eqoxide_core::creation::{self, Draft};
 use eqoxide_core::race_class::{class_name, deity_name, eq_race_to_code, race_name};
 use eqoxide_core::session::{CreationOptions, SessionCommand, SessionSnapshot};
 use eqoxide_core::zone_names::zone_name;
-use eqoxide_renderer::head::{hair_tint, hair_tint_applies};
+use eqoxide_renderer::head::{hair_tint, hair_tint_applies, split_face, wire_face};
 use eqoxide_renderer::models::Available;
 
 /// The hair or beard style that draws no model.
@@ -149,6 +149,37 @@ struct Tinted {
     beard: bool,
 }
 
+/// What a face detail draws on one race and gender.
+#[derive(Clone, Copy)]
+enum Detail {
+    Tattoo,
+    HairStyle,
+    Beard,
+}
+
+fn detail_kind(choices: &CharacterCreate) -> Detail {
+    let race = eq_race_to_code(choices.race);
+    if race == "ERU" {
+        Detail::HairStyle
+    } else if hair_tint_applies(race, choices.gender as u8) {
+        Detail::Beard
+    } else {
+        Detail::Tattoo
+    }
+}
+
+/// Stores `detail` in the face of `choices`, and in the hair style or beard that the detail draws.
+fn set_detail(choices: &mut CharacterCreate, detail: u8) {
+    let (face, _) = split_face(choices.face as u8);
+    choices.face = wire_face(face, detail).into();
+    let style = if detail == 0 { NO_STYLE } else { detail.into() };
+    match detail_kind(choices) {
+        Detail::HairStyle => choices.hairstyle = style,
+        Detail::Beard => choices.beard = style,
+        Detail::Tattoo => {}
+    }
+}
+
 /// Returns the colors that change the model of `choices` with `available`.
 fn tinted(choices: &CharacterCreate, available: &Available) -> Tinted {
     let race = eq_race_to_code(choices.race);
@@ -156,7 +187,8 @@ fn tinted(choices: &CharacterCreate, available: &Available) -> Tinted {
     let models = race != "VAH";
     Tinted {
         hair: hair_tint_applies(race, choices.gender as u8) || models && !available.hair_styles.is_empty(),
-        beard: models && !available.beards.is_empty(),
+        beard: models && !available.beards.is_empty()
+            || matches!(detail_kind(choices), Detail::Beard) && !available.details.is_empty(),
     }
 }
 
@@ -171,7 +203,18 @@ fn repair_appearance(draft: &mut Draft, available: &Available) {
             *value = first.into();
         }
     };
-    repair(&mut c.face, &available.faces, None);
+    let (face, detail) = split_face(c.face as u8);
+    let mut face = u32::from(face);
+    repair(&mut face, &available.faces, None);
+    // a loaded model draws no detail that has no overlay
+    if !available.faces.is_empty() {
+        c.face = wire_face(face as u8, 0).into();
+        if available.details.contains(&detail) {
+            set_detail(c, detail);
+        } else if !available.details.is_empty() {
+            set_detail(c, 0);
+        }
+    }
     repair(&mut c.hairstyle, &available.hair_styles, Some(NO_STYLE));
     repair(&mut c.beard, &available.beards, Some(NO_STYLE));
     repair(&mut c.eyecolor1, &available.eye_colors, None);
@@ -202,13 +245,20 @@ fn randomize(draft: &mut Draft, options: &CreationOptions, available: &Available
         }
     };
     let c = &mut draft.choices;
-    choose(&mut c.face, &available.faces, None);
+    let (face, detail) = split_face(c.face as u8);
+    let (mut face, mut detail) = (u32::from(face), u32::from(detail));
+    choose(&mut face, &available.faces, None);
+    choose(&mut detail, &available.details, Some(0));
     choose(&mut c.hairstyle, &available.hair_styles, Some(NO_STYLE));
     choose(&mut c.beard, &available.beards, Some(NO_STYLE));
     choose(&mut c.eyecolor1, &available.eye_colors, None);
     choose(&mut c.eyecolor2, &available.eye_colors, None);
     c.haircolor = next() as u32 % HAIR_COLORS;
     c.beardcolor = next() as u32 % HAIR_COLORS;
+    c.face = wire_face(face as u8, 0).into();
+    if !available.details.is_empty() {
+        set_detail(c, detail as u8);
+    }
 }
 
 /// Shows one drop-down of `values` and returns the value that a click selects.
@@ -289,6 +339,27 @@ fn row(ui: &mut egui::Ui, label: &str, current: &mut u32, values: &[u8], none: &
     });
 }
 
+/// Shows the face detail row, named after what the detail draws.
+fn details(ui: &mut egui::Ui, choices: &mut CharacterCreate, values: &[u8]) {
+    let (label, name) = match detail_kind(choices) {
+        Detail::Tattoo => ("Tattoo", "Tattoo"),
+        Detail::HairStyle => ("Hair style", "Hair"),
+        Detail::Beard => ("Beard", "Beard"),
+    };
+    let (_, current) = split_face(choices.face as u8);
+    ui.horizontal_wrapped(|ui| {
+        ui.label(label);
+        if ui.selectable_label(current == 0, format!("No {}", name.to_lowercase())).clicked() {
+            set_detail(choices, 0);
+        }
+        for &value in values {
+            if ui.selectable_label(current == value, format!("{name} {value}")).clicked() {
+                set_detail(choices, value);
+            }
+        }
+    });
+}
+
 /// Shows one row of color swatches that a click selects.
 fn swatches(ui: &mut egui::Ui, label: &str, current: &mut u32) {
     ui.horizontal_wrapped(|ui| {
@@ -310,7 +381,13 @@ fn appearance(ui: &mut egui::Ui, draft: &mut Draft, available: &Available) {
     let tinted = tinted(&draft.choices, available);
     let c = &mut draft.choices;
     if available.faces.len() > 1 {
-        row(ui, "Face", &mut c.face, &available.faces, "", "Face");
+        let (face, detail) = split_face(c.face as u8);
+        let mut face = u32::from(face);
+        row(ui, "Face", &mut face, &available.faces, "", "Face");
+        c.face = wire_face(face as u8, detail).into();
+    }
+    if !available.details.is_empty() {
+        details(ui, c, &available.details);
     }
     if !available.hair_styles.is_empty() {
         row(ui, "Hair style", &mut c.hairstyle, &available.hair_styles, "No hair", "Hair");

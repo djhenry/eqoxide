@@ -26,6 +26,19 @@ const HAIR_TINT: [[u8; 3]; 24] = [
     [201,229,253],[201,253,253],[233,201,253],[206,253,201],[85,155,72],
 ];
 
+/// Returns the face and the detail that the face byte `face` contains.
+///
+/// The face byte of a player character is `face + 10 * detail`. The detail is the tattoo of a
+/// barbarian, the hair style of an erudite or a painted beard, and 0 means no detail.
+pub fn split_face(face: u8) -> (u8, u8) {
+    (face % 10, face / 10)
+}
+
+/// Returns the face byte that contains `face` and `detail`, as [`split_face`] describes.
+pub fn wire_face(face: u8, detail: u8) -> u8 {
+    face.saturating_add(detail.saturating_mul(10))
+}
+
 /// The appearance choices of one character.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Appearance {
@@ -68,6 +81,14 @@ pub fn hair_tint_applies(race: &str, gender: u8) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_face_byte_contains_the_face_and_the_detail() {
+        assert_eq!(split_face(7), (7, 0));
+        assert_eq!(split_face(87), (7, 8));
+        assert_eq!(wire_face(7, 8), 87);
+        assert_eq!(wire_face(3, 0), 3);
+    }
 
     #[test]
     fn hair_tint_in_range() {

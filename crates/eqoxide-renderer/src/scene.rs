@@ -23,7 +23,7 @@ pub struct Billboard {
     pub equipment: [u32; 9],
     pub equipment_tint: [[u8; 3]; 9],
     pub gender:    u8,
-    /// Face variant (0-indexed from Spawn_Struct `face`).
+    /// Face byte from Spawn_Struct `face`, as [`crate::head::split_face`] describes.
     pub face:      u8,
     /// Hair style from Spawn_Struct `hairstyle`. 255 draws no hair model.
     pub hairstyle: u8,
@@ -84,7 +84,7 @@ pub struct SceneState {
     pub player_race: String,
     pub player_class: String,
     pub player_gender: u8,
-    /// Player face variant (0-indexed from PlayerProfile, offset 00898).
+    /// Player face byte from PlayerProfile (offset 00898), as [`crate::head::split_face`] describes.
     pub player_face: u8,
     /// Player hair style (from PlayerProfile, offset 00896). 255 draws no hair model.
     pub player_hairstyle: u8,

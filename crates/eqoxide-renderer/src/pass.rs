@@ -688,6 +688,24 @@ fn skin_base_tex<'a>(
     }
 }
 
+/// Returns the bind group that the overlay pass draws for the mesh `i` of `model`, or `None` if
+/// the mesh has no overlay.
+///
+/// A face detail mesh has no opaque layer and draws its own texture. Any other mesh draws the
+/// texture of its `equipment`.
+fn overlay_tex<'a>(
+    r: &'a EqRenderer, model: &'a crate::gpu::GpuSkinnedModel, i: usize, equipment: &[u32; 9],
+) -> Option<&'a wgpu::BindGroup> {
+    if is_detail(model.head_parts[i]) {
+        return Some(skin_base_tex(r, &model.texture_bind_groups, model.meshes[i].texture_idx));
+    }
+    resolve_overlay_tex(r, &model.prefix, model.equip_slots[i], equipment)
+}
+
+fn is_detail(part: Option<crate::models::HeadPart>) -> bool {
+    matches!(part, Some(crate::models::HeadPart::Detail(_)))
+}
+
 /// The cloth/armor OVERLAY bind group for a body slot, if a usable swapped texture is cached.
 /// Unlike `resolve_equip_tex`, this returns `None` (rather than the baked skin) when there is no
 /// overlay — material-0 skin regions, rejected transparent stubs, and missing textures. The
@@ -1411,6 +1429,7 @@ pub fn encode_player_pass(
                 for (slot, &i) in visible.iter().enumerate() {
                     let mesh = &model.meshes[i];
                     if equip_mesh_hidden(r, &model.prefix, model.equip_slots[i], &scene.player_equipment) { continue; }
+                    if is_detail(model.head_parts[i]) { continue; }
                     pass.set_bind_group(2, &r.entity_uniform_pool[slot].1, &[]);
                     pass.set_bind_group(1, skin_base_tex(r, &model.texture_bind_groups, mesh.texture_idx), &[]);
                     pass.set_vertex_buffer(0, mesh.vertex_buf.slice(..));
@@ -1421,8 +1440,7 @@ pub fn encode_player_pass(
                 for (slot, &i) in visible.iter().enumerate() {
                     let mesh = &model.meshes[i];
                     if equip_mesh_hidden(r, &model.prefix, model.equip_slots[i], &scene.player_equipment) { continue; }
-                    let Some(overlay) = resolve_overlay_tex(r, &model.prefix,
-                        model.equip_slots[i], &scene.player_equipment) else { continue };
+                    let Some(overlay) = overlay_tex(r, model, i, &scene.player_equipment) else { continue };
                     pass.set_bind_group(2, &r.entity_uniform_pool[slot].1, &[]);
                     pass.set_bind_group(1, overlay, &[]);
                     pass.set_vertex_buffer(0, mesh.vertex_buf.slice(..));
@@ -1916,6 +1934,7 @@ pub fn encode_skinned_entity_pass(
             cur_joint = draw.joint_slot;
         }
         if equip_mesh_hidden(r, &model.prefix, model.equip_slots[draw.mesh_idx], &draw.equipment) { continue; }
+        if is_detail(model.head_parts[draw.mesh_idx]) { continue; }
         pass.set_bind_group(2, &r.entity_uniform_pool[draw.uniform_slot].1, &[]);
         pass.set_bind_group(1, skin_base_tex(r, &model.texture_bind_groups, mesh.texture_idx), &[]);
         pass.set_vertex_buffer(0, mesh.vertex_buf.slice(..));
@@ -1932,8 +1951,7 @@ pub fn encode_skinned_entity_pass(
             cur_joint = draw.joint_slot;
         }
         if equip_mesh_hidden(r, &model.prefix, model.equip_slots[draw.mesh_idx], &draw.equipment) { continue; }
-        let Some(overlay) = resolve_overlay_tex(r, &model.prefix,
-            model.equip_slots[draw.mesh_idx], &draw.equipment) else { continue };
+        let Some(overlay) = overlay_tex(r, model, draw.mesh_idx, &draw.equipment) else { continue };
         pass.set_bind_group(2, &r.entity_uniform_pool[draw.uniform_slot].1, &[]);
         pass.set_bind_group(1, overlay, &[]);
         pass.set_vertex_buffer(0, mesh.vertex_buf.slice(..));

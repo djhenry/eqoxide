@@ -190,7 +190,7 @@ fn select(characters: Vec<CharacterEntry>) -> SessionSnapshot {
 fn creation() -> SessionSnapshot {
     let allocation = StatAllocation { index: 0, base: [75; 7], default_points: [10, 10, 0, 0, 0, 0, 0] };
     let combo = |race| CreationCombo { expansion: 0, race, class: 1, deity: 208, allocation_index: 0, zone: 2 };
-    let options = CreationOptions { allocations: vec![allocation], combos: vec![combo(1), combo(6)] };
+    let options = CreationOptions { allocations: vec![allocation], combos: vec![combo(1), combo(6), combo(2), combo(3)] };
     SessionSnapshot { options: Some(options), ..at(SessionPhase::CharacterCreate) }
 }
 
@@ -387,7 +387,7 @@ fn faces(faces: Vec<u8>) -> Available {
 }
 
 fn all_options() -> Available {
-    Available { faces: vec![0, 3], hair_styles: vec![1, 2], beards: vec![2, 4], eye_colors: vec![3, 9] }
+    Available { faces: vec![0, 3], hair_styles: vec![1, 2], beards: vec![2, 4], eye_colors: vec![3, 9], ..Default::default() }
 }
 
 fn chosen(screens: &Pregame) -> eqoxide_core::config::CharacterCreate {
@@ -496,6 +496,80 @@ fn the_created_character_has_every_chosen_value() {
     );
 }
 
+/// Returns the screens of the creation phase for `race` with `details`, and the text of the screen.
+fn creating_race(race: u32, details: Vec<u8>) -> (Pregame, String) {
+    let mut screens = filled("");
+    shown(&mut screens, &creation());
+    screens.create.draft.as_mut().unwrap().set_race(creation().options.as_ref().unwrap(), race);
+    let options = Available { faces: vec![0, 3], details, ..Default::default() };
+    screens.set_appearance_options(options.clone());
+    let text = shown(&mut screens, &creation());
+    (screens, text)
+}
+
+#[test]
+fn a_detail_picker_is_named_after_the_race() {
+    // a barbarian has a tattoo, an erudite a hair style and a dark elf a beard
+    for (race, name, none) in [(2, "Tattoo", "No tattoo"), (3, "Hair", "No hair"), (6, "Beard", "No beard")] {
+        let (_, text) = creating_race(race, vec![1, 2]);
+        for present in [format!("{name} 1"), format!("{name} 2"), none.to_string()] {
+            assert!(text.contains(&present), "{present}: {text}");
+        }
+    }
+    let (_, text) = creating_race(2, Vec::new());
+    assert!(!text.contains("Tattoo"), "{text}");
+}
+
+#[test]
+fn a_detail_is_stored_in_the_face_and_in_the_field_of_the_race() {
+    for (race, name, expected) in [(2, "Tattoo", (23, 255, 255)), (3, "Hair", (23, 2, 255)), (6, "Beard", (23, 255, 2))] {
+        let (mut screens, _) = creating_race(race, vec![1, 2]);
+        let choices = &mut screens.create.draft.as_mut().unwrap().choices;
+        (choices.face, choices.hairstyle, choices.beard) = (3, 255, 255);
+        wide().click(&mut screens, &creation(), &format!("{name} 2"));
+        let c = chosen(&screens);
+        assert_eq!((c.face, c.hairstyle, c.beard), expected, "{name}");
+        // the face picker keeps the detail
+        wide().click(&mut screens, &creation(), "Face 1");
+        assert_eq!(chosen(&screens).face, 20, "{name}");
+    }
+}
+
+#[test]
+fn a_detail_outside_the_model_is_removed() {
+    let (mut screens, _) = creating_race(2, vec![1]);
+    screens.create.draft.as_mut().unwrap().choices.face = 23;
+    shown(&mut screens, &creation());
+    assert_eq!(chosen(&screens).face, 3);
+}
+
+#[test]
+fn randomize_chooses_a_listed_detail() {
+    let (mut screens, _) = creating_race(3, vec![1, 2]);
+    let mut seen = std::collections::BTreeSet::new();
+    for _ in 0..40 {
+        wide().click(&mut screens, &creation(), "Randomize");
+        screens.set_appearance_options(Available { faces: vec![0, 3], details: vec![1, 2], ..Default::default() });
+        let c = chosen(&screens);
+        let (face, detail) = (c.face % 10, c.face / 10);
+        assert!([0, 3].contains(&face) && detail <= 2, "{c:?}");
+        // randomize can change the race, and an erudite stores the detail in the hair style
+        if c.race == 3 {
+            assert_eq!(c.hairstyle, if detail == 0 { 255 } else { detail }, "{c:?}");
+        }
+        seen.insert(detail);
+    }
+    assert!(seen.len() > 1, "{seen:?}");
+}
+
+#[test]
+fn a_painted_beard_offers_the_beard_color() {
+    let (_, text) = creating_race(6, vec![1]);
+    assert!(text.contains("Beard color"), "{text}");
+    let (_, text) = creating_race(2, vec![1]);
+    assert!(!text.contains("Beard color"), "{text}");
+}
+
 #[test]
 fn every_screen_draws_at_640x480() {
     let many: Vec<_> = (0..8).map(|i| character(&format!("Name{i}"), i)).collect();
@@ -527,6 +601,7 @@ fn a_tall_window_shows_the_whole_creation_screen() {
         hair_styles: (0..4).collect(),
         beards: (0..6).collect(),
         eye_colors: (0..21).collect(),
+        ..Default::default()
     });
     let mut texts = Vec::new();
     for _ in 0..5 {
