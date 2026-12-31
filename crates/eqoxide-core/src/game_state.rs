@@ -148,11 +148,17 @@ pub struct Entity {
     /// Face variant (0-indexed from Spawn_Struct `face`).  The rendered face primitive
     /// has `eq_part_index == face + 1`.
     pub face: u8,
-    /// Hair style (from Spawn_Struct `hairstyle`).  0 = bald.  Rendered hair primitive
-    /// has `eq_part_index == hairstyle` (when > 0).
+    /// Hair style (from Spawn_Struct `hairstyle`). 255 draws no hair model.
     pub hairstyle: u8,
     /// Hair color index (Spawn_Struct `haircolor`, 0-23). Runtime-tints synthetic hair shells only.
     pub haircolor: u8,
+    pub beard_color: u8,
+    /// Beard style. 255 draws no beard model.
+    pub beard: u8,
+    /// Color of the left eye.
+    pub eye_color1: u8,
+    /// Color of the right eye.
+    pub eye_color2: u8,
     /// Server-published body POSE (`Animation::Standing`, `Sitting`, `Crouching`, …).
     /// Written at spawn from `stand_state`, by `OP_SpawnAppearance` type 14 (the server's
     /// pose-change broadcast), and by `apply_death`. **Never** written from a position
@@ -1329,11 +1335,18 @@ pub struct GameState {
     pub player_race_id: u32,
     /// Player face variant (0-indexed from PlayerProfile `face`, offset 00898).
     pub player_face: u8,
-    /// Player hair style (from PlayerProfile `hairstyle`, offset 00896). 0 = bald.
+    /// Player hair style (from PlayerProfile `hairstyle`, offset 00896). 255 draws no hair model.
     pub player_hairstyle: u8,
-    /// Player hair color (PlayerProfile `haircolor`, offset 00888). Runtime-tints hair shells only.
-    /// (Player hair is not helm-hidden — the player's `showhelm` flag isn't tracked; NPCs are.)
+    /// Player hair color (PlayerProfile `haircolor`, offset 00888).
     pub player_haircolor: u8,
+    /// Player beard color (PlayerProfile `beardcolor`, offset 00889).
+    pub player_beard_color: u8,
+    /// Player beard style (PlayerProfile `beard`, offset 00897). 255 draws no beard model.
+    pub player_beard: u8,
+    /// Color of the left eye of the player (PlayerProfile `eyecolor1`, offset 00894).
+    pub player_eye_color1: u8,
+    /// Color of the right eye of the player (PlayerProfile `eyecolor2`, offset 00895).
+    pub player_eye_color2: u8,
     pub player_action: String,
     /// Player's guild id (from the PlayerProfile / spawn `guildID`). `0` = not in a guild (EQEmu's
     /// GUILD_NONE). Resolved to a name via `guild_names` (OP_GuildsList). Exposed at
@@ -2626,6 +2639,7 @@ pub fn make_entity(id: u32, name: &str, x: f32, y: f32, z: f32, is_npc: bool) ->
         dead: false,
         equipment: [0; 9], equipment_tint: [[0; 3]; 9], gender: 0, helm: 0, showhelm: 0,
         face: 0, hairstyle: 0, haircolor: 0,
+        beard_color: 0, beard: 0, eye_color1: 0, eye_color2: 0,
         pose: Pose::Standing, gait: None, is_boat: false, flymode: 0, npc_tint_index: 0, motion: crate::entity_motion::EntityMotion::default(), untargetable: false,
     }
 }
@@ -4324,7 +4338,8 @@ pub(crate) mod tests {
             server_acks: _,
             // Identity + character sheet: the same character, in a different zone.
             player_id: _, player_name: _, characters: _, player_level: _, player_race: _, player_class: _,
-            player_gender: _, player_race_id: _, player_face: _, player_hairstyle: _, player_haircolor: _,
+            player_gender: _, player_race_id: _, player_face: _, player_hairstyle: _, player_haircolor: _, player_beard_color: _, player_beard: _,
+            player_eye_color1: _, player_eye_color2: _,
             player_guild_id: _, player_guild_rank: _, stats: _, player_skills: _,
             player_equipment: _, player_equipment_tint: _, mem_spells: _,
             // Position/posture: `player_x/y/z` deliberately keep the last-known numbers (there is

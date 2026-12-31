@@ -46,6 +46,10 @@ impl SelectScreen {
             face: c.face,
             hair_color: c.hair_color,
             hair_style: c.hair_style,
+            beard: c.beard,
+            beard_color: c.beard_color,
+            eye_color1: c.eye_color1,
+            eye_color2: c.eye_color2,
             equipment: c.equipment.map(|look| look.material),
             tint: c.equipment.map(|look| {
                 let [_, r, g, b] = look.color.to_be_bytes();

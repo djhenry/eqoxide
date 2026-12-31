@@ -29,6 +29,13 @@ pub struct Billboard {
     pub hairstyle: u8,
     /// Hair color index — runtime-tints synthetic hair shells only (eqoxide#98).
     pub haircolor: u8,
+    pub beard_color: u8,
+    /// Beard style. 255 draws no beard model.
+    pub beard: u8,
+    /// Color of the left eye.
+    pub eye_color1: u8,
+    /// Color of the right eye.
+    pub eye_color2: u8,
     /// Helm material + show-helm flag, for hiding hair shells under a worn helm.
     pub helm:      u32,
     pub showhelm:  u8,
@@ -79,10 +86,14 @@ pub struct SceneState {
     pub player_gender: u8,
     /// Player face variant (0-indexed from PlayerProfile, offset 00898).
     pub player_face: u8,
-    /// Player hair style (from PlayerProfile, offset 00896). 0 = bald.
+    /// Player hair style (from PlayerProfile, offset 00896). 255 draws no hair model.
     pub player_hairstyle: u8,
     /// Player hair color — runtime-tints the player's synthetic hair shells only (eqoxide#98).
     pub player_haircolor: u8,
+    pub player_beard_color: u8,
+    pub player_beard: u8,
+    pub player_eye_color1: u8,
+    pub player_eye_color2: u8,
     pub coin: [u32; 4],
     pub stats: [u32; 7],
     pub player_action: String,
@@ -191,10 +202,9 @@ impl Billboard {
             face: self.face,
             hairstyle: self.hairstyle,
             hair_color: self.haircolor,
-            // no beard
-            beard: 255,
-            beard_color: 0,
-            eyes: [0; 2],
+            beard: self.beard,
+            beard_color: self.beard_color,
+            eyes: [self.eye_color1, self.eye_color2],
         }
     }
 
@@ -211,10 +221,9 @@ impl SceneState {
             face: self.player_face,
             hairstyle: self.player_hairstyle,
             hair_color: self.player_haircolor,
-            // no beard
-            beard: 255,
-            beard_color: 0,
-            eyes: [0; 2],
+            beard: self.player_beard,
+            beard_color: self.player_beard_color,
+            eyes: [self.player_eye_color1, self.player_eye_color2],
         }
     }
 
@@ -285,6 +294,7 @@ impl SceneState {
                 face:      0,
                 hairstyle: 0,
                 haircolor: 0,
+                beard_color: 0, beard: 0, eye_color1: 0, eye_color2: 0,
                 helm:      0,
                 showhelm:  0,
                 floating:  false,
@@ -382,6 +392,10 @@ impl SceneState {
                 face:      e.face,
                 hairstyle: e.hairstyle,
                 haircolor: e.haircolor,
+                beard_color: e.beard_color,
+                beard: e.beard,
+                eye_color1: e.eye_color1,
+                eye_color2: e.eye_color2,
                 helm:      e.helm as u32,
                 showhelm:  e.showhelm,
                 floating:  e.floating(), // derived from current flymode (#578), not a frozen field
@@ -431,6 +445,10 @@ impl SceneState {
             player_face: gs.player_face,
             player_hairstyle: gs.player_hairstyle,
             player_haircolor: gs.player_haircolor,
+            player_beard_color: gs.player_beard_color,
+            player_beard: gs.player_beard,
+            player_eye_color1: gs.player_eye_color1,
+            player_eye_color2: gs.player_eye_color2,
             coin: gs.coin,
             stats: gs.stats,
             player_action: gs.player_action.clone(),
@@ -546,6 +564,7 @@ mod tests {
             dead: false,
             equipment: [0; 9], equipment_tint: [[0; 3]; 9], gender: 0, helm: 0, showhelm: 0, is_boat: false, flymode: 0, npc_tint_index: 0, motion: eqoxide_core::entity_motion::EntityMotion::default(), untargetable: false,
             face: 0, hairstyle: 0, haircolor: 0,
+            beard_color: 0, beard: 0, eye_color1: 0, eye_color2: 0,
             pose: Pose::Standing, gait: None,
         });
 
@@ -661,6 +680,7 @@ mod tests {
             dead: false,
             equipment: [0; 9], equipment_tint: [[0; 3]; 9], gender: 0, helm: 0, showhelm: 0, is_boat: false, flymode: 0, npc_tint_index: 0, motion: eqoxide_core::entity_motion::EntityMotion::default(), untargetable: false,
             face: 0, hairstyle: 0, haircolor: 0,
+            beard_color: 0, beard: 0, eye_color1: 0, eye_color2: 0,
             pose: Pose::Standing, gait: None,
         });
         let scene = SceneState::from_game_state(&gs, &std::collections::HashMap::new());
@@ -701,6 +721,7 @@ mod tests {
             dead: false,
             equipment: [0; 9], equipment_tint: [[0; 3]; 9], gender: 0, helm: 0, showhelm: 0, is_boat: false, flymode: 0, npc_tint_index: 0, motion: eqoxide_core::entity_motion::EntityMotion::default(), untargetable: false,
             face: 0, hairstyle: 0, haircolor: 0,
+            beard_color: 0, beard: 0, eye_color1: 0, eye_color2: 0,
             pose: Pose::Standing, gait: None,
         });
         gs.target_id = Some(42);
@@ -724,6 +745,7 @@ mod tests {
             race: "HUM".into(), race_id: 0, heading: 0.0, dead: false,
             equipment: [0; 9], equipment_tint: [[0; 3]; 9], gender: 0, helm: 0, showhelm: 0, is_boat: false, flymode: 0, npc_tint_index: 0, motion: eqoxide_core::entity_motion::EntityMotion::default(), untargetable: false,
             face: 0, hairstyle: 0, haircolor: 0,
+            beard_color: 0, beard: 0, eye_color1: 0, eye_color2: 0,
             pose: Pose::Standing, gait: None,
         };
         e.equipment[1] = 17;
@@ -745,6 +767,7 @@ mod tests {
             race: "HUM".into(), race_id: 0, heading: 0.0, dead: false,
             equipment: [0; 9], equipment_tint: [[0; 3]; 9], gender: 1, helm: 0, showhelm: 0, is_boat: false, flymode: 0, npc_tint_index: 0, motion: eqoxide_core::entity_motion::EntityMotion::default(), untargetable: false,
             face: 0, hairstyle: 0, haircolor: 0,
+            beard_color: 0, beard: 0, eye_color1: 0, eye_color2: 0,
             pose: Pose::Standing, gait: None,
         };
         gs.upsert_entity(e);
@@ -783,6 +806,22 @@ mod tests {
         assert_eq!(scene.group_members[1].name, "Sariel");
     }
 
+    #[test]
+    fn scene_carries_every_appearance_field() {
+        let mut gs = GameState::new();
+        gs.player_face = 1;
+        gs.player_hairstyle = 2;
+        gs.player_haircolor = 3;
+        gs.player_beard = 4;
+        gs.player_beard_color = 5;
+        gs.player_eye_color1 = 6;
+        gs.player_eye_color2 = 7;
+        let scene = SceneState::from_game_state(&gs, &Default::default());
+        assert_eq!(scene.player_appearance(), crate::head::Appearance {
+            face: 1, hairstyle: 2, hair_color: 3, beard: 4, beard_color: 5, eyes: [6, 7],
+        });
+    }
+
     // --- #418: mid-swing NPC facing overrides a stale wire heading with a face-the-player yaw ---
 
     fn attacker_entity(spawn_id: u32, x: f32, y: f32, heading: f32) -> Entity {
@@ -793,6 +832,7 @@ mod tests {
             race: "ORC".into(), race_id: 0, heading, dead: false,
             equipment: [0; 9], equipment_tint: [[0; 3]; 9], gender: 0, helm: 0, showhelm: 0, is_boat: false, flymode: 0, npc_tint_index: 0, motion: eqoxide_core::entity_motion::EntityMotion::default(), untargetable: false,
             face: 0, hairstyle: 0, haircolor: 0,
+            beard_color: 0, beard: 0, eye_color1: 0, eye_color2: 0,
             pose: Pose::Standing, gait: None,
         }
     }

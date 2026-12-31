@@ -99,6 +99,7 @@ mod tests {
             face: 0,
             hairstyle: 0,
             haircolor: 0,
+            beard_color: 0, beard: 0, eye_color1: 0, eye_color2: 0,
             pose: eqoxide_core::game_state::Pose::default(),
             gait: None,
             is_boat: false,

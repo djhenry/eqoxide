@@ -1920,14 +1920,20 @@ fn apply_player_profile(gs: &mut GameState, payload: &[u8]) {
         }
     }
 
-    // ── Face + hair style (rof2_structs.h PlayerProfile_Struct) ────────────────
+    // ── Appearance (rof2_structs.h PlayerProfile_Struct) ──────────────────────
+    // /*00888*/ haircolor  /*00889*/ beardcolor  /*00894*/ eyecolor1  /*00895*/ eyecolor2
     // /*00896*/ hairstyle  /*00897*/ beard  /*00898*/ face
     if payload.len() >= 899 {
         gs.player_hairstyle = payload[896];
         gs.player_face      = payload[898];
-        gs.player_haircolor = payload[888]; // rof2 PlayerProfile_Struct /*00888*/ haircolor (u8)
-        tracing::debug!("EQ: PlayerProfile: face={} hairstyle={} haircolor={}",
-            gs.player_face, gs.player_hairstyle, gs.player_haircolor);
+        gs.player_haircolor = payload[888];
+        gs.player_beard_color = payload[889];
+        gs.player_eye_color1 = payload[894];
+        gs.player_eye_color2 = payload[895];
+        gs.player_beard = payload[897];
+        tracing::debug!("EQ: PlayerProfile: face={} hairstyle={} haircolor={} beard={} beardcolor={} eyes={}/{}",
+            gs.player_face, gs.player_hairstyle, gs.player_haircolor, gs.player_beard,
+            gs.player_beard_color, gs.player_eye_color1, gs.player_eye_color2);
     }
 
     // ── Equipment materials @184 + i*20, tints @812 + i*4 ──────────────────────
@@ -3825,6 +3831,11 @@ pub fn register_spawn(gs: &mut GameState, info: SpawnInfo) {
         gs.player_equipment_tint = info.equipment_tint;
         gs.player_face           = info.face;
         gs.player_hairstyle      = info.hairstyle;
+        gs.player_haircolor      = info.haircolor;
+        gs.player_beard_color    = info.beard_color;
+        gs.player_beard          = info.beard;
+        gs.player_eye_color1     = info.eye_color1;
+        gs.player_eye_color2     = info.eye_color2;
         // Our own guild identity, from the self-spawn stream (#295). 0xFFFFFFFF/0 = no guild.
         gs.player_guild_id       = info.guild_id;
         gs.player_guild_rank     = info.guild_rank;
@@ -3914,6 +3925,10 @@ pub fn register_spawn(gs: &mut GameState, info: SpawnInfo) {
         face:           info.face,
         hairstyle:      info.hairstyle,
         haircolor:      info.haircolor,
+        beard_color:    info.beard_color,
+        beard:          info.beard,
+        eye_color1:     info.eye_color1,
+        eye_color2:     info.eye_color2,
         // Corpses use the Lying pose so the scene renderer picks the "dead"/D05 clip.
         pose:           if is_corpse { Pose::Lying } else { Pose::from_wire(info.stand_state as u32) },
         // #643: no gait until this entity actually sends a position update. `None` means
@@ -4109,7 +4124,7 @@ mod tests {
             x: 0.0, y: 0.0, z: 0.0, hp_pct, cur_hp: 100, max_hp: 100,
             race: String::new(), race_id: 0, heading: 0.0, dead: false,
             equipment: [0; 9], equipment_tint: [[0; 3]; 9], gender: 0, helm: 0, showhelm: 0,
-            face: 0, hairstyle: 0, haircolor: 0, pose: Pose::Standing, gait: None, is_boat: false, flymode: 0,
+            face: 0, hairstyle: 0, haircolor: 0, beard_color: 0, beard: 0, eye_color1: 0, eye_color2: 0, pose: Pose::Standing, gait: None, is_boat: false, flymode: 0,
             npc_tint_index: 0, motion: eqoxide_core::entity_motion::EntityMotion::default(), untargetable: false,
         }
     }
@@ -5894,6 +5909,25 @@ mod tests {
         assert_eq!(b.name, "Bob");
         assert!(b.anon, "ZoneMSGID=0xFFFFFFFF and zeroed stats => anonymous");
         assert_eq!(b.level, 0);
+    }
+
+    #[test]
+    fn player_profile_appearance_is_read_from_the_rof2_offsets() {
+        use super::apply_player_profile;
+        let mut buf = vec![0u8; 1000];
+        buf[888] = 1; // haircolor
+        buf[889] = 2; // beardcolor
+        buf[894] = 3; // eyecolor1
+        buf[895] = 4; // eyecolor2
+        buf[896] = 5; // hairstyle
+        buf[897] = 6; // beard
+        buf[898] = 7; // face
+        let mut gs = GameState::new();
+        apply_player_profile(&mut gs, &buf);
+        assert_eq!(
+            (gs.player_haircolor, gs.player_beard_color, gs.player_eye_color1, gs.player_eye_color2),
+            (1, 2, 3, 4));
+        assert_eq!((gs.player_hairstyle, gs.player_beard, gs.player_face), (5, 6, 7));
     }
 
     #[test]
@@ -9557,7 +9591,7 @@ mod tests {
             dead: false,
             equipment: [0; 9], equipment_tint: [[0; 3]; 9],
             helm: 0, showhelm: 0,
-            face: 0, hairstyle: 0, haircolor: 0, npc_tint_index: 0, motion: eqoxide_core::entity_motion::EntityMotion::default(), untargetable: false,
+            face: 0, hairstyle: 0, haircolor: 0, beard_color: 0, beard: 0, eye_color1: 0, eye_color2: 0, npc_tint_index: 0, motion: eqoxide_core::entity_motion::EntityMotion::default(), untargetable: false,
         });
         // Build a 32-byte Death_Struct payload: spawn_id=42, killer_id=1 (player)
         let mut pkt = [0u8; 32];

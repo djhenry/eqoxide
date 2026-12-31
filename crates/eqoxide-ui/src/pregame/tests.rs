@@ -332,13 +332,16 @@ fn roll_name_fills_the_name_field() {
 fn preview_follows_the_selected_character_and_the_draft() {
     let mut equipment = [EquipLook::default(); 9];
     equipment[1] = EquipLook { material: 3, color: 0xFF0A_141E, ..Default::default() };
-    let worn = CharacterEntry { race: 6, gender: 1, face: 2, hair_color: 4, hair_style: 1, equipment, ..character("Aldric", 30) };
+    let worn = CharacterEntry { race: 6, gender: 1, face: 2, hair_color: 4, hair_style: 1, beard: 5, beard_color: 6, eye_color1: 7, eye_color2: 8, equipment, ..character("Aldric", 30) };
     let session = select(vec![worn, character("Brom", 10)]);
     let mut screens = filled("");
     shown(&mut screens, &session);
     let subject = screens.preview(&session).unwrap();
     assert_eq!((subject.race.as_str(), subject.gender, subject.face), ("DKE", 1, 2));
     assert_eq!((subject.hair_color, subject.hair_style), (4, 1));
+    assert_eq!(
+        (subject.beard, subject.beard_color, subject.eye_color1, subject.eye_color2),
+        (5, 6, 7, 8));
     assert_eq!((subject.equipment[1], subject.tint[1]), (3, [10, 20, 30]));
     press(&mut screens, &session, &[Key::ArrowDown]);
     assert_eq!(screens.preview(&session).unwrap().race, "HUM");
@@ -346,8 +349,13 @@ fn preview_follows_the_selected_character_and_the_draft() {
     let session = creation();
     shown(&mut screens, &session);
     screens.create.draft.as_mut().unwrap().set_race(session.options.as_ref().unwrap(), 6);
+    let choices = &mut screens.create.draft.as_mut().unwrap().choices;
+    (choices.beard, choices.beardcolor, choices.eyecolor1, choices.eyecolor2) = (5, 6, 7, 8);
     let subject = screens.preview(&session).unwrap();
     assert_eq!((subject.race.as_str(), subject.equipment, subject.close_up), ("DKE", [0; 9], false));
+    assert_eq!(
+        (subject.beard, subject.beard_color, subject.eye_color1, subject.eye_color2),
+        (5, 6, 7, 8));
     wide().click(&mut screens, &session, "Face view");
     assert!(screens.preview(&session).unwrap().close_up);
     let before = screens.preview(&session).unwrap().heading;

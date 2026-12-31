@@ -224,7 +224,7 @@ mod tests {
             id, pos, level: 1, hp_pct: 100.0, is_target: false, dead: false,
             name: format!("npc{id}"), race: race.into(), action: "idle".into(), heading,
             equipment: [0; 9], equipment_tint: [[0; 3]; 9], gender: 0, face: 0, hairstyle: 0,
-            haircolor: 0, helm: 0, showhelm: 0, floating: true, gait: None, untargetable: false,
+            haircolor: 0, beard_color: 0, beard: 0, eye_color1: 0, eye_color2: 0, helm: 0, showhelm: 0, floating: true, gait: None, untargetable: false,
         }
     }
 
