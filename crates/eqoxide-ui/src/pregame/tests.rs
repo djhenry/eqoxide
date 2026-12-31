@@ -1,3 +1,4 @@
+use eqoxide_renderer::models::Available;
 use super::*;
 use eqoxide_core::game_state::{CharacterEntry, EquipLook};
 use eqoxide_core::session::{CreationCombo, CreationOptions, SessionPhase, StatAllocation, WorldEntry};
@@ -371,14 +372,128 @@ fn face_picker_offers_only_model_variants() {
     let mut screens = filled("");
     shown(&mut screens, &session);
     assert!(!shown(&mut screens, &session).contains("Face\n"), "no picker before the model loads");
-    screens.set_face_variants(vec![0, 3]);
+    screens.set_appearance_options(faces(vec![0, 3]));
     let text = shown(&mut screens, &session);
     assert!(text.contains("Face 1") && text.contains("Face 4") && !text.contains("Face 2"), "{text}");
     wide().click(&mut screens, &session, "Face 4");
     assert_eq!(screens.create.draft.as_ref().unwrap().choices.face, 3);
-    screens.set_face_variants(vec![0, 1]);
+    screens.set_appearance_options(faces(vec![0, 1]));
     shown(&mut screens, &session);
     assert_eq!(screens.create.draft.as_ref().unwrap().choices.face, 0);
+}
+
+fn faces(faces: Vec<u8>) -> Available {
+    Available { faces, ..Default::default() }
+}
+
+fn all_options() -> Available {
+    Available { faces: vec![0, 3], hair_styles: vec![1, 2], beards: vec![2, 4], eye_colors: vec![3, 9] }
+}
+
+fn chosen(screens: &Pregame) -> eqoxide_core::config::CharacterCreate {
+    screens.create.draft.as_ref().unwrap().choices.clone()
+}
+
+/// Returns the screens of the creation phase with `options`, and the text of the screen.
+fn creating(options: Available) -> (Pregame, String) {
+    let mut screens = filled("");
+    shown(&mut screens, &creation());
+    screens.set_appearance_options(options);
+    let text = shown(&mut screens, &creation());
+    (screens, text)
+}
+
+#[test]
+fn an_appearance_picker_needs_a_list_with_a_choice() {
+    let (_, text) = creating(faces(vec![0]));
+    for absent in ["Hair style", "Hair color", "Beard", "Beard color", "Left eye", "Right eye"] {
+        assert!(!text.contains(absent), "{absent}: {text}");
+    }
+    // one eye color is no choice
+    let (_, text) = creating(Available { eye_colors: vec![0], ..Default::default() });
+    assert!(!text.contains("Left eye"), "{text}");
+    let (_, text) = creating(all_options());
+    for present in ["Hair 2", "Hair 3", "No hair", "Beard 3", "Beard 5", "No beard", "Left eye", "Right eye"] {
+        assert!(text.contains(present), "{present}: {text}");
+    }
+}
+
+#[test]
+fn a_color_picker_needs_something_to_tint() {
+    // the painted hair of a male dark elf takes the hair color
+    let mut screens = filled("");
+    shown(&mut screens, &creation());
+    screens.create.draft.as_mut().unwrap().set_race(creation().options.as_ref().unwrap(), 6);
+    let text = shown(&mut screens, &creation());
+    assert!(text.contains("Hair color") && !text.contains("Beard color"), "{text}");
+    // a human takes a color on a hair model and on a beard model only
+    let (_, text) = creating(faces(vec![0, 1]));
+    assert!(!text.contains("Hair color"), "{text}");
+    let (_, text) = creating(Available { hair_styles: vec![0], ..Default::default() });
+    assert!(text.contains("Hair color") && !text.contains("Beard color"), "{text}");
+    let (_, text) = creating(Available { beards: vec![0], ..Default::default() });
+    assert!(text.contains("Beard color") && !text.contains("Hair color"), "{text}");
+}
+
+#[test]
+fn a_choice_outside_its_list_is_repaired() {
+    let (screens, _) = creating(all_options());
+    let c = chosen(&screens);
+    assert_eq!((c.face, c.hairstyle, c.beard, c.eyecolor1, c.eyecolor2), (0, 1, 2, 3, 3));
+
+    let (mut screens, _) = creating(all_options());
+    let choices = &mut screens.create.draft.as_mut().unwrap().choices;
+    (choices.hairstyle, choices.beard, choices.eyecolor2) = (255, 255, 9);
+    shown(&mut screens, &creation());
+    let c = chosen(&screens);
+    assert_eq!((c.hairstyle, c.beard, c.eyecolor1, c.eyecolor2), (255, 255, 3, 9));
+}
+
+#[test]
+fn the_hair_and_beard_pickers_offer_none() {
+    let (mut screens, _) = creating(all_options());
+    wide().click(&mut screens, &creation(), "Hair 3");
+    wide().click(&mut screens, &creation(), "Beard 5");
+    assert_eq!((chosen(&screens).hairstyle, chosen(&screens).beard), (2, 4));
+    wide().click(&mut screens, &creation(), "No hair");
+    wide().click(&mut screens, &creation(), "No beard");
+    assert_eq!((chosen(&screens).hairstyle, chosen(&screens).beard), (255, 255));
+}
+
+#[test]
+fn randomize_stays_inside_the_lists() {
+    let (mut screens, _) = creating(all_options());
+    let mut seen = std::collections::BTreeSet::new();
+    for _ in 0..40 {
+        wide().click(&mut screens, &creation(), "Randomize");
+        screens.set_appearance_options(all_options());
+        let c = chosen(&screens);
+        assert!([0, 3].contains(&c.face), "{c:?}");
+        assert!([1, 2, 255].contains(&c.hairstyle), "{c:?}");
+        assert!([2, 4, 255].contains(&c.beard), "{c:?}");
+        assert!([3, 9].contains(&c.eyecolor1) && [3, 9].contains(&c.eyecolor2), "{c:?}");
+        assert!(c.haircolor < 24 && c.beardcolor < 24, "{c:?}");
+        seen.insert((c.beard, c.eyecolor1, c.eyecolor2));
+    }
+    assert!(seen.len() > 1, "{seen:?}");
+}
+
+#[test]
+fn the_created_character_has_every_chosen_value() {
+    let (mut screens, _) = creating(all_options());
+    let draft = screens.create.draft.as_mut().unwrap();
+    draft.name = "Nyxia".into();
+    let c = &mut draft.choices;
+    (c.face, c.hairstyle, c.haircolor) = (3, 2, 5);
+    (c.beard, c.beardcolor, c.eyecolor1, c.eyecolor2) = (4, 6, 9, 3);
+    wide().click(&mut screens, &creation(), "Review");
+    let intents = wide().click(&mut screens, &creation(), "Create character");
+    assert!(
+        matches!(&intents[..], [Intent::Submit(SessionCommand::Create { choices: c, .. })]
+            if (c.face, c.hairstyle, c.haircolor) == (3, 2, 5)
+                && (c.beard, c.beardcolor, c.eyecolor1, c.eyecolor2) == (4, 6, 9, 3)),
+        "{intents:?}"
+    );
 }
 
 #[test]
@@ -407,7 +522,12 @@ fn a_tall_window_shows_the_whole_creation_screen() {
     let window = Window::new(1280.0, 720.0);
     let session = creation();
     let mut screens = filled("");
-    screens.set_face_variants((0..8).collect());
+    screens.set_appearance_options(Available {
+        faces: (0..8).collect(),
+        hair_styles: (0..4).collect(),
+        beards: (0..6).collect(),
+        eye_colors: (0..21).collect(),
+    });
     let mut texts = Vec::new();
     for _ in 0..5 {
         texts = window.run(&mut screens, &session, Vec::new()).1;

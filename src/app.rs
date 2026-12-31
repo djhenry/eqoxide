@@ -2385,7 +2385,7 @@ impl App {
             match pregame.scene().filter(|_| self.models_loaded) {
                 Some((scene, close_up)) => {
                     renderer.render_preview(&mut enc, &view, &scene, close_up, PREVIEW_SCREEN_X, PREVIEW_CLEAR, dt);
-                    pregame.set_face_variants(renderer.face_variants(&scene.player_race, scene.player_gender));
+                    pregame.set_appearance_options(renderer.available(&scene.player_race, scene.player_gender));
                 }
                 None => clear(&mut enc, &view, PREVIEW_CLEAR),
             }

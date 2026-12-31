@@ -1,13 +1,18 @@
 //! The screen that builds a new character.
 
 use super::{pressed, side_window, Intent, PreviewSubject, ViewControls};
+use eqoxide_core::config::CharacterCreate;
 use eqoxide_core::creation::{self, Draft};
 use eqoxide_core::race_class::{class_name, deity_name, eq_race_to_code, race_name};
 use eqoxide_core::session::{CreationOptions, SessionCommand, SessionSnapshot};
 use eqoxide_core::zone_names::zone_name;
 use eqoxide_renderer::head::{hair_tint, hair_tint_applies};
+use eqoxide_renderer::models::Available;
 
-/// The number of hair colors that the client tints.
+/// The hair or beard style that draws no model.
+const NO_STYLE: u32 = 255;
+
+/// The number of hair and beard colors that the client tints.
 const HAIR_COLORS: u32 = 24;
 
 #[derive(Default)]
@@ -17,8 +22,8 @@ pub(super) struct CreateScreen {
     rolled: Option<String>,
     review: bool,
     view: ViewControls,
-    /// The faces that the model of the draft contains, empty before the model loads.
-    pub(super) faces: Vec<u8>,
+    /// The appearance choices that the model of the draft contains, empty before the model loads.
+    pub(super) options: Available,
 }
 
 impl CreateScreen {
@@ -27,7 +32,7 @@ impl CreateScreen {
         self.draft = None;
         self.review = false;
         self.view = ViewControls::default();
-        self.faces.clear();
+        self.options = Available::default();
     }
 
     pub fn preview(&self) -> Option<PreviewSubject> {
@@ -66,7 +71,7 @@ impl CreateScreen {
                 draft.name = name.clone();
             }
         }
-        repair_appearance(draft, &self.faces);
+        repair_appearance(draft, &self.options);
 
         let idle = session.pending.is_none();
         let escape = pressed(ctx, egui::Key::Escape);
@@ -89,7 +94,7 @@ impl CreateScreen {
                 roll_name = ui.add_enabled(idle, egui::Button::new("Random name")).clicked();
             });
             combination(ui, draft, options);
-            appearance(ui, draft, &self.faces);
+            appearance(ui, draft, &self.options);
             self.view.draw(ui);
             stat_rows(ui, draft, options);
             let mut tutorial = draft.choices.tutorial != 0;
@@ -101,7 +106,7 @@ impl CreateScreen {
             }
             ui.horizontal(|ui| {
                 if ui.button("Randomize").clicked() {
-                    randomize(draft, options, &self.faces);
+                    randomize(draft, options, &self.options);
                 }
                 if ui.add_enabled(problem.is_none(), egui::Button::new("Review")).clicked() {
                     review = true;
@@ -138,29 +143,72 @@ impl CreateScreen {
     }
 }
 
-/// Replaces the face and hair color that the model of `draft` cannot show.
-fn repair_appearance(draft: &mut Draft, faces: &[u8]) {
-    let c = &mut draft.choices;
-    if let Some(&first) = faces.first() {
-        if !faces.iter().any(|&f| u32::from(f) == c.face) {
-            c.face = first.into();
-        }
-    }
-    if !hair_tint_applies(eq_race_to_code(c.race), c.gender as u8) {
-        c.haircolor = 0;
+/// The colors that the pickers of one draft offer.
+struct Tinted {
+    hair: bool,
+    beard: bool,
+}
+
+/// Returns the colors that change the model of `choices` with `available`.
+fn tinted(choices: &CharacterCreate, available: &Available) -> Tinted {
+    let race = eq_race_to_code(choices.race);
+    // Vah Shir hair and beard models take no color
+    let models = race != "VAH";
+    Tinted {
+        hair: hair_tint_applies(race, choices.gender as u8) || models && !available.hair_styles.is_empty(),
+        beard: models && !available.beards.is_empty(),
     }
 }
 
-fn randomize(draft: &mut Draft, options: &CreationOptions, faces: &[u8]) {
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
-    let seed = now.map_or(0, |d| d.as_nanos() as u64);
-    draft.randomize(options, seed);
-    // the faces belong to the model before the race changed, and `repair_appearance` corrects
-    // a face that the new model lacks
-    if let Some(&face) = faces.get(seed as usize % faces.len().max(1)) {
-        draft.choices.face = face.into();
+/// Replaces each appearance choice that the model of `draft` cannot show.
+///
+/// An empty list of `available` leaves the choice as is.
+fn repair_appearance(draft: &mut Draft, available: &Available) {
+    let c = &mut draft.choices;
+    let repair = |value: &mut u32, list: &[u8], none: Option<u32>| {
+        let listed = Some(*value) == none || list.iter().any(|&v| u32::from(v) == *value);
+        if let Some(&first) = list.first().filter(|_| !listed) {
+            *value = first.into();
+        }
+    };
+    repair(&mut c.face, &available.faces, None);
+    repair(&mut c.hairstyle, &available.hair_styles, Some(NO_STYLE));
+    repair(&mut c.beard, &available.beards, Some(NO_STYLE));
+    repair(&mut c.eyecolor1, &available.eye_colors, None);
+    repair(&mut c.eyecolor2, &available.eye_colors, None);
+    let tinted = tinted(c, available);
+    if !tinted.hair {
+        c.haircolor = 0;
     }
-    draft.choices.haircolor = (seed % u64::from(HAIR_COLORS)) as u32;
+    if !tinted.beard {
+        c.beardcolor = 0;
+    }
+}
+
+fn randomize(draft: &mut Draft, options: &CreationOptions, available: &Available) {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    let mut seed = now.map_or(0, |d| d.as_nanos() as u64);
+    draft.randomize(options, seed);
+    let mut next = move || {
+        seed = seed.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(1);
+        (seed >> 33) as usize
+    };
+    // the lists belong to the model before the race changed, and `repair_appearance` corrects
+    // a choice that the new model lacks
+    let mut choose = |value: &mut u32, list: &[u8], none: Option<u32>| {
+        let count = list.len() + usize::from(none.is_some());
+        if !list.is_empty() {
+            *value = list.get(next() % count).map_or(none.unwrap_or_default(), |&v| v.into());
+        }
+    };
+    let c = &mut draft.choices;
+    choose(&mut c.face, &available.faces, None);
+    choose(&mut c.hairstyle, &available.hair_styles, Some(NO_STYLE));
+    choose(&mut c.beard, &available.beards, Some(NO_STYLE));
+    choose(&mut c.eyecolor1, &available.eye_colors, None);
+    choose(&mut c.eyecolor2, &available.eye_colors, None);
+    c.haircolor = next() as u32 % HAIR_COLORS;
+    c.beardcolor = next() as u32 % HAIR_COLORS;
 }
 
 /// Shows one drop-down of `values` and returns the value that a click selects.
@@ -225,33 +273,66 @@ fn combination(ui: &mut egui::Ui, draft: &mut Draft, options: &CreationOptions) 
     }
 }
 
-/// Shows the face and hair color pickers for the values that change the preview.
-fn appearance(ui: &mut egui::Ui, draft: &mut Draft, faces: &[u8]) {
+/// Shows one row of values that a click selects.
+fn row(ui: &mut egui::Ui, label: &str, current: &mut u32, values: &[u8], none: &str, name: &str) {
+    ui.horizontal_wrapped(|ui| {
+        ui.label(label);
+        if !none.is_empty() && ui.selectable_label(*current == NO_STYLE, none).clicked() {
+            *current = NO_STYLE;
+        }
+        for &value in values {
+            let text = format!("{name} {}", u32::from(value) + 1);
+            if ui.selectable_label(*current == u32::from(value), text).clicked() {
+                *current = value.into();
+            }
+        }
+    });
+}
+
+/// Shows one row of color swatches that a click selects.
+fn swatches(ui: &mut egui::Ui, label: &str, current: &mut u32) {
+    ui.horizontal_wrapped(|ui| {
+        ui.label(label);
+        for color in 0..HAIR_COLORS {
+            let [r, g, b] = hair_tint(color as u8);
+            let swatch = egui::Button::new("  ")
+                .fill(egui::Color32::from_rgb(r, g, b))
+                .selected(*current == color);
+            if ui.add(swatch).clicked() {
+                *current = color;
+            }
+        }
+    });
+}
+
+/// Shows the appearance pickers for the values that change the preview.
+fn appearance(ui: &mut egui::Ui, draft: &mut Draft, available: &Available) {
+    let tinted = tinted(&draft.choices, available);
     let c = &mut draft.choices;
-    if faces.len() > 1 {
-        ui.horizontal_wrapped(|ui| {
-            ui.label("Face");
-            for &face in faces {
-                let label = format!("Face {}", u32::from(face) + 1);
-                if ui.selectable_label(c.face == u32::from(face), label).clicked() {
-                    c.face = face.into();
-                }
-            }
-        });
+    if available.faces.len() > 1 {
+        row(ui, "Face", &mut c.face, &available.faces, "", "Face");
     }
-    if hair_tint_applies(eq_race_to_code(c.race), c.gender as u8) {
-        ui.horizontal_wrapped(|ui| {
-            ui.label("Hair color");
-            for color in 0..HAIR_COLORS {
-                let [r, g, b] = hair_tint(color as u8);
-                let swatch = egui::Button::new("  ")
-                    .fill(egui::Color32::from_rgb(r, g, b))
-                    .selected(c.haircolor == color);
-                if ui.add(swatch).clicked() {
-                    c.haircolor = color;
-                }
-            }
-        });
+    if !available.hair_styles.is_empty() {
+        row(ui, "Hair style", &mut c.hairstyle, &available.hair_styles, "No hair", "Hair");
+    }
+    if tinted.hair {
+        swatches(ui, "Hair color", &mut c.haircolor);
+    }
+    if !available.beards.is_empty() {
+        row(ui, "Beard", &mut c.beard, &available.beards, "No beard", "Beard");
+    }
+    if tinted.beard {
+        swatches(ui, "Beard color", &mut c.beardcolor);
+    }
+    if available.eye_colors.len() > 1 {
+        let colors: Vec<u32> = available.eye_colors.iter().map(|&v| v.into()).collect();
+        let name = |color: u32| format!("Color {}", color + 1);
+        if let Some(value) = pick(ui, "Left eye", c.eyecolor1, &colors, name) {
+            c.eyecolor1 = value;
+        }
+        if let Some(value) = pick(ui, "Right eye", c.eyecolor2, &colors, name) {
+            c.eyecolor2 = value;
+        }
     }
 }
 

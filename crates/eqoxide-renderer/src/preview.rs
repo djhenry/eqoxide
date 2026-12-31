@@ -42,13 +42,13 @@ pub fn camera(height: f32, close_up: bool, screen_x: f32, aspect: f32) -> ([f32;
 }
 
 impl EqRenderer {
-    /// Returns the face variants of the model of `race` and `gender`, empty before the model
-    /// loads.
-    pub fn face_variants(&self, race: &str, gender: u8) -> Vec<u8> {
+    /// Returns the appearance choices of the model of `race` and `gender`, empty before the
+    /// model loads.
+    pub fn available(&self, race: &str, gender: u8) -> Available {
         match self.character_model_for(race, gender) {
-            Some(crate::gpu::GpuModel::Skinned(model)) => Available::of(&model.head_parts).faces,
-            Some(crate::gpu::GpuModel::Static(model)) => Available::of(&model.head_parts).faces,
-            None => Vec::new(),
+            Some(crate::gpu::GpuModel::Skinned(model)) => Available::of(&model.head_parts),
+            Some(crate::gpu::GpuModel::Static(model)) => Available::of(&model.head_parts),
+            None => Available::default(),
         }
     }
 

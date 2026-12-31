@@ -126,9 +126,9 @@ impl PregameView {
         Some((scene, close_up))
     }
 
-    /// Replaces the faces that the creation screen offers.
-    pub fn set_face_variants(&mut self, faces: Vec<u8>) {
-        self.screens.set_face_variants(faces);
+    /// Replaces the appearance choices that the creation screen offers.
+    pub fn set_appearance_options(&mut self, options: crate::models::Available) {
+        self.screens.set_appearance_options(options);
     }
 }
 

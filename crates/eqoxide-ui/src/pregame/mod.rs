@@ -107,9 +107,9 @@ impl Pregame {
             && (session.server.is_none() || self.browsing)
     }
 
-    /// Replaces the faces that the creation screen offers.
-    pub fn set_face_variants(&mut self, faces: Vec<u8>) {
-        self.create.faces = faces;
+    /// Replaces the appearance choices that the creation screen offers.
+    pub fn set_appearance_options(&mut self, options: eqoxide_renderer::models::Available) {
+        self.create.options = options;
     }
 
     /// Returns the character that the screen of the phase of `session` previews, or `None` for a
